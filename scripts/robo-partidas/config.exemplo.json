@@ -1,0 +1,32 @@
+{
+  "supabaseUrl": "COLE AQUI (VITE_SUPABASE_URL do .env da Central)",
+  "supabaseAnonKey": "COLE AQUI (VITE_SUPABASE_ANON_KEY do .env da Central)",
+  "sap": {
+    "conexao": "SAP Hana - PRD",
+    "mandante": "",
+    "usuario": "A.DIAS",
+    "idioma": "PT",
+    "saplogon": "C:\\Program Files (x86)\\SAP\\FrontEnd\\SAPgui\\saplogon.exe"
+  },
+  "variantes": {
+    "ABERTO": "CENTRAL_ABERTO",
+    "COMP": "CENTRAL_COMP",
+    "TODAS": "CENTRAL_TODAS"
+  },
+  "janela": {
+    "dias": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "inicio": "07:00",
+    "fim": "20:00"
+  },
+  "compensadasHorarios": [
+    "07:00",
+    "13:00"
+  ],
+  "fecharExcel": false
+}

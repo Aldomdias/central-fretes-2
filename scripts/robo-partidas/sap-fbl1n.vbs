@@ -1,0 +1,258 @@
+' Robo de partidas SAP: roda a FBL1N numa variante, troca as datas e exporta a planilha.
+' Chamado pelo robo-partidas.mjs (nao precisa rodar a mao):
+'   cscript //nologo sap-fbl1n.vbs <variante> <modo ABERTO|COMP|TODAS> <data_de dd.mm.aaaa> <data_ate dd.mm.aaaa> <arquivo.xlsx>
+' Login (so se o SAP estiver fechado/deslogado): variaveis de ambiente SAP_CONEXAO, SAP_MANDANTE, SAP_USUARIO,
+' SAP_IDIOMA, SAP_SENHA e SAP_LOGON_EXE (passadas pelo robo; a senha vem do arquivo criptografado, nunca daqui).
+'
+' Codigos de saida: 0 ok | 2 login falhou (o robo para e nao tenta de novo) | 3 tela/campo diferente do esperado
+'                   4 nenhuma partida no periodo | 5 SAP nao abriu | 6 exportacao nao gerou o arquivo
+Option Explicit
+
+Dim args, variante, modo, dataDe, dataAte, arquivo
+Set args = WScript.Arguments
+If args.Count < 5 Then Sair 3, "uso: sap-fbl1n.vbs <variante> <modo> <de> <ate> <arquivo>"
+variante = args(0) : modo = UCase(args(1)) : dataDe = args(2) : dataAte = args(3) : arquivo = args(4)
+
+Dim sh, fso
+Set sh = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+
+Dim application, connection, session, sessaoCriada
+sessaoCriada = False
+ConectarSap
+
+' ---------------------------------------------------------------- FBL1N
+On Error Resume Next
+session.findById("wnd[0]").maximize
+session.findById("wnd[0]/tbar[0]/okcd").text = "/nFBL1N"
+session.findById("wnd[0]").sendVKey 0
+Esperar
+' Obter variante (Shift+F5)
+session.findById("wnd[0]").sendVKey 17
+Esperar
+session.findById("wnd[1]/usr/txtV-LOW").text = variante
+session.findById("wnd[1]/tbar[0]/btn[8]").press
+Esperar
+If Err.Number <> 0 Then Fechar 3, "nao consegui carregar a variante " & variante & ": " & Err.Description
+Err.Clear
+
+' Datas do periodo (os campos padrao da FBL1N)
+Select Case modo
+  Case "ABERTO"
+    PreencherCampo "wnd[0]/usr/ctxtPA_STIDA", dataAte
+  Case "COMP"
+    PreencherCampo "wnd[0]/usr/ctxtSO_AUGDT-LOW", dataDe
+    PreencherCampo "wnd[0]/usr/ctxtSO_AUGDT-HIGH", dataAte
+  Case "TODAS"
+    PreencherCampo "wnd[0]/usr/ctxtSO_BUDAT-LOW", dataDe
+    PreencherCampo "wnd[0]/usr/ctxtSO_BUDAT-HIGH", dataAte
+  Case Else
+    Fechar 3, "modo desconhecido: " & modo
+End Select
+
+' Executar (F8)
+session.findById("wnd[0]").sendVKey 8
+Esperar
+Dim barra
+barra = TextoBarra()
+If InStr(1, barra, "Nenhuma partida", vbTextCompare) > 0 Or InStr(1, barra, "No items", vbTextCompare) > 0 Then
+  Fechar 4, barra
+End If
+
+' Exportar: mesmo caminho da gravacao (Shift+F4 -> salvar arquivo)
+If fso.FileExists(arquivo) Then fso.DeleteFile arquivo, True
+Err.Clear
+session.findById("wnd[0]").sendVKey 16
+Esperar
+session.findById("wnd[1]/tbar[0]/btn[20]").press
+Esperar
+Err.Clear
+session.findById("wnd[1]/usr/ctxtDY_PATH").text = arquivo
+If Err.Number <> 0 Then Fechar 3, "janela de exportacao diferente do esperado (campo DY_PATH): " & Err.Description
+session.findById("wnd[1]/tbar[0]/btn[0]").press
+Esperar
+' Arquivo ja existente (nao deveria: foi apagado antes) -> "Substituir"
+If ExisteJanela("wnd[1]") Then session.findById("wnd[1]/tbar[0]/btn[11]").press
+Err.Clear
+
+Dim espera
+espera = 0
+Do While Not fso.FileExists(arquivo) And espera < 120
+  WScript.Sleep 1000
+  espera = espera + 1
+Loop
+If Not fso.FileExists(arquivo) Then Fechar 6, "o SAP nao gerou o arquivo " & arquivo
+
+Fechar 0, "ok"
+
+' ================================================================ rotinas
+Sub ConectarSap()
+  Dim sapGui, i, c
+  On Error Resume Next
+  Set sapGui = GetObject("SAPGUI")
+  If Err.Number <> 0 Or Not IsObject(sapGui) Then
+    Err.Clear
+    If sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "%SAP_LOGON_EXE%" And sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "" Then
+      sh.Run """" & sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") & """", 1, False
+    Else
+      sh.Run "saplogon.exe", 1, False
+    End If
+    For i = 1 To 60
+      WScript.Sleep 1000
+      Err.Clear
+      Set sapGui = GetObject("SAPGUI")
+      If Err.Number = 0 And IsObject(sapGui) Then Exit For
+    Next
+    If Err.Number <> 0 Or Not IsObject(sapGui) Then Sair 5, "SAP Logon nao abriu (scripting habilitado?)"
+  End If
+  Err.Clear
+  Set application = sapGui.GetScriptingEngine
+  If Err.Number <> 0 Then Sair 5, "SAP GUI Scripting desabilitado"
+
+  ' Conexao ja aberta e logada: abre uma janela NOVA so para o robo (nao mexe na tela de quem usa o SAP)
+  Dim conexao
+  conexao = Env("SAP_CONEXAO")
+  Set connection = Nothing
+  For i = 0 To application.Children.Count - 1
+    Set c = application.Children(i)
+    If conexao = "" Or InStr(1, c.Description, conexao, vbTextCompare) > 0 Then
+      If c.Children.Count > 0 Then
+        If c.Children(0).Info.User <> "" Then
+          Set connection = c
+          Exit For
+        End If
+      End If
+    End If
+  Next
+
+  If Not connection Is Nothing Then
+    Dim antes
+    antes = connection.Children.Count
+    If antes < 6 Then
+      connection.Children(0).CreateSession
+      For i = 1 To 30
+        WScript.Sleep 500
+        If connection.Children.Count > antes Then Exit For
+      Next
+      If connection.Children.Count > antes Then
+        Set session = connection.Children(connection.Children.Count - 1)
+        sessaoCriada = True
+        Exit Sub
+      End If
+    End If
+    ' limite de janelas: usa a ultima
+    Set session = connection.Children(connection.Children.Count - 1)
+    Exit Sub
+  End If
+
+  ' Ninguem logado: faz o login
+  Fazerlogin
+End Sub
+
+Sub Fazerlogin()
+  Dim senha, i
+  senha = Env("SAP_SENHA")
+  If senha = "" Then Sair 2, "SAP deslogado e sem senha guardada (rode guardar-senha-sap.cmd)"
+  On Error Resume Next
+  Err.Clear
+  Set connection = application.OpenConnection(Env("SAP_CONEXAO"), True)
+  If Err.Number <> 0 Then Sair 5, "nao abriu a conexao '" & Env("SAP_CONEXAO") & "': " & Err.Description
+  Set session = connection.Children(0)
+  If Env("SAP_MANDANTE") <> "" Then session.findById("wnd[0]/usr/txtRSYST-MANDT").text = Env("SAP_MANDANTE")
+  session.findById("wnd[0]/usr/txtRSYST-BNAME").text = Env("SAP_USUARIO")
+  session.findById("wnd[0]/usr/pwdRSYST-BCODE").text = senha
+  If Env("SAP_IDIOMA") <> "" Then session.findById("wnd[0]/usr/txtRSYST-LANGU").text = Env("SAP_IDIOMA")
+  If Err.Number <> 0 Then Sair 3, "tela de login diferente do esperado: " & Err.Description
+  session.findById("wnd[0]").sendVKey 0
+  Esperar
+  ' "Usuario ja conectado": continuar sem encerrar as outras sessoes
+  Err.Clear
+  If ExisteJanela("wnd[1]") Then
+    session.findById("wnd[1]/usr/radMULTI_LOGON_OPT2").select
+    Err.Clear
+    session.findById("wnd[1]/tbar[0]/btn[0]").press
+    Esperar
+  End If
+  ' Ainda na tela de login (ou senha expirada pedindo troca) = falhou
+  Err.Clear
+  Dim naTelaLogin
+  naTelaLogin = False
+  session.findById "wnd[0]/usr/pwdRSYST-BCODE"
+  If Err.Number = 0 Then naTelaLogin = True
+  Err.Clear
+  session.findById "wnd[1]/usr/pwdRSYST-NCODE"
+  If Err.Number = 0 Then naTelaLogin = True
+  Err.Clear
+  If naTelaLogin Or session.Info.User = "" Then
+    Dim msg
+    msg = TextoBarra()
+    On Error Resume Next
+    connection.CloseConnection
+    Sair 2, "login recusado: " & msg
+  End If
+  ' Outras janelas informativas apos o login (ex.: mensagem do sistema): fecha com Enter
+  For i = 1 To 3
+    If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
+  Next
+End Sub
+
+Sub PreencherCampo(id, valor)
+  On Error Resume Next
+  Err.Clear
+  session.findById(id).text = valor
+  If Err.Number <> 0 Then Fechar 3, "campo " & id & " nao encontrado na FBL1N: " & Err.Description
+End Sub
+
+Function ExisteJanela(id)
+  On Error Resume Next
+  Dim w
+  Err.Clear
+  Set w = session.findById(id)
+  ExisteJanela = (Err.Number = 0)
+  Err.Clear
+End Function
+
+Function TextoBarra()
+  On Error Resume Next
+  TextoBarra = session.findById("wnd[0]/sbar").Text
+  Err.Clear
+End Function
+
+Sub Esperar()
+  On Error Resume Next
+  Dim i
+  For i = 1 To 600
+    If Not session.Busy Then Exit For
+    WScript.Sleep 200
+  Next
+  Err.Clear
+End Sub
+
+Function Env(nome)
+  Dim v
+  v = sh.ExpandEnvironmentStrings("%" & nome & "%")
+  If v = "%" & nome & "%" Then v = ""
+  Env = v
+End Function
+
+' Fecha a janela que o robo abriu (/i = so esta sessao) ou volta a sessao para a tela inicial.
+Sub Fechar(codigo, mensagem)
+  On Error Resume Next
+  Dim j
+  For j = 1 To 3
+    If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
+  Next
+  If sessaoCriada Then
+    session.findById("wnd[0]/tbar[0]/okcd").text = "/i"
+    session.findById("wnd[0]").sendVKey 0
+  Else
+    session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
+    session.findById("wnd[0]").sendVKey 0
+  End If
+  Sair codigo, mensagem
+End Sub
+
+Sub Sair(codigo, mensagem)
+  WScript.StdOut.WriteLine "RESULTADO " & codigo & " " & mensagem
+  WScript.Quit codigo
+End Sub
