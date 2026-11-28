@@ -57,6 +57,10 @@ const numero = (v) => (typeof v === 'number' ? v : Number(String(v ?? '').replac
 // dePara: Map conta -> { cnpj, nome }. Devolve as linhas no formato do SAPUI5 e as contas sem CNPJ conhecido
 // (essas linhas seguem sem CNPJ: nao casam com nada e entram no resumo para completar o de-para).
 export function converterFbl1nParaSapui5(rows = [], dePara = new Map()) {
+  // Sem a data de lancamento a partida de CT-e iria para a base sem data (e apagaria a data de quem ja
+  // estava gravado): a provisao por competencia depende dela. A importacao para e pede a coluna.
+  const cabecalho = new Set(rows.length ? Object.keys(rows[0]) : []);
+  const semDataLancamento = rows.length > 0 && !COLUNAS.dataLancamento.some((n) => cabecalho.has(n));
   const linhas = [];
   const contasSemCnpj = new Map();
   for (const row of rows) {
@@ -89,7 +93,7 @@ export function converterFbl1nParaSapui5(rows = [], dePara = new Map()) {
       'Lançamento contábil criado por': String(primeiro(row, COLUNAS.usuario)).trim(),
     });
   }
-  return { linhas, contasSemCnpj };
+  return { linhas, contasSemCnpj, semDataLancamento };
 }
 
 // De-para tirado de um relatorio SAPUI5 (que traz Fornecedor + CNPJ + nome na mesma linha).

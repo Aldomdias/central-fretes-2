@@ -68,3 +68,10 @@ test('de-para a partir do relatorio do Fiori', () => {
   ]);
   assert.deepEqual(lista, [{ codigo_fornecedor: '24866', cnpj: '00972696000380', nome: 'V. M. RAMOS' }]);
 });
+
+test('FBL1N sem data de lancamento e sinalizada', () => {
+  const semData = { ...linhaCte };
+  delete semData['Data de entrada'];
+  assert.equal(converterFbl1nParaSapui5([semData], dePara).semDataLancamento, true);
+  assert.equal(converterFbl1nParaSapui5([linhaCte], dePara).semDataLancamento, false);
+});

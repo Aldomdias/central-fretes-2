@@ -10658,6 +10658,9 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
       await avancar('Relatório FBL1N: buscando o CNPJ de cada fornecedor (Conta)', 4);
       const dePara = await carregarDeParaFornecedoresSap(contasDoRelatorioFbl1n(rows));
       const convertido = converterFbl1nParaSapui5(rows, dePara);
+      if (convertido.semDataLancamento) {
+        throw new Error(`${file.name}: a FBL1N veio sem a coluna "Data de lançamento". Inclua a coluna no layout (Ctrl+F8) e exporte de novo — sem ela as partidas de CT-e ficariam sem data na provisão.`);
+      }
       rows = convertido.linhas;
       headers = rows.length ? Object.keys(rows[0]) : [];
       fbl1n = {
