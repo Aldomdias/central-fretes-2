@@ -20,7 +20,9 @@ import RespostasCteSemNfFatura from '../components/RespostasCteSemNfFatura';
 import { carregarSessao, usuarioEhGestorAuditoria } from '../utils/authLocal';
 import { montarCorpoEmailLaudo, montarEml, slugArquivoEmail } from '../utils/emailLaudoTransportador';
 import { obterRaizCnpj, raizCnpjValida } from '../utils/cnpj';
-import { carregarGruposRaizTransportadora, carregarRaizesAdicionaisPorTransportadora } from '../services/transportadoraCnpjsService';
+import { carregarGruposRaizTransportadora, carregarRaizesAdicionaisPorTransportadora, carregarRaizesTransportadoras } from '../services/transportadoraCnpjsService';
+import { contasDoRelatorioFbl1n, converterFbl1nParaSapui5, deParaDoSapui5, pareceRelatorioFbl1n } from '../utils/sapFbl1n';
+import { carregarDeParaFornecedoresSap, salvarDeParaFornecedoresSap } from '../services/fornecedoresSapService';
 import { lerCteXml } from '../utils/cteXml';
 import { registrarImportacao } from '../services/importacoesStatusService';
 import {
@@ -10647,8 +10649,25 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
     const sub = (texto, ini, fim) => (p) => { avancar(texto, p?.total ? ini + (p.carregados / p.total) * (fim - ini) : ini, { carregados: p?.carregados, total: p?.total }); };
     await avancar('Lendo o arquivo (pode levar alguns segundos em relatórios grandes)', 2);
     const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: '' });
-    const headers = rows.length ? Object.keys(rows[0]) : [];
+    let rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: '' });
+    let headers = rows.length ? Object.keys(rows[0]) : [];
+    // FBL1N (SAP GUI, robo): mesmas partidas do relatorio do Fiori, sem CNPJ. Vira o formato do Fiori
+    // com o CNPJ achado pela Conta (codigo do fornecedor) e segue o mesmo caminho.
+    let fbl1n = null;
+    if (pareceRelatorioFbl1n(headers)) {
+      await avancar('Relatório FBL1N: buscando o CNPJ de cada fornecedor (Conta)', 4);
+      const dePara = await carregarDeParaFornecedoresSap(contasDoRelatorioFbl1n(rows));
+      const convertido = converterFbl1nParaSapui5(rows, dePara);
+      rows = convertido.linhas;
+      headers = rows.length ? Object.keys(rows[0]) : [];
+      fbl1n = {
+        contasSemCnpj: [...convertido.contasSemCnpj.keys()],
+        linhasSemCnpj: [...convertido.contasSemCnpj.values()].reduce((a, b) => a + b, 0),
+      };
+    } else if (pareceRelatorioPagamentosSap(headers)) {
+      // O relatorio do Fiori traz conta e CNPJ juntos: alimenta o de-para usado na FBL1N.
+      try { await salvarDeParaFornecedoresSap(deParaDoSapui5(rows), 'SAPUI5'); } catch (error) { console.warn('[De-para SAP]', error?.message || error); }
+    }
 
     if (pareceRelatorioPagamentosSap(headers)) {
       // Relatorio SAP: cobre a empresa inteira (dezenas de milhares de
@@ -10661,6 +10680,24 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
       } catch (error) {
         console.warn('[Pagamentos SAP] grupos de raiz nao carregados', error?.message || error);
       }
+      // Raizes de transportadora (cadastro + CNPJs adicionais + faturas): o relatorio traz todos os
+      // fornecedores da empresa; partida de CT-e e fila de vinculo manual so recebem transportadora.
+      let raizesTransportadoras = null;
+      try {
+        raizesTransportadoras = await carregarRaizesTransportadoras();
+        (stateAtual.faturas || []).forEach((f) => {
+          const d = String(f.cnpj_transportadora || '').replace(/\D/g, '');
+          if (d.length > 8) raizesTransportadoras.add(d.padStart(14, '0').slice(0, 8));
+        });
+      } catch (error) {
+        console.warn('[Pagamentos SAP] raizes das transportadoras nao carregadas; grava sem o filtro', error?.message || error);
+        raizesTransportadoras = null;
+      }
+      const ehTransportadora = (cnpj) => {
+        if (!raizesTransportadoras?.size) return true;
+        const d = String(cnpj || '').replace(/\D/g, '');
+        return d.length > 8 && raizesTransportadoras.has(d.padStart(14, '0').slice(0, 8));
+      };
       await avancar(`Conciliando ${rows.length.toLocaleString('pt-BR')} linhas com as faturas`, 15);
       const conciliados = conciliarPagamentosSap(stateAtual.faturas, rows, raizesAdicionais);
       await avancar('Avaliando estornos do SAP', 28);
@@ -10677,7 +10714,7 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
       // numero de fatura existente (CNPJ divergente / ambiguo) ou valor igual ao de uma fatura em aberto.
       const STATUS_FECHADOS = new Set(['PAGA', 'PAGA_COM_DESCONTO', 'PAGA_COM_DIVERGENCIA', 'CANCELADA', 'SUBSTITUIDA']);
       const valoresEmAberto = new Set(stateAtual.faturas.filter((f) => !STATUS_FECHADOS.has(f.status)).map((f) => Math.round(Number(f.valor_fatura || 0) * 100)));
-      const paraVincular = conciliados.filter((item) => !item.fatura_id && (
+      const paraVincular = conciliados.filter((item) => !item.fatura_id && ehTransportadora(item.cnpj) && (
         item.resultado === 'CNPJ_DIVERGENTE' || item.resultado === 'AMBIGUO'
         || (item.resultado === 'NAO_LOCALIZADO' && valoresEmAberto.has(Math.round(Number(item.valor_pago || 0) * 100)))
       ));
@@ -10686,7 +10723,9 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
       // Linhas que antes ficaram sem vinculo e agora casaram (ex.: CNPJ adicional cadastrado depois) saem da fila manual.
       await marcarSapSemVinculoResolvidas(matched);
       // Lancamentos de CT-e (MIRO "numero-serie") do mesmo relatorio: base da provisao por competencia.
-      const lancamentosCte = extrairLancamentosCteSap(rows, file.name);
+      const lancamentosCteTodos = extrairLancamentosCteSap(rows, file.name);
+      const lancamentosCte = lancamentosCteTodos.filter((l) => ehTransportadora(l.cnpj_emitente));
+      const lancamentosCteOutrosFornecedores = lancamentosCteTodos.length - lancamentosCte.length;
       let resultadoCtes = { enviadas: 0 };
       try {
         resultadoCtes = await salvarLancamentosCteSap(lancamentosCte, sub('Gravando lançamentos de CT-e', 42, 58));
@@ -10733,6 +10772,10 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
           lancadasFinanceiro: lancadasFinanceiro.length, naoLocalizados, ambiguos, cnpjDivergente, paraVincular: guardadas.salvas || 0,
           lancamentosCte: resultadoCtes.enviadas || 0, erroLancamentosCte: resultadoCtes.erro || '',
           estornosAvaliados: estornosAvaliados.size,
+          lancamentosCteOutrosFornecedores,
+          formato: fbl1n ? 'FBL1N' : 'SAPUI5',
+          contasSemCnpj: fbl1n?.contasSemCnpj || [],
+          linhasSemCnpj: fbl1n?.linhasSemCnpj || 0,
         },
       };
     }
@@ -10783,6 +10826,10 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
     paraVincular: (a?.paraVincular || 0) + (b.paraVincular || 0),
     lancamentosCte: (a?.lancamentosCte || 0) + (b.lancamentosCte || 0),
     erroLancamentosCte: a?.erroLancamentosCte || b.erroLancamentosCte || '',
+    lancamentosCteOutrosFornecedores: (a?.lancamentosCteOutrosFornecedores || 0) + (b.lancamentosCteOutrosFornecedores || 0),
+    formato: [...new Set([a?.formato, b.formato].filter(Boolean).flatMap((f) => f.split(' + ')))].join(' + '),
+    contasSemCnpj: [...new Set([...(a?.contasSemCnpj || []), ...(b.contasSemCnpj || [])])],
+    linhasSemCnpj: (a?.linhasSemCnpj || 0) + (b.linhasSemCnpj || 0),
   });
 
   // Recarrega faturas e pagamentos do banco (a tela so carrega uma vez) e reaplica
@@ -11060,7 +11107,7 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
               <div>
                 <div className="panel-title">Comprovantes de pagamento</div>
                 <p>Layout simples: Numero Fatura, Valor Pago, Data Pagamento, Documento Compensacao.</p>
-                <p>Ou exportacao SAP (contas a pagar): reconhece automaticamente as colunas Referência, Nome do fornecedor, Montante (ME), Status comp., Lançto.compensação e Lançamento contábil. So gravamos e atualizamos as faturas que casaram com o relatorio - o restante (outros fornecedores da empresa) e ignorado.</p>
+                <p>Ou exportacao SAP (contas a pagar): reconhece automaticamente as colunas Referência, Nome do fornecedor, Montante (ME), Status comp., Lançto.compensação e Lançamento contábil. Tambem aceita a FBL1N do SAP GUI (Conta, Referência, Nº documento, Doc.compensação...): o CNPJ vem pelo de-para da Conta. Partida de CT-e e fila de vinculo manual so recebem transportadora. So gravamos e atualizamos as faturas que casaram com o relatorio - o restante (outros fornecedores da empresa) e ignorado.</p>
               </div>
               <div className="audit-form-actions">
                 <button className="btn-primary" disabled={processandoPagamentos} onClick={() => pagamentoRef.current?.click()}>{processandoPagamentos ? 'Processando...' : 'Importar arquivo(s)'}</button>
@@ -11105,6 +11152,9 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
                 {resumoPagamentosSap.ambiguos ? ` · ${resumoPagamentosSap.ambiguos} ambiguo(s) (numero de fatura repetido para o mesmo CNPJ)` : ''}.
                 {resumoPagamentosSap.paraVincular ? <> <strong>{resumoPagamentosSap.paraVincular}</strong> linha(s) do SAP guardada(s) para vincular a mao no painel abaixo.</> : null}
                 {resumoPagamentosSap.lancamentosCte ? <> <strong>{resumoPagamentosSap.lancamentosCte.toLocaleString('pt-BR')}</strong> linha(s) de lancamento de CT-e gravada(s) para a provisao.</> : null}
+                {resumoPagamentosSap.lancamentosCteOutrosFornecedores ? <> {resumoPagamentosSap.lancamentosCteOutrosFornecedores.toLocaleString('pt-BR')} linha(s) com cara de CT-e de fornecedores que nao sao transportadora ignorada(s).</> : null}
+                {resumoPagamentosSap.formato ? <> Formato: {resumoPagamentosSap.formato}.</> : null}
+                {resumoPagamentosSap.linhasSemCnpj ? <> <span className="error-text">{resumoPagamentosSap.linhasSemCnpj} linha(s) da FBL1N sem CNPJ conhecido (conta(s) {resumoPagamentosSap.contasSemCnpj.slice(0, 15).join(', ')}{resumoPagamentosSap.contasSemCnpj.length > 15 ? '...' : ''}): complete o de-para de fornecedores SAP.</span></> : null}
                 {resumoPagamentosSap.erroLancamentosCte ? <> <span className="error-text">Lancamentos de CT-e nao gravados: {resumoPagamentosSap.erroLancamentosCte}</span></> : null}
               </div>
             )}

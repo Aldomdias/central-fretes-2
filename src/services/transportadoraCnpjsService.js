@@ -188,3 +188,26 @@ export async function carregarCadastroPorRaiz() {
   (origens.data || []).forEach((o) => adicionar(o.transportadora_id, o.cnpj_raiz || o.cnpj));
   return porRaiz;
 }
+
+// Raizes de CNPJ que sao de transportadora: cadastro (principal) + CNPJs adicionais ativos.
+// Fica de fora a tabela de origens: ela tem CNPJ de remetente/CD (empresas do grupo), nao de transportadora.
+// Usado na importacao SAP para gravar so partida de transportadora (o relatorio traz todos os fornecedores).
+export async function carregarRaizesTransportadoras() {
+  const raizes = new Set();
+  if (!isSupabaseConfigured()) return raizes;
+  const [transportadoras, adicionais] = await Promise.all([
+    client().from('transportadoras').select('cnpj,cnpj_raiz').limit(20000),
+    client().from('transportadora_cnpjs').select('cnpj_raiz').eq('ativo', true).limit(20000),
+  ]);
+  const erro = transportadoras.error || adicionais.error;
+  if (erro) throw new Error(erro.message || 'Erro ao carregar raizes das transportadoras.');
+  const adicionar = (valor) => {
+    const d = String(valor || '').replace(/\D/g, '');
+    // CNPJ salvo como numero perde o zero a esquerda: completa para 14 antes de tirar a raiz.
+    const raiz = d.length > 8 ? d.padStart(14, '0').slice(0, 8) : d.padStart(8, '0');
+    if (/^\d{8}$/.test(raiz) && !/^0+$/.test(raiz)) raizes.add(raiz);
+  };
+  (transportadoras.data || []).forEach((t) => { adicionar(t.cnpj_raiz); adicionar(t.cnpj); });
+  (adicionais.data || []).forEach((a) => adicionar(a.cnpj_raiz));
+  return raizes;
+}
