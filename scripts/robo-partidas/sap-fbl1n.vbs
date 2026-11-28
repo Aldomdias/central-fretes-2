@@ -66,9 +66,12 @@ session.findById("wnd[0]").sendVKey 16
 Esperar
 session.findById("wnd[1]/tbar[0]/btn[20]").press
 Esperar
+' DY_PATH = pasta, DY_FILENAME = nome do arquivo (caminho inteiro no DY_PATH faz o SAP criar uma PASTA com esse nome)
 Err.Clear
-session.findById("wnd[1]/usr/ctxtDY_PATH").text = arquivo
+session.findById("wnd[1]/usr/ctxtDY_PATH").text = fso.GetParentFolderName(arquivo)
 If Err.Number <> 0 Then Fechar 3, "janela de exportacao diferente do esperado (campo DY_PATH): " & Err.Description
+session.findById("wnd[1]/usr/ctxtDY_FILENAME").text = fso.GetFileName(arquivo)
+If Err.Number <> 0 Then Fechar 3, "janela de exportacao sem o campo do nome do arquivo (DY_FILENAME): " & Err.Description
 session.findById("wnd[1]/tbar[0]/btn[0]").press
 Esperar
 ' Arquivo ja existente (nao deveria: foi apagado antes) -> "Substituir"
