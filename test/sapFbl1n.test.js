@@ -8,7 +8,7 @@ import { mapearPagamentoSap, pareceRelatorioPagamentosSap } from '../src/utils/a
 const linhaCte = {
   'Símb.prtds.em aberto/comp': '', 'Nº documento': '5106324658', 'Tipo de documento': 'RE', 'Data do documento': 46353,
   'Montante em moeda interna': -620, 'Moeda interna': 'BRL', 'Doc.compensação': '', Texto: 'Fatura brut. 0097269600 2233180-3',
-  'Vencimento líquido': 46383, 'Data de compensação': '', 'Referência': '2233180-3', 'Data de entrada': 46353,
+  'Vencimento líquido': 46383, 'Data de compensação': '', 'Referência': '2233180-3', 'Data de lançamento': 46353, 'Data de entrada': 46353,
   Atribuição: '', Empresa: '1420', Conta: '24866',
 };
 const linhaFaturaPaga = {
@@ -70,8 +70,9 @@ test('de-para a partir do relatorio do Fiori', () => {
 });
 
 test('FBL1N sem data de lancamento e sinalizada', () => {
+  // So "Data de entrada" nao serve: e o dia da digitacao.
   const semData = { ...linhaCte };
-  delete semData['Data de entrada'];
+  delete semData['Data de lançamento'];
   assert.equal(converterFbl1nParaSapui5([semData], dePara).semDataLancamento, true);
   assert.equal(converterFbl1nParaSapui5([linhaCte], dePara).semDataLancamento, false);
 });

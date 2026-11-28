@@ -31,7 +31,8 @@ const COLUNAS = {
   moeda: ['Moeda interna', 'Moeda', 'Local Currency', 'Currency'],
   compensacao: ['Doc.compensação', 'Doc.compensacao', 'Documento de compensação', 'Clearing Document'],
   dataCompensacao: ['Data de compensação', 'Data compensação', 'Data de compensacao', 'Clearing date'],
-  dataLancamento: ['Data de lançamento', 'Data lçto.', 'Data de lancamento', 'Posting Date', 'Data de entrada'],
+  // Data de lancamento (BUDAT) e obrigatoria: a "Data de entrada" e o dia da digitacao e no fechamento pode cair em outro mes.
+  dataLancamento: ['Data de lançamento', 'Data lçto.', 'Data de lancamento', 'Posting Date'],
   dataDocumento: ['Data do documento', 'Data documento', 'Document Date'],
   vencimento: ['Vencimento líquido', 'Venc.líquido', 'Vencimento liquido', 'Net due date'],
   atribuicao: ['Atribuição', 'Atribuicao', 'Assignment'],
