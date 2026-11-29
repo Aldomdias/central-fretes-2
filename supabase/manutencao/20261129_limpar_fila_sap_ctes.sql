@@ -25,8 +25,11 @@ select
 from public.financeiro_sap_sem_vinculo;
 
 -- ============================================================ PASSO 2: backup das linhas que vao sair
--- Cria uma copia so dessas linhas. Se a tabela ja existir (rodou antes), apague ou troque o nome.
-create table public.bkp_20261129_sap_sem_vinculo_ctes as
+-- Cria uma copia so dessas linhas no esquema "backup" (fora do "public": a API do site nao enxerga).
+-- Se a tabela ja existir (rodou antes), apague ou troque o nome.
+create schema if not exists backup;
+revoke all on schema backup from anon, authenticated;
+create table backup.bkp_20261129_sap_sem_vinculo_ctes as
 select *
 from public.financeiro_sap_sem_vinculo
 where motivo = 'NAO_LOCALIZADO'
@@ -36,12 +39,12 @@ where motivo = 'NAO_LOCALIZADO'
   and numero_fatura ~ '^0*[0-9]+-0*[0-9]+$';
 
 -- Conferir: tem que dar o mesmo numero de "vao_sair" do passo 1.
-select count(*) as linhas_no_backup from public.bkp_20261129_sap_sem_vinculo_ctes;
+select count(*) as linhas_no_backup from backup.bkp_20261129_sap_sem_vinculo_ctes;
 
 -- ============================================================ PASSO 3: apagar (so o que esta no backup)
 -- Apaga pela chave das linhas copiadas: nada fora do backup pode sair.
 delete from public.financeiro_sap_sem_vinculo f
-using public.bkp_20261129_sap_sem_vinculo_ctes b
+using backup.bkp_20261129_sap_sem_vinculo_ctes b
 where f.chave = b.chave
   and f.vinculado_fatura_id is null
   and f.vinculado_por is null;
@@ -54,8 +57,8 @@ from public.financeiro_sap_sem_vinculo;
 
 -- ============================================================ SE PRECISAR DESFAZER
 -- insert into public.financeiro_sap_sem_vinculo
--- select * from public.bkp_20261129_sap_sem_vinculo_ctes
+-- select * from backup.bkp_20261129_sap_sem_vinculo_ctes
 -- on conflict (chave) do nothing;
 
 -- ============================================================ DEPOIS DE UNS DIAS, se estiver tudo certo
--- drop table public.bkp_20261129_sap_sem_vinculo_ctes;
+-- drop table backup.bkp_20261129_sap_sem_vinculo_ctes;
