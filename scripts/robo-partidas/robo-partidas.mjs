@@ -122,9 +122,14 @@ function exportarDoSap(modo) {
   const de = br(diaUtilAnterior());
   const ate = br(hoje());
   const arquivo = path.join(EXPORT_DIR, `${modo.toLowerCase()}.xlsx`);
-  const sap = CONFIG.sap || {};
   log(`${modo}: FBL1N variante ${variante}, ${modo === 'ABERTO' ? `aberto em ${ate}` : `${de} a ${ate}`}`);
-  const r = spawnSync('cscript.exe', ['//nologo', path.join(PASTA, 'sap-fbl1n.vbs'), variante, modo, de, ate, arquivo], {
+  return { ...rodarSap([variante, modo, de, ate, arquivo]), arquivo };
+}
+
+// Chama o sap-fbl1n.vbs (login, janela, FBL1N ou ZMMCTE_PED_LOG). Devolve { codigo, mensagem }.
+function rodarSap(argumentos) {
+  const sap = CONFIG.sap || {};
+  const r = spawnSync('cscript.exe', ['//nologo', path.join(PASTA, 'sap-fbl1n.vbs'), ...argumentos], {
     encoding: 'latin1',
     windowsHide: true,
     timeout: 20 * 60 * 1000,
@@ -142,7 +147,69 @@ function exportarDoSap(modo) {
   const linha = saida.split(/\r?\n/).find((l) => l.startsWith('RESULTADO')) || saida.split(/\r?\n/).pop() || '';
   const codigo = r.status ?? -1;
   if (r.error) return { codigo: -1, mensagem: r.error.message };
-  return { codigo, mensagem: linha.replace(/^RESULTADO \d+ /, ''), arquivo };
+  return { codigo, mensagem: linha.replace(/^RESULTADO \d+ /, '') };
+}
+
+// ---------------------------------------------------------------- fila de chaves (XML enviado a Verum pela fatura)
+// Antes da FBL1N: reprocessa na ZMMCTE_PED_LOG so as chaves PENDENTES. Depois da rodada "Todas": confere se a
+// partida saiu (ctes_lancamentos_sap) e marca ESCRITURADO. Sem partida depois de HORAS_FILA, marca SEM_PARTIDA.
+const TABELA_FILA = 'sap_reprocessar_chaves';
+const HORAS_FILA = Number(CONFIG.filaXml?.horasMaximo || 24);
+const tabelaAusente = (m = '') => /does not exist|could not find the table|schema cache|42P01|PGRST205/i.test(String(m));
+
+async function pendentesDaFila() {
+  const n = await carregarNucleo();
+  const { data, error } = await n.getSupabaseClient().from(TABELA_FILA)
+    .select('chave_cte,cnpj_emitente,numero_cte,serie_cte,tentativas,criado_em,atualizado_em').eq('status', 'PENDENTE').limit(500);
+  if (error) { if (!tabelaAusente(error.message)) log(`fila de chaves: ${error.message}`); return []; }
+  return data || [];
+}
+
+async function atualizarFila(chave, campos) {
+  const n = await carregarNucleo();
+  const { error } = await n.getSupabaseClient().from(TABELA_FILA).update({ ...campos, atualizado_em: new Date().toISOString() }).eq('chave_cte', chave);
+  if (error) log(`fila de chaves (${chave}): ${error.message}`);
+}
+
+async function reprocessarFila() {
+  if (SIMULAR) return;
+  const pendentes = await pendentesDaFila();
+  if (!pendentes.length) return;
+  const arq = path.join(ESTADO_DIR, 'chaves-reprocessar.txt');
+  fs.writeFileSync(arq, `${pendentes.map((p) => p.chave_cte).join('\r\n')}\r\n`);
+  const de = new Date(); de.setDate(de.getDate() - Number(CONFIG.filaXml?.diasLog || 60));
+  log(`FILA XML: reprocessando ${pendentes.length} chave(s) na ZMMCTE_PED_LOG`);
+  const r = rodarSap([arq, 'REPROCESSAR', br(de), br(hoje()), arq]);
+  log(`FILA XML: SAP (codigo ${r.codigo}) ${r.mensagem}`);
+  if (r.codigo === 2) {
+    fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${r.mensagem}`);
+    throw new Error(`login do SAP falhou (${r.mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
+  }
+  const agora = new Date().toISOString();
+  const motivo = r.codigo === 0 ? null : r.mensagem.slice(0, 300);
+  for (const p of pendentes) await atualizarFila(p.chave_cte, { tentativas: (p.tentativas || 0) + 1, ultima_tentativa: agora, motivo });
+}
+
+async function conferirFila() {
+  if (SIMULAR) return;
+  const pendentes = await pendentesDaFila();
+  if (!pendentes.length) return;
+  const n = await carregarNucleo();
+  const db = n.getSupabaseClient();
+  let ok = 0;
+  for (const p of pendentes) {
+    const { data } = await db.from('ctes_lancamentos_sap').select('lancamento_contabil,data_lancamento,montante')
+      .eq('cnpj_emitente', p.cnpj_emitente).eq('numero_cte', p.numero_cte).eq('serie_cte', p.serie_cte)
+      .lt('montante', 0).order('data_lancamento', { ascending: false }).limit(1);
+    const partida = data?.[0];
+    if (partida) {
+      ok += 1;
+      await atualizarFila(p.chave_cte, { status: 'ESCRITURADO', miro: partida.lancamento_contabil, data_lancamento: partida.data_lancamento, motivo: null });
+    } else if ((Date.now() - new Date(p.criado_em).getTime()) / 3600000 > HORAS_FILA) {
+      await atualizarFila(p.chave_cte, { status: 'SEM_PARTIDA', motivo: `sem partida no SAP depois de ${HORAS_FILA}h de tentativas` });
+    }
+  }
+  log(`FILA XML: ${ok} de ${pendentes.length} chave(s) com partida gravada`);
 }
 
 // O Excel que o SAP abre depois de exportar e fechado pelo sap-fbl1n.vbs (so a planilha do robo).
@@ -273,8 +340,17 @@ async function main() {
     ({ tarefas, compDevidas } = tarefasDoAutomatico(estado));
   } else if (['aberto', 'comp', 'todas'].includes(comando)) {
     tarefas = [comando.toUpperCase()];
+  } else if (comando === 'fila') {
+    // So a fila de chaves: reprocessa, roda a "Todas" (traz a partida) e confere.
+    tarefas = ['TODAS'];
   } else {
-    throw new Error(`comando desconhecido: ${comando} (use auto, aberto, comp, todas ou arquivo)`);
+    throw new Error(`comando desconhecido: ${comando} (use auto, aberto, comp, todas, fila ou arquivo)`);
+  }
+
+  // Fila de chaves (XML enviado a Verum pela fatura): reprocessa antes da FBL1N. No automatico e no "fila".
+  const comFila = comando === 'auto' || comando === 'fila';
+  if (comFila && !fs.existsSync(ARQ_LOGIN_BLOQUEADO)) {
+    try { await reprocessarFila(); } catch (e) { log(`ERRO FILA XML: ${e.message}`); }
   }
 
   for (const modo of tarefas) {
@@ -291,6 +367,7 @@ async function main() {
         estado.comp = { [dia]: [...new Set([...(estado.comp?.[dia] || []), ...compDevidas])] };
       }
       estado.ultimaRodada = { modo, quando: new Date().toISOString(), resumo: r.resumo };
+      if (comFila && modo === 'TODAS') { try { await conferirFila(); } catch (e) { log(`ERRO FILA XML (conferencia): ${e.message}`); } }
       if (!SIMULAR) gravarJson(ARQ_ESTADO, estado);
     } catch (e) {
       log(`ERRO ${modo}: ${e.message}`);

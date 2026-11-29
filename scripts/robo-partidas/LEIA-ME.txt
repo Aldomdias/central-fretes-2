@@ -11,6 +11,10 @@ No automatico (Agendador, a cada 10 min, dentro da "janela" do config.json):
   - 1a rodada do dia ....... Partidas em aberto (abertas na data de hoje)
   - 07:00 e 13:00 .......... Partidas compensadas (compensacao do ultimo dia util ate hoje)
   - toda rodada ............ Todas as partidas (lancamento do ultimo dia util ate hoje)
+Antes da FBL1N, toda rodada tambem reprocessa na ZMMCTE_PED_LOG os CT-es cujo XML acabou de ser
+enviado a Verum pela fatura (painel "CT-es sem chave no OMS" > Enviar XML): a partida sai em ~10 min e a
+fatura mostra "escriturado" com a MIRO. Sem partida em 24h, a chave fica como "robo nao achou a partida".
+Para rodar so isso na hora: rodar.cmd fila
 Segunda-feira o "ultimo dia util" e a sexta. Se uma rodada ainda estiver rodando, a seguinte e pulada.
 
 Se o SAP abrir a planilha no Excel depois de exportar, o robo fecha SO essa planilha (as suas ficam abertas).

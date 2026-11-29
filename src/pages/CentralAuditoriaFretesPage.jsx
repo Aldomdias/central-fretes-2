@@ -4505,7 +4505,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         </div>
       )}
       {omsInvoiceIdValido(fatura.oms_invoice_id) && !ENCERRADOS.has(fatura.status) && (
-        <OmsCtesFaltantesPanel key={fatura.oms_invoice_id} invoiceId={fatura.oms_invoice_id} onArquivosEnviados={importarXmlsEnviadosAoOms} />
+        <OmsCtesFaltantesPanel key={fatura.oms_invoice_id} invoiceId={fatura.oms_invoice_id} numeroFatura={fatura.numero_fatura} onArquivosEnviados={importarXmlsEnviadosAoOms} />
       )}
       {enviosOms[0] && (() => {
         const envio = enviosOms[0];

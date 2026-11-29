@@ -22,6 +22,10 @@ sessaoCriada = False
 comoConectou = ""
 ConectarSap
 
+' ---------------------------------------------------------------- ZMMCTE_PED_LOG (fila de chaves)
+' Modo REPROCESSAR: <variante> = arquivo .txt com uma chave por linha; <de>/<ate> = periodo do log.
+If modo = "REPROCESSAR" Then ReprocessarChaves variante, dataDe, dataAte
+
 ' ---------------------------------------------------------------- FBL1N
 On Error Resume Next
 session.findById("wnd[0]").maximize
@@ -244,6 +248,55 @@ Sub FecharPlanilhaNoExcel(nome, segundos)
     If segundos > 0 Then WScript.Sleep 1000
   Next
   Err.Clear
+End Sub
+
+' Reprocessa na ZMMCTE_PED_LOG so as chaves do arquivo (mesmos passos do robo de Escrituracao).
+' Sai com 0 (reprocessou), 4 (nenhuma das chaves esta no log ainda) ou 3 (tela diferente do esperado).
+Sub ReprocessarChaves(arqChaves, de, ate)
+  Const GRADE_LOG = "wnd[0]/usr/cntlGRID1/shellcont/shell/shellcont[1]/shell"
+  Dim passo, msgFim
+  On Error Resume Next
+  If Not fso.FileExists(arqChaves) Then Fechar 3, "arquivo de chaves nao encontrado: " & arqChaves
+  ' Chaves na area de transferencia (o SAP cola com "Carregar da area de transferencia")
+  sh.Run "cmd /c clip < """ & arqChaves & """", 0, True
+  Err.Clear
+  passo = "abrir a ZMMCTE_PED_LOG"
+  session.findById("wnd[0]").maximize
+  session.findById("wnd[0]/tbar[0]/okcd").text = "/NZMMCTE_PED_LOG"
+  session.findById("wnd[0]").sendVKey 0
+  Esperar
+  passo = "periodo"
+  session.findById("wnd[0]/usr/ctxtS_DATA-LOW").text = de
+  session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = ate
+  passo = "colar as chaves"
+  session.findById("wnd[0]/usr/btn%_S_CHAVE_%_APP_%-VALU_PUSH").press
+  Esperar
+  session.findById("wnd[1]/tbar[0]/btn[16]").press
+  session.findById("wnd[1]/tbar[0]/btn[24]").press
+  session.findById("wnd[1]/tbar[0]/btn[8]").press
+  Esperar
+  passo = "executar"
+  session.findById("wnd[0]/usr/chkP_ERRO").Selected = False
+  session.findById("wnd[0]/usr/chkP_TODE").Selected = True
+  If Err.Number <> 0 Then Fechar 3, "ZMMCTE_PED_LOG diferente do esperado (" & passo & "): " & Err.Description
+  session.findById("wnd[0]/tbar[1]/btn[8]").press
+  Esperar
+  ' Sem grade = nenhuma das chaves chegou no log ainda (XML ainda nao processado pela Verum/SAP)
+  Err.Clear
+  session.findById(GRADE_LOG).setCurrentCell -1, ""
+  If Err.Number <> 0 Then Fechar 4, "nenhuma das chaves esta no log da ZMMCTE_PED_LOG ainda (" & TextoBarra() & ")"
+  passo = "reprocessar"
+  session.findById(GRADE_LOG).SelectAll
+  session.findById("wnd[0]/tbar[1]/btn[13]").press
+  Esperar
+  If Err.Number <> 0 Then Fechar 3, "falhou ao reprocessar: " & Err.Description
+  ' Mensagem de confirmacao, se aparecer
+  If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
+  msgFim = TextoBarra()
+  session.findById("wnd[0]/tbar[0]/btn[3]").press
+  Esperar
+  If msgFim <> "" Then msgFim = " (" & msgFim & ")"
+  Fechar 0, "reprocessado" & msgFim & " - " & comoConectou
 End Sub
 
 Sub PreencherCampo(id, valor)

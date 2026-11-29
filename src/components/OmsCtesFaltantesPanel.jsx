@@ -1,18 +1,41 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { consultarCtesFaltantes, enviarArquivosCte, enviarItensXml } from '../services/omsFaturasService';
 import { buscarXmlsParaLinhas, marcarEnviadosAoOms } from '../services/cteXmlOriginalService';
+import { chaveDoXml, listarChavesReprocessarDaFatura, registrarChavesParaReprocessar } from '../services/reprocessarChavesService';
+import { carregarSessao } from '../utils/authLocal';
 
 const ROTULO_IMPORT = { queued: 'na fila', processing: 'processando', imported: 'gravado', failed: 'falhou' };
+const ROTULO_FILA_ROBO = { PENDENTE: 'na fila do robô (até ~10 min)', ESCRITURADO: 'escriturado, partida gravada', SEM_PARTIDA: 'robô não achou a partida' };
+const ACEITO = (x) => x.status === 'queued' || x.status === 'alreadyExists';
 const ROTULO_ENVIO = { queued: 'na fila do OMS', alreadyExists: 'OMS já tem (ok)', rejected: 'recusado', erro: 'erro na chamada' };
 
 /** Linhas da fatura sem CT-e no OMS + envio dos XMLs originais (cteProc / procEventoCTe). Nunca altera o arquivo. */
-export default function OmsCtesFaltantesPanel({ invoiceId, onArquivosEnviados }) {
+export default function OmsCtesFaltantesPanel({ invoiceId, numeroFatura = '', onArquivosEnviados }) {
   const [aberto, setAberto] = useState(false);
   const [faltantes, setFaltantes] = useState(null);
   const [estado, setEstado] = useState('');
   const [resultado, setResultado] = useState([]);
   const [msg, setMsg] = useState('');
   const [ocupado, setOcupado] = useState(false);
+  const [filaRobo, setFilaRobo] = useState([]);
+
+  const atualizarFilaRobo = () => listarChavesReprocessarDaFatura(invoiceId).then(setFilaRobo).catch(() => {});
+  useEffect(() => { if (aberto) atualizarFilaRobo(); }, [aberto, invoiceId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // XML aceito pela Verum/OMS: a chave vai para a fila do robo de partidas, que reprocessa na ZMMCTE_PED_LOG
+  // na rodada seguinte e grava a partida (sem esperar o processamento normal do SAP).
+  async function mandarParaRobo(chaves) {
+    if (!chaves.length) return '';
+    try {
+      const sessao = carregarSessao();
+      const r = await registrarChavesParaReprocessar(chaves, { omsInvoiceId: invoiceId, numeroFatura, usuario: sessao?.nome || sessao?.email || '' });
+      await atualizarFilaRobo();
+      if (r.aviso) return ` ${r.aviso}`;
+      return r.registradas ? ` ${r.registradas} CT-e(s) na fila do robô de partidas: escritura no SAP e grava a partida em até ~10 min.` : '';
+    } catch (e) {
+      return ` Fila do robô: ${e.message}`;
+    }
+  }
 
   async function atualizar() {
     setOcupado(true); setMsg('');
@@ -28,8 +51,11 @@ export default function OmsCtesFaltantesPanel({ invoiceId, onArquivosEnviados })
     if (!arquivos.length) return;
     setOcupado(true); setMsg(`Enviando ${arquivos.length} arquivo(s)...`); setResultado([]);
     try {
+      const chavePorNome = new Map();
+      for (const a of arquivos) { try { chavePorNome.set(a.name, chaveDoXml(await a.text())); } catch { /* segue sem a chave */ } }
       const r = await enviarArquivosCte(invoiceId, arquivos, { aoProgredir: (n, t) => setMsg(`Enviados ${n} de ${t}...`) });
       setResultado(r);
+      const robo = await mandarParaRobo(r.filter(ACEITO).map((x) => x.chave || x.cteKey || chavePorNome.get(x.nome)).filter(Boolean));
       const rec = r.filter((x) => x.status === 'rejected' || x.status === 'erro').length;
       let local = '';
       if (onArquivosEnviados) {
@@ -38,7 +64,7 @@ export default function OmsCtesFaltantesPanel({ invoiceId, onArquivosEnviados })
         if (l?.falhas?.length) local += ` Não importados na base: ${l.falhas.join(' | ')}.`;
       }
       await atualizar();
-      setMsg((rec ? `${rec} arquivo(s) não foram aceitos. Veja o motivo abaixo.` : 'Arquivos aceitos. Atualize a lista para acompanhar a gravação.') + local);
+      setMsg((rec ? `${rec} arquivo(s) não foram aceitos. Veja o motivo abaixo.` : 'Arquivos aceitos. Atualize a lista para acompanhar a gravação.') + local + robo);
     } catch (e) { setMsg(`OMS: ${e.message}`); } finally { setOcupado(false); }
   }
 
@@ -50,10 +76,11 @@ export default function OmsCtesFaltantesPanel({ invoiceId, onArquivosEnviados })
       const itens = achados.map((a) => ({ nome: a.nome_arquivo || a.chave_cte, chave: a.chave_cte, xml: a.xml_base64 }));
       const r = await enviarItensXml(invoiceId, itens, { aoProgredir: (n, t) => setMsg(`Enviados ${n} de ${t}...`) });
       setResultado(r);
-      await marcarEnviadosAoOms(r.filter((x) => x.status === 'queued' || x.status === 'alreadyExists').map((x) => x.chave).filter(Boolean));
+      await marcarEnviadosAoOms(r.filter(ACEITO).map((x) => x.chave).filter(Boolean));
+      const robo = await mandarParaRobo(r.filter(ACEITO).map((x) => x.chave || x.cteKey).filter(Boolean));
       const rec = r.filter((x) => x.status === 'rejected' || x.status === 'erro').length;
       await atualizar();
-      setMsg(`${achados.length} XML(s) guardado(s) enviado(s)${rec ? `; ${rec} não aceito(s), veja o motivo abaixo` : ''}. Atualize a lista para acompanhar a gravação.`);
+      setMsg(`${achados.length} XML(s) guardado(s) enviado(s)${rec ? `; ${rec} não aceito(s), veja o motivo abaixo` : ''}. Atualize a lista para acompanhar a gravação.${robo}`);
     } catch (e) { setMsg(`OMS: ${e.message}`); } finally { setOcupado(false); }
   }
 
@@ -111,6 +138,28 @@ export default function OmsCtesFaltantesPanel({ invoiceId, onArquivosEnviados })
                 ))}
               </tbody>
             </table>
+          )}
+          {filaRobo.length > 0 && (
+            <div style={{ marginTop: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <strong style={{ fontSize: 12 }}>Robô de partidas (escrituração no SAP)</strong>
+                <button className="btn-secondary" disabled={ocupado} onClick={atualizarFilaRobo}>Atualizar</button>
+              </div>
+              <table className="data-table" style={{ width: '100%', fontSize: 12, marginTop: 4 }}>
+                <thead><tr><th>CT-e</th><th>Situação</th><th>MIRO</th><th>Tentativas</th><th>Última tentativa</th></tr></thead>
+                <tbody>
+                  {filaRobo.map((c) => (
+                    <tr key={c.chave_cte} title={c.chave_cte}>
+                      <td>{c.numero_cte}-{c.serie_cte}</td>
+                      <td>{ROTULO_FILA_ROBO[c.status] || c.status}{c.motivo ? ` (${c.motivo})` : ''}</td>
+                      <td>{c.miro || '-'}</td>
+                      <td>{c.tentativas}</td>
+                      <td>{c.ultima_tentativa ? new Date(c.ultima_tentativa).toLocaleString('pt-BR') : '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}
