@@ -123,7 +123,9 @@ function exportarDoSap(modo) {
   const ate = br(hoje());
   const arquivo = path.join(EXPORT_DIR, `${modo.toLowerCase()}.xlsx`);
   log(`${modo}: FBL1N variante ${variante}, ${modo === 'ABERTO' ? `aberto em ${ate}` : `${de} a ${ate}`}`);
-  return { ...rodarSap([variante, modo, de, ate, arquivo]), arquivo };
+  const r = rodarSap([variante, modo, de, ate, arquivo]);
+  // O VBS pode ter exportado com outro nome (planilha anterior presa no Excel): ele avisa na linha ARQUIVO.
+  return { ...r, arquivo: r.arquivo || arquivo };
 }
 
 // Chama o sap-fbl1n.vbs (login, janela, FBL1N ou ZMMCTE_PED_LOG). Devolve { codigo, mensagem }.
@@ -147,7 +149,8 @@ function rodarSap(argumentos) {
   const linha = saida.split(/\r?\n/).find((l) => l.startsWith('RESULTADO')) || saida.split(/\r?\n/).pop() || '';
   const codigo = r.status ?? -1;
   if (r.error) return { codigo: -1, mensagem: r.error.message };
-  return { codigo, mensagem: linha.replace(/^RESULTADO \d+ /, '') };
+  const arquivoExportado = (saida.split(/\r?\n/).find((l) => l.startsWith('ARQUIVO ')) || '').slice(8).trim();
+  return { codigo, mensagem: linha.replace(/^RESULTADO \d+ /, ''), arquivo: arquivoExportado || null };
 }
 
 // ---------------------------------------------------------------- fila de chaves (XML enviado a Verum pela fatura)
@@ -315,7 +318,14 @@ async function rodarTarefa(modo) {
   }
   if (sap.codigo !== 0) throw new Error(`SAP (codigo ${sap.codigo}): ${sap.mensagem}`);
   log(`${modo}: SAP ${sap.mensagem}`);
-  return processarPlanilha(sap.arquivo, modo);
+  const resultado = await processarPlanilha(sap.arquivo, modo);
+  // Exportacoes com nome alternativo (todas_085612.xlsx) de rodadas anteriores: apaga as que ja estao livres.
+  for (const f of fs.readdirSync(EXPORT_DIR)) {
+    if (new RegExp(`^${modo.toLowerCase()}_\\d{6}\\.xlsx$`, 'i').test(f) && path.join(EXPORT_DIR, f) !== sap.arquivo) {
+      try { fs.unlinkSync(path.join(EXPORT_DIR, f)); } catch { /* ainda aberta */ }
+    }
+  }
+  return resultado;
 }
 
 async function main() {
