@@ -61,7 +61,10 @@ If InStr(1, barra, "Nenhuma partida", vbTextCompare) > 0 Or InStr(1, barra, "No 
 End If
 
 ' Exportar: mesmo caminho da gravacao (Shift+F4 -> salvar arquivo)
+' A planilha da rodada anterior pode ter ficado aberta no Excel (o SAP abre depois de exportar): fecha so ela.
+FecharPlanilhaNoExcel fso.GetFileName(arquivo), 0
 If fso.FileExists(arquivo) Then fso.DeleteFile arquivo, True
+If fso.FileExists(arquivo) Then Fechar 6, "nao consegui apagar " & arquivo & " (aberto em outro programa?)"
 Err.Clear
 session.findById("wnd[0]").sendVKey 16
 Esperar
@@ -86,6 +89,8 @@ Do While Not fso.FileExists(arquivo) And espera < 120
   espera = espera + 1
 Loop
 If Not fso.FileExists(arquivo) Then Fechar 6, "o SAP nao gerou o arquivo " & arquivo
+' Se o SAP abriu a planilha no Excel, fecha (sem salvar: e so a exportacao). Espera ate 15 s ela aparecer.
+FecharPlanilhaNoExcel fso.GetFileName(arquivo), 15
 
 Fechar 0, "ok (" & comoConectou & ")"
 
@@ -212,6 +217,33 @@ Sub Fazerlogin()
   For i = 1 To 3
     If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
   Next
+End Sub
+
+' Fecha no Excel SO a pasta de trabalho com este nome (as outras planilhas abertas ficam como estao).
+' Se o Excel ficar sem nenhuma planilha, fecha o Excel tambem.
+Sub FecharPlanilhaNoExcel(nome, segundos)
+  Dim xl, wb, t, fechou
+  fechou = False
+  On Error Resume Next
+  For t = 0 To segundos
+    Err.Clear
+    Set xl = Nothing
+    Set xl = GetObject(, "Excel.Application")
+    If Err.Number = 0 And Not xl Is Nothing Then
+      For Each wb In xl.Workbooks
+        If LCase(wb.Name) = LCase(nome) Then
+          wb.Close False
+          fechou = True
+        End If
+      Next
+      If fechou Then
+        If xl.Workbooks.Count = 0 Then xl.Quit
+        Exit For
+      End If
+    End If
+    If segundos > 0 Then WScript.Sleep 1000
+  Next
+  Err.Clear
 End Sub
 
 Sub PreencherCampo(id, valor)

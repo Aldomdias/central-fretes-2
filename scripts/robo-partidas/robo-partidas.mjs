@@ -145,16 +145,7 @@ function exportarDoSap(modo) {
   return { codigo, mensagem: linha.replace(/^RESULTADO \d+ /, ''), arquivo };
 }
 
-function fecharExcel(arquivo) {
-  if (!CONFIG.fecharExcel) return;
-  // So no PC do robo (config "fecharExcel": true): o SAP abre o Excel depois de exportar e as janelas se acumulam.
-  const nome = path.basename(arquivo);
-  try {
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `Get-Process excel -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*${nome.replace(/'/g, '')}*' } | Stop-Process -Force`],
-    { windowsHide: true, stdio: 'ignore' });
-  } catch { /* sem Excel aberto */ }
-}
+// O Excel que o SAP abre depois de exportar e fechado pelo sap-fbl1n.vbs (so a planilha do robo).
 
 // ---------------------------------------------------------------- comparacao com a ultima rodada
 const textoCelula = (v) => (v === null || v === undefined ? '' : String(v).trim());
@@ -257,7 +248,6 @@ async function rodarTarefa(modo) {
   }
   if (sap.codigo !== 0) throw new Error(`SAP (codigo ${sap.codigo}): ${sap.mensagem}`);
   log(`${modo}: SAP ${sap.mensagem}`);
-  fecharExcel(sap.arquivo);
   return processarPlanilha(sap.arquivo, modo);
 }
 

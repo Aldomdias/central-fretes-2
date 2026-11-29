@@ -13,6 +13,7 @@ No automatico (Agendador, a cada 10 min, dentro da "janela" do config.json):
   - toda rodada ............ Todas as partidas (lancamento do ultimo dia util ate hoje)
 Segunda-feira o "ultimo dia util" e a sexta. Se uma rodada ainda estiver rodando, a seguinte e pulada.
 
+Se o SAP abrir a planilha no Excel depois de exportar, o robo fecha SO essa planilha (as suas ficam abertas).
 Se o SAP estiver aberto e logado, o robo abre uma JANELA NOVA do SAP so para ele e fecha no fim
 (nao mexe na tela de quem esta usando). Se estiver fechado/deslogado, ele faz o login sozinho.
 Se o login falhar, ele NAO tenta de novo (para nao bloquear o usuario) ate voce rodar guardar-senha-sap.cmd.
@@ -36,7 +37,6 @@ Instalar (na sua maquina para testar, e depois igual no PC do robo)
      "saplogon": caminho do saplogon.exe (o padrao costuma estar certo)
      "janela": dias (0=domingo ... 6=sabado) e horario em que o robo trabalha
      "compensadasHorarios": horarios da rodada de compensadas
-     "fecharExcel": true SO no PC do robo (fecha o Excel que o SAP abre apos exportar)
 3. Dois cliques em guardar-senha-sap.cmd e digite a senha do SAP (fica criptografada pelo Windows;
    so funciona neste usuario, neste PC -> no PC do robo, rode de novo).
 4. Teste a mao, com o SAP aberto:
@@ -51,7 +51,7 @@ Instalar (na sua maquina para testar, e depois igual no PC do robo)
 Levar para o PC do robo
 -----------------------
 Copie a pasta (pode levar estado\ e logs\ junto ou nao) e no PC do robo:
-  - confira o config.json ("fecharExcel": true),
+  - confira o config.json,
   - rode guardar-senha-sap.cmd (a senha nao viaja entre PCs),
   - rode instalar-agendamento.cmd.
 O PC precisa ficar com o usuario do Windows LOGADO (pode bloquear a tela, nao pode sair/desligar):
