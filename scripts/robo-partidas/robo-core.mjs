@@ -55884,7 +55884,8 @@ async function importarRelatorioSap({ rows: linhasArquivo = [], arquivo = "", st
     const naoLocalizados = conciliados.length - matched.length - cnpjDivergente - ambiguos;
     const STATUS_FECHADOS = /* @__PURE__ */ new Set(["PAGA", "PAGA_COM_DESCONTO", "PAGA_COM_DIVERGENCIA", "CANCELADA", "SUBSTITUIDA"]);
     const valoresEmAberto = new Set((stateAtual.faturas || []).filter((f) => !STATUS_FECHADOS.has(f.status)).map((f) => Math.round(Number(f.valor_fatura || 0) * 100)));
-    const paraVincular = conciliados.filter((item) => !item.fatura_id && ehTransportadora(item.cnpj) && (item.resultado === "CNPJ_DIVERGENTE" || item.resultado === "AMBIGUO" || item.resultado === "NAO_LOCALIZADO" && valoresEmAberto.has(Math.round(Number(item.valor_pago || 0) * 100))));
+    const ehReferenciaDeCte = (item) => /^0*\d+-0*\d+$/.test(String(item.numero_fatura || "").trim());
+    const paraVincular = conciliados.filter((item) => !item.fatura_id && ehTransportadora(item.cnpj) && !(item.resultado === "NAO_LOCALIZADO" && ehReferenciaDeCte(item)) && (item.resultado === "CNPJ_DIVERGENTE" || item.resultado === "AMBIGUO" || item.resultado === "NAO_LOCALIZADO" && valoresEmAberto.has(Math.round(Number(item.valor_pago || 0) * 100))));
     await avancar(`Guardando ${paraVincular.length.toLocaleString("pt-BR")} linhas para v\xEDnculo manual`, 36);
     const guardadas = await salvarSapSemVinculo(paraVincular);
     await marcarSapSemVinculoResolvidas(matched);
