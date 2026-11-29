@@ -60,6 +60,7 @@ o SAP GUI so roda com a sessao do Windows aberta.
 Onde ver
 --------
   logs\AAAA-MM-DD.log ........ cada rodada (o que leu, o que enviou, erros)
+  estado\ultima-chamada.txt .. ultima vez que o Agendador chamou o robo (e se estava fora do horario)
   Central > Dashboard ........ card "SAP e partidas" (ultima rodada, "Por Robo SAP (PC)")
   estado\login-bloqueado.txt . existe quando o login falhou (apague rodando guardar-senha-sap.cmd)
   exportacoes\ ............... ultima planilha de cada tipo

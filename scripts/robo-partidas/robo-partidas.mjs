@@ -274,7 +274,11 @@ async function main() {
   let tarefas;
   let compDevidas = [];
   if (comando === 'auto') {
-    if (!dentroDaJanela()) return;
+    // Batida a cada chamada do Agendador (sobrescreve, nao enche o log): mostra que o agendamento esta vivo.
+    const fora = !dentroDaJanela();
+    fs.writeFileSync(path.join(ESTADO_DIR, 'ultima-chamada.txt'),
+      `${new Date().toLocaleString('pt-BR')} - ${fora ? `fora da janela do config.json (dias ${JSON.stringify(CONFIG.janela?.dias || [1, 2, 3, 4, 5])}, ${CONFIG.janela?.inicio || '07:00'}-${CONFIG.janela?.fim || '20:00'}); nada a fazer` : 'dentro da janela; rodando'}\r\n`);
+    if (fora) return;
     ({ tarefas, compDevidas } = tarefasDoAutomatico(estado));
   } else if (['aberto', 'comp', 'todas'].includes(comando)) {
     tarefas = [comando.toUpperCase()];
