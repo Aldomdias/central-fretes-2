@@ -17,8 +17,9 @@ Dim sh, fso
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
-Dim application, connection, session, sessaoCriada
+Dim application, connection, session, sessaoCriada, comoConectou
 sessaoCriada = False
+comoConectou = ""
 ConectarSap
 
 ' ---------------------------------------------------------------- FBL1N
@@ -86,7 +87,7 @@ Do While Not fso.FileExists(arquivo) And espera < 120
 Loop
 If Not fso.FileExists(arquivo) Then Fechar 6, "o SAP nao gerou o arquivo " & arquivo
 
-Fechar 0, "ok"
+Fechar 0, "ok (" & comoConectou & ")"
 
 ' ================================================================ rotinas
 Sub ConectarSap()
@@ -112,12 +113,14 @@ Sub ConectarSap()
   Set application = sapGui.GetScriptingEngine
   If Err.Number <> 0 Then Sair 5, "SAP GUI Scripting desabilitado"
 
-  ' Conexao ja aberta e logada: abre uma janela NOVA so para o robo (nao mexe na tela de quem usa o SAP)
-  Dim conexao
+  ' Conexao ja logada: usa uma janela parada na tela inicial; so abre janela nova se todas estiverem em uso.
+  Dim conexao, vistas, s, transacao
   conexao = Env("SAP_CONEXAO")
+  vistas = ""
   Set connection = Nothing
   For i = 0 To application.Children.Count - 1
     Set c = application.Children(i)
+    vistas = vistas & "[" & c.Description & "] "
     If conexao = "" Or InStr(1, c.Description, conexao, vbTextCompare) > 0 Then
       If c.Children.Count > 0 Then
         If c.Children(0).Info.User <> "" Then
@@ -129,6 +132,17 @@ Sub ConectarSap()
   Next
 
   If Not connection Is Nothing Then
+    ' 1) janela parada na tela inicial (SAP Easy Access) -> reaproveita, sem abrir nem fechar nada
+    For i = connection.Children.Count - 1 To 0 Step -1
+      Set s = connection.Children(i)
+      transacao = UCase(s.Info.Transaction)
+      If Not s.Busy And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
+        Set session = s
+        comoConectou = "janela do SAP ja aberta reaproveitada"
+        Exit Sub
+      End If
+    Next
+    ' 2) todas em uso (alguem trabalhando): abre uma janela so para o robo e fecha no fim
     Dim antes
     antes = connection.Children.Count
     If antes < 6 Then
@@ -140,14 +154,14 @@ Sub ConectarSap()
       If connection.Children.Count > antes Then
         Set session = connection.Children(connection.Children.Count - 1)
         sessaoCriada = True
+        comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim)"
         Exit Sub
       End If
     End If
-    ' limite de janelas: usa a ultima
-    Set session = connection.Children(connection.Children.Count - 1)
-    Exit Sub
+    Sair 3, "SAP logado, mas todas as janelas estao em uso e nao da para abrir outra (limite de 6)"
   End If
 
+  If vistas <> "" Then comoConectou = "conexoes abertas sem login em '" & conexao & "': " & vistas & "-> "
   ' Ninguem logado: faz o login
   Fazerlogin
 End Sub
@@ -193,6 +207,7 @@ Sub Fazerlogin()
     connection.CloseConnection
     Sair 2, "login recusado: " & msg
   End If
+  comoConectou = comoConectou & "fez o login"
   ' Outras janelas informativas apos o login (ex.: mensagem do sistema): fecha com Enter
   For i = 1 To 3
     If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar

@@ -256,6 +256,7 @@ async function rodarTarefa(modo) {
     throw new Error(`login do SAP falhou (${sap.mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
   }
   if (sap.codigo !== 0) throw new Error(`SAP (codigo ${sap.codigo}): ${sap.mensagem}`);
+  log(`${modo}: SAP ${sap.mensagem}`);
   fecharExcel(sap.arquivo);
   return processarPlanilha(sap.arquivo, modo);
 }
