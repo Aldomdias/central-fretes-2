@@ -9,9 +9,9 @@ import { acompanharLote, consultarFatura, enviarLote } from './omsFaturasService
 import { carregarSessao } from '../utils/authLocal';
 import { carregarResumoCtesFaturas } from './diagnosticoFaturasService';
 import { aptidaoEnvioSap } from '../utils/diagnosticoFaturas';
-import { camposDoLote, camposEnvioErpDaFatura, explicarTravasOms, montarPayloadLiberacao, omsInvoiceIdValido, valorAprovadoOms } from '../utils/omsEnvioPuro';
+import { camposDoLote, camposEnvioErpDaFatura, explicarTravasOms, montarPayloadLiberacao, omsInvoiceIdValido } from '../utils/omsEnvioPuro';
 
-export { camposDoLote, montarPayloadLiberacao, omsInvoiceIdValido, valorAprovadoOms };
+export { camposDoLote, montarPayloadLiberacao, omsInvoiceIdValido };
 
 const TABELA = 'fatura_oms_envios';
 
@@ -124,7 +124,7 @@ export async function liberarFaturaNoOms({ fatura, nomeAuditor }) {
   // performedBy gravado no corpo: reenvio (inclusive pelo cron) tem de ser identico, senao o OMS responde REQUEST_ID_REUSED.
   const { data: sessaoAuth } = await db().auth.getSession();
   const idAuditor = sessaoAuth?.session?.user?.id || carregarSessao()?.id;
-  const payload = montarPayloadLiberacao({ requestId, omsInvoiceId, valorFatura: valorAprovadoOms(fatura), performedBy: idAuditor ? { id: idAuditor, name: String(nomeAuditor || '').slice(0, 120) } : null });
+  const payload = montarPayloadLiberacao({ requestId, omsInvoiceId, valorFatura: fatura.valor_fatura, performedBy: idAuditor ? { id: idAuditor, name: String(nomeAuditor || '').slice(0, 120) } : null });
   // requestId gravado ANTES de chamar o OMS.
   const { data: criado, error } = await db().from(TABELA).insert({
     fatura_id: fatura.id, oms_invoice_id: omsInvoiceId, request_id: requestId, payload,
@@ -166,8 +166,7 @@ export const STATUS_LIBERADOS_AMD = new Set(['PRONTA_PARA_PAGAMENTO', 'LIBERADA_
 /**
  * Chamado em TODO caminho que libera a fatura para pagamento (direta, em massa, aprovacao da gestao).
  * So envia se o status novo for de liberacao (ou seja, ja passou pelas regras de aprovacao do AMD).
- * O valor aprovado e o integral, exceto quando a gestao confirmou um desconto (LIBERADA_COM_DESCONTO): ai vai valor - desconto confirmado.
- * O objeto `fatura` deve trazer o status novo e os campos de desconto ja atualizados.
+ * O valor aprovado e o valor da fatura mesmo com desconto: o desconto e tratado a parte, nao muda o valor no OMS.
  * Nunca lanca: falha no OMS nao desfaz a liberacao no AMD. Retorna { resultado, mensagem, envio? } ou null se nao se aplica.
  */
 export async function liberarNoOmsAposAprovacao({ fatura, statusNovo, nomeAuditor }) {
