@@ -55,6 +55,12 @@ function dataIso(v) {
   return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
 }
 
+// Hoje no fuso local, 'AAAA-MM-DD' (campo date): data final padrao = dia em que esta lancando.
+function hojeIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function dataHoraBr(iso) {
   if (!iso) return '-';
   const d = new Date(iso);
@@ -71,7 +77,7 @@ const numStyle = { width: 26, height: 26, borderRadius: '50%', background: '#0f1
 export default function ReprocessarCteRobo() {
   const salvo = useMemo(lerParams, []);
   const [dataInicial, setDataInicial] = useState(salvo.dataInicial || '');
-  const [dataFinal, setDataFinal] = useState(salvo.dataFinal || '');
+  const [dataFinal, setDataFinal] = useState(hojeIso());
   const [lote, setLote] = useState(salvo.lote || LOTE_PADRAO);
   const [ignorar, setIgnorar] = useState(salvo.ignorar ?? TRANSPORTADORAS_IGNORADAS_PADRAO.join(', '));
   const [deduplicar, setDeduplicar] = useState(salvo.deduplicar ?? true);
@@ -108,11 +114,11 @@ export default function ReprocessarCteRobo() {
     const emissoes = itensUsados.map((i) => dataIso(i.emissao)).filter(Boolean).sort();
     const iniCompetencia = competencias.map((c) => `${c.competencia}-01`).filter((d) => /^\d{4}-\d{2}-01$/.test(d)).sort()[0] || '';
     const novaInicial = emissoes[0] || iniCompetencia;
-    if (novaInicial) { setDataInicial(novaInicial); setDataFinal(''); }
+    if (novaInicial) { setDataInicial(novaInicial); setDataFinal(hojeIso()); }
     setStats({ linhasLidas: itens.length, ignoradasTransportadora: ignoradas.length, semChaveValida: 0, chavesBrutas: usadas.length });
     setOrigem(`fila da provisão (${competencias.map((c) => competenciaBr(c.competencia)).join(', ')})`);
     setErro('');
-    setFeedback(`${fmt(usadas.length)} chave(s) pendente(s) da provisão carregada(s)${ignoradas.length ? `; ${fmt(ignoradas.length)} ignorada(s) pela transportadora` : ''}.${novaInicial ? ` Período ajustado: a partir de ${novaInicial.split('-').reverse().join('/')} (emissão mais antiga), sem data final.` : ''} Agora baixe os dados para o Excel (passo 1).`);
+    setFeedback(`${fmt(usadas.length)} chave(s) pendente(s) da provisão carregada(s)${ignoradas.length ? `; ${fmt(ignoradas.length)} ignorada(s) pela transportadora` : ''}.${novaInicial ? ` Período ajustado: a partir de ${novaInicial.split('-').reverse().join('/')} (emissão mais antiga), até hoje (${hojeIso().split('-').reverse().join('/')}).` : ''} Agora baixe os dados para o Excel (passo 1).`);
   }
 
   const iniSap = isoParaSap(dataInicial);
