@@ -140,14 +140,20 @@ Sub ConectarSap()
   Set porPrd = Nothing
   Set unica = Nothing
   For i = 0 To application.Children.Count - 1
-    Set c = application.Children(i)
+    Set c = application.Children(CInt(i))
     usuario = ""
     transacao = ""
     For j = 0 To c.Children.Count - 1
-      If c.Children(j).Info.User <> "" Then usuario = c.Children(j).Info.User
-      transacao = transacao & c.Children(j).Info.Transaction & " "
+      Err.Clear
+      Set s = c.Children(CInt(j))
+      If Err.Number <> 0 Then transacao = transacao & "(erro janela " & j & ": " & Err.Description & ") "
+      Err.Clear
+      If s.Info.User <> "" Then usuario = s.Info.User
+      transacao = transacao & s.Info.Transaction & " "
+      If Err.Number <> 0 Then transacao = transacao & "(erro info: " & Err.Description & ") "
+      Err.Clear
     Next
-    vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] "
+    vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] ""
     If usuario <> "" Then
       logadas = logadas + 1
       Set unica = c
@@ -166,7 +172,7 @@ Sub ConectarSap()
   If Not connection Is Nothing Then
     ' 1) janela parada na tela inicial (SAP Easy Access) -> reaproveita, sem abrir nem fechar nada
     For i = connection.Children.Count - 1 To 0 Step -1
-      Set s = connection.Children(i)
+      Set s = connection.Children(CInt(i))
       transacao = UCase(s.Info.Transaction)
       If Not s.Busy And s.Info.User <> "" And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
         Set session = s
@@ -184,7 +190,7 @@ Sub ConectarSap()
         If connection.Children.Count > antes Then Exit For
       Next
       If connection.Children.Count > antes Then
-        Set session = connection.Children(connection.Children.Count - 1)
+        Set session = connection.Children(CInt(connection.Children.Count - 1))
         sessaoCriada = True
         comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim); " & vistas
         Exit Sub
@@ -205,7 +211,7 @@ Sub Fazerlogin()
   Dim senha, i
   ' Trava: o robo ja fez login ha pouco e mesmo assim nao enxerga o SAP aberto (contexto diferente do Windows):
   ' logar de novo so abriria mais janelas. Para e avisa.
-  If Env("SAP_PODE_LOGAR") = "0" Then Sair 3, "nao enxerga o SAP aberto e ja fez login ha menos de 1 hora; nao vai logar de novo (" & Diagnostico() & ")"
+  If Env("SAP_PODE_LOGAR") = "0" Then Sair 3, "nao enxerga o SAP aberto e ja fez login ha menos de 1 hora; nao vai logar de novo (" & Diagnostico() & "; " & comoConectou & ")"
   senha = Env("SAP_SENHA")
   If senha = "" Then Sair 2, "SAP deslogado e sem senha guardada (rode guardar-senha-sap.cmd)"
   On Error Resume Next
@@ -368,12 +374,12 @@ Sub FaxinaJanelas()
   fechadas = 0
   ' conexoes extras inteiras paradas na tela inicial
   For i = application.Children.Count - 1 To 0 Step -1
-    Set c = application.Children(i)
+    Set c = application.Children(CInt(i))
     If c.Id <> connection.Id Then
       If c.Children.Count > 0 Then
         todasParadas = True
         For j = 0 To c.Children.Count - 1
-          If Not NaTelaInicial(c.Children(j)) Then todasParadas = False
+          If Not NaTelaInicial(c.Children(CInt(j))) Then todasParadas = False
         Next
         If todasParadas And InStr(1, c.Description, Env("SAP_CONEXAO"), vbTextCompare) > 0 Then
           fechadas = fechadas + c.Children.Count
@@ -385,7 +391,7 @@ Sub FaxinaJanelas()
   Next
   ' janelas a mais na conexao do robo
   For j = connection.Children.Count - 1 To 0 Step -1
-    Set s = connection.Children(j)
+    Set s = connection.Children(CInt(j))
     If s.Id <> session.Id Then
       If NaTelaInicial(s) Then
         s.findById("wnd[0]/tbar[0]/okcd").text = "/i"
