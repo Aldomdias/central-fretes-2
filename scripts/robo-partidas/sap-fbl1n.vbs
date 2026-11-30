@@ -126,32 +126,48 @@ Sub ConectarSap()
   Set application = sapGui.GetScriptingEngine
   If Err.Number <> 0 Then Sair 5, "SAP GUI Scripting desabilitado"
 
-  ' Conexao ja logada: usa uma janela parada na tela inicial; so abre janela nova se todas estiverem em uso.
-  Dim conexao, vistas, s, transacao
+  ' Conexao ja logada NESTE PC: usa uma janela parada na tela inicial; so abre janela nova se todas estiverem em uso.
+  ' Escolha da conexao: a do config ("conexao"); senao uma com "PRD" no nome; senao a unica logada.
+  Dim conexao, vistas, s, transacao, j, logadas, porNome, porPrd, unica, usuario
   conexao = Env("SAP_CONEXAO")
   vistas = ""
+  logadas = 0
   Set connection = Nothing
+  Set porNome = Nothing
+  Set porPrd = Nothing
+  Set unica = Nothing
   For i = 0 To application.Children.Count - 1
     Set c = application.Children(i)
-    vistas = vistas & "[" & c.Description & "] "
-    If conexao = "" Or InStr(1, c.Description, conexao, vbTextCompare) > 0 Then
-      If c.Children.Count > 0 Then
-        If c.Children(0).Info.User <> "" Then
-          Set connection = c
-          Exit For
-        End If
-      End If
+    usuario = ""
+    transacao = ""
+    For j = 0 To c.Children.Count - 1
+      If c.Children(j).Info.User <> "" Then usuario = c.Children(j).Info.User
+      transacao = transacao & c.Children(j).Info.Transaction & " "
+    Next
+    vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] "
+    If usuario <> "" Then
+      logadas = logadas + 1
+      Set unica = c
+      If conexao <> "" And InStr(1, c.Description, conexao, vbTextCompare) > 0 And porNome Is Nothing Then Set porNome = c
+      If InStr(1, c.Description, "PRD", vbTextCompare) > 0 And porPrd Is Nothing Then Set porPrd = c
     End If
   Next
+  If Not porNome Is Nothing Then
+    Set connection = porNome
+  ElseIf Not porPrd Is Nothing Then
+    Set connection = porPrd
+  ElseIf logadas = 1 Then
+    Set connection = unica
+  End If
 
   If Not connection Is Nothing Then
     ' 1) janela parada na tela inicial (SAP Easy Access) -> reaproveita, sem abrir nem fechar nada
     For i = connection.Children.Count - 1 To 0 Step -1
       Set s = connection.Children(i)
       transacao = UCase(s.Info.Transaction)
-      If Not s.Busy And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
+      If Not s.Busy And s.Info.User <> "" And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
         Set session = s
-        comoConectou = "janela do SAP ja aberta reaproveitada"
+        comoConectou = "janela do SAP ja aberta reaproveitada; " & vistas
         Exit Sub
       End If
     Next
@@ -167,14 +183,17 @@ Sub ConectarSap()
       If connection.Children.Count > antes Then
         Set session = connection.Children(connection.Children.Count - 1)
         sessaoCriada = True
-        comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim)"
+        comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim); " & vistas
         Exit Sub
       End If
     End If
-    Sair 3, "SAP logado, mas todas as janelas estao em uso e nao da para abrir outra (limite de 6)"
+    Sair 3, "SAP logado, mas todas as janelas estao em uso e nao da para abrir outra (limite de 6): " & vistas
   End If
 
-  If vistas <> "" Then comoConectou = "conexoes abertas sem login em '" & conexao & "': " & vistas & "-> "
+  ' Tem SAP logado neste PC mas nao deu para escolher qual: NAO loga de novo (cada login abre mais janelas)
+  If logadas > 0 Then Sair 3, "ha " & logadas & " conexao(oes) logada(s) e nenhuma com o nome do config.json ('" & conexao & "'): " & vistas
+  If vistas <> "" Then comoConectou = "conexoes abertas sem login: " & vistas & "-> "
+
   ' Ninguem logado: faz o login
   Fazerlogin
 End Sub
