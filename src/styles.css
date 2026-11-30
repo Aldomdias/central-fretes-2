@@ -3740,7 +3740,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
   /* Contraste global: nada pode ficar apagado no tema escuro */
   :root[data-theme="escuro"] { color-scheme: dark; --text: #f1f5ff; --muted: #b8c4dc; --panel-soft: #1e2840; --border: #3d4b6b; --border-soft: #32405d; }
   :root[data-theme="escuro"] body, :root[data-theme="escuro"] .app-content, :root[data-theme="escuro"] .page-shell { color: var(--text); }
-  :root[data-theme="escuro"] :is(h1,h2,h3,h4,h5,h6,label,strong,b,th,td,li,p,span,small,legend,summary,dt,dd) { color: inherit; }
   :root[data-theme="escuro"] .app-content :is(.panel-card,.table-card,.summary-card,.hint-box,.audit-card,.workspace-card,.modal,[class*="modal-content"],[class*="modal-card"],.menu-rapido) { background-color: var(--panel); color: var(--text); border-color: var(--border); }
   :root[data-theme="escuro"] .hint-box, :root[data-theme="escuro"] .summary-card, :root[data-theme="escuro"] .table-card thead th, :root[data-theme="escuro"] .sim-analise-tabela th { background: var(--panel-soft); color: var(--text); }
   :root[data-theme="escuro"] .table-card td, :root[data-theme="escuro"] .table-card th, :root[data-theme="escuro"] .sim-analise-tabela td, :root[data-theme="escuro"] .sim-analise-tabela th { color: var(--text); border-color: var(--border-soft); }
@@ -3807,7 +3806,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
   /* Contraste global: nada pode ficar apagado no tema escuro */
   :root[data-theme="automatico"] { color-scheme: dark; --text: #f1f5ff; --muted: #b8c4dc; --panel-soft: #1e2840; --border: #3d4b6b; --border-soft: #32405d; }
   :root[data-theme="automatico"] body, :root[data-theme="automatico"] .app-content, :root[data-theme="automatico"] .page-shell { color: var(--text); }
-  :root[data-theme="automatico"] :is(h1,h2,h3,h4,h5,h6,label,strong,b,th,td,li,p,span,small,legend,summary,dt,dd) { color: inherit; }
   :root[data-theme="automatico"] .app-content :is(.panel-card,.table-card,.summary-card,.hint-box,.audit-card,.workspace-card,.modal,[class*="modal-content"],[class*="modal-card"],.menu-rapido) { background-color: var(--panel); color: var(--text); border-color: var(--border); }
   :root[data-theme="automatico"] .hint-box, :root[data-theme="automatico"] .summary-card, :root[data-theme="automatico"] .table-card thead th, :root[data-theme="automatico"] .sim-analise-tabela th { background: var(--panel-soft); color: var(--text); }
   :root[data-theme="automatico"] .table-card td, :root[data-theme="automatico"] .table-card th, :root[data-theme="automatico"] .sim-analise-tabela td, :root[data-theme="automatico"] .sim-analise-tabela th { color: var(--text); border-color: var(--border-soft); }
