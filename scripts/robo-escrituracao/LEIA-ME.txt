@@ -1,0 +1,58 @@
+ROBO DE ESCRITURACAO (ZMMCTE_PED_LOG) -> CENTRAL DE FRETES
+==========================================================
+
+O que faz
+---------
+Faz o que o botao "Escriturar CT-e" da planilha do robo (.xlsm) faz, mas fora do Excel: nao trava o Excel,
+faz o login no SAP sozinho e grava na Central. A planilha .xlsm continua funcionando ate voce migrar tudo.
+
+Como usar (a cada rodada)
+-------------------------
+1. Na Central, tela Escrituracao (Reprocessar CT-e): carregue as chaves da fila da provisao (ou deixe sem
+   chaves para o robo exportar o relatorio de erros sozinho) e clique em "Baixar dados para o Excel (.xlsx)".
+   A data final ja vem como hoje.
+2. Dois cliques em rodar.cmd. Ele pega o dados-reprocessar-cte*.xlsx mais novo da pasta Downloads
+   (ou: rodar.cmd C:\caminho\dados-reprocessar-cte.xlsx).
+3. O robo:
+   - COM chaves (fila da provisao): consulta o log da ZMMCTE_PED_LOG e tira quem JA tem documento de MIRO;
+   - SEM chaves: exporta o relatorio de erros, tira as transportadoras ignoradas, as repetidas e quem ja tem MIRO;
+   - mostra quantos CT-e vai reprocessar e pergunta se continua;
+   - reprocessa em lotes;
+   - consulta o log de novo e grava na Central a partida (MIRO) de cada CT-e escriturado, o acompanhamento de
+     lancamentos e a fila da Correcao de saldo (quem segue com erro de saldo).
+   Para so conferir sem reprocessar nem gravar nada: rodar.cmd --simular
+
+Se o SAP estiver aberto e logado, o robo usa uma janela parada na tela inicial (ou abre uma so para ele, que fecha
+no fim). Se estiver fechado/deslogado, faz o login sozinho. Se o login falhar, NAO tenta de novo (para nao bloquear
+o usuario) ate voce rodar guardar-senha-sap.cmd.
+
+Precisa no PC
+-------------
+1. Node.js instalado (https://nodejs.org, versao LTS) - ou o node.exe portatil na pasta node\ .
+2. SAP GUI com scripting ligado: SAP Logon > Opcoes > Acessibilidade e scripts > Scripts:
+   marcar "Ativar scripts" e DESMARCAR "Notificar quando um script se conectar ao SAP GUI"
+   e "Notificar quando um script abrir uma conexao".
+
+Instalar
+--------
+1. Copie esta pasta inteira para C:\robo_escrituracao (pode ser a mesma maquina do robo de partidas).
+2. Copie config.exemplo.json para config.json e confira: "conexao", "mandante", "usuario" (mesmos do robo de
+   partidas). "pastaDados" so se os downloads nao vao para a pasta Downloads padrao.
+   A URL e a chave da Central vem dentro do proprio arquivo de dados baixado: nao precisa colocar aqui.
+3. Dois cliques em guardar-senha-sap.cmd e digite a senha do SAP (fica criptografada pelo Windows; so funciona
+   neste usuario, neste PC).
+4. Teste: rodar.cmd --simular
+
+Onde ver
+--------
+  logs\AAAA-MM-DD.log ........ cada rodada (o que leu, quantos lotes, o que gravou, erros)
+  exportacoes\ ............... ultimo relatorio e ultima consulta do log; partidas_gravadas.csv
+  estado\login-bloqueado.txt . existe quando o login falhou (apague rodando guardar-senha-sap.cmd)
+  Central > Acompanhamento de lancamentos ... o que foi escriturado (tipo ESCRITURACAO)
+
+Arquivos
+--------
+  robo-escrituracao.mjs ..... o robo (dados, filtro, conferencia, gravacao na Central)
+  robo-core.mjs ............. leitor de planilha + linha de partida da Central (gerado: npm run build:robo-escrituracao)
+  sap-escrituracao.vbs ...... a parte do SAP (login, ZMMCTE_PED_LOG, exportacao, reprocessamento)
+  config.json ............... configuracao

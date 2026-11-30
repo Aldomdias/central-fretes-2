@@ -1,0 +1,528 @@
+' Robo de escrituracao (ZMMCTE_PED_LOG): parte do SAP. Chamado pelo robo-escrituracao.mjs (nao precisa rodar a mao).
+'   cscript //nologo sap-escrituracao.vbs EXPORTAR    <ini> <fim> <pasta> <nome>             exporta o relatorio de erros
+'   cscript //nologo sap-escrituracao.vbs SITUACAO    <ini> <fim> <chaves.txt> <pasta> <nome> consulta o log so das chaves
+'   cscript //nologo sap-escrituracao.vbs REPROCESSAR <ini> <fim> <chaves.txt> <lote>         reprocessa em lotes
+' Datas no formato do SAP (dd.mm.aaaa). <fim> = "-" significa SEM data final (opcao "a partir de").
+' Login (so se o SAP estiver fechado/deslogado): variaveis SAP_CONEXAO, SAP_MANDANTE, SAP_USUARIO, SAP_IDIOMA,
+' SAP_SENHA e SAP_LOGON_EXE (passadas pelo robo; a senha vem do arquivo criptografado).
+'
+' Codigos de saida: 0 ok | 2 login falhou (o robo para e nao tenta de novo) | 3 tela/campo diferente do esperado
+'                   4 nenhum registro no periodo/chaves | 5 SAP nao abriu | 6 exportacao nao gerou o arquivo
+Option Explicit
+
+Const GRADE = "wnd[0]/usr/cntlGRID1/shellcont/shell/shellcont[1]/shell"
+Const OPCOES = "wnd[1]/usr/cntlOPTION_CONTAINER/shellcont/shell"
+Const EXPORT = "wnd[1]/usr/ssubSUB_CONFIGURATION:SAPLSALV_GUI_CUL_EXPORT_AS:0512"
+
+Dim args, modo
+Set args = WScript.Arguments
+If args.Count < 1 Then Sair 3, "uso: sap-escrituracao.vbs <EXPORTAR|SITUACAO|REPROCESSAR> ..."
+modo = UCase(args(0))
+
+Dim sh, fso
+Set sh = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+
+Dim application, connection, session, sessaoCriada, comoConectou
+sessaoCriada = False
+comoConectou = ""
+ConectarSap
+
+Select Case modo
+  Case "EXPORTAR"
+    If args.Count < 5 Then Fechar 3, "EXPORTAR precisa de: ini fim pasta nome"
+    ExportarRelatorio args(1), args(2), args(3), args(4)
+  Case "SITUACAO"
+    If args.Count < 6 Then Fechar 3, "SITUACAO precisa de: ini fim chaves.txt pasta nome"
+    ConsultarSituacao args(1), args(2), args(3), args(4), args(5)
+  Case "REPROCESSAR"
+    If args.Count < 5 Then Fechar 3, "REPROCESSAR precisa de: ini fim chaves.txt lote"
+    ReprocessarLotes args(1), args(2), args(3), CLng(args(4))
+  Case Else
+    Fechar 3, "modo desconhecido: " & modo
+End Select
+Fechar 0, "ok (" & comoConectou & ")"
+
+' ================================================================ ZMMCTE_PED_LOG
+Sub AbrirTransacao()
+  On Error Resume Next
+  session.findById("wnd[0]").maximize
+  session.findById("wnd[0]/tbar[0]/okcd").text = "/NZMMCTE_PED_LOG"
+  session.findById("wnd[0]").sendVKey 0
+  Esperar
+  If Err.Number <> 0 Then Fechar 3, "nao abriu a ZMMCTE_PED_LOG: " & Err.Description
+  Err.Clear
+End Sub
+
+' Periodo da tela de selecao. Sem data final o SAP le a inicial como "igual a": escolhe a opcao "a partir de".
+Sub InformarPeriodo(ini, fim)
+  On Error Resume Next
+  Err.Clear
+  session.findById("wnd[0]/usr/ctxtS_DATA-LOW").text = ini
+  If fim <> "-" And fim <> "" Then
+    session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = fim
+  Else
+    session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = ""
+    session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").setFocus
+    session.findById("wnd[0]").sendVKey 2
+    Esperar
+    session.findById(OPCOES).currentCellRow = 1
+    session.findById(OPCOES).selectedRows = "1"
+    session.findById(OPCOES).doubleClickCurrentCell
+    Esperar
+  End If
+  If Err.Number <> 0 Then Fechar 3, "tela de selecao da ZMMCTE_PED_LOG diferente do esperado (periodo): " & Err.Description
+  Err.Clear
+End Sub
+
+' Marca "todos os registros" (Erro desligado), como a planilha antiga.
+Sub MarcarOpcoes()
+  On Error Resume Next
+  Err.Clear
+  session.findById("wnd[0]/usr/chkP_ERRO").Selected = False
+  session.findById("wnd[0]/usr/chkP_TODE").Selected = True
+  If Err.Number <> 0 Then Fechar 3, "caixas Erro/Todos nao encontradas na ZMMCTE_PED_LOG: " & Err.Description
+  Err.Clear
+End Sub
+
+' Cola as chaves (uma por linha, no arquivo) na selecao multipla do campo Chave.
+Sub ColarChaves(arqChaves)
+  On Error Resume Next
+  Err.Clear
+  sh.Run "cmd /c clip < """ & arqChaves & """", 0, True
+  session.findById("wnd[0]/usr/btn%_S_CHAVE_%_APP_%-VALU_PUSH").press
+  Esperar
+  session.findById("wnd[1]/tbar[0]/btn[16]").press
+  session.findById("wnd[1]/tbar[0]/btn[24]").press
+  session.findById("wnd[1]/tbar[0]/btn[8]").press
+  Esperar
+  If Err.Number <> 0 Then Fechar 3, "falhou ao colar as chaves na selecao multipla: " & Err.Description
+  Err.Clear
+End Sub
+
+' A grade do relatorio existe? (sem registros o SAP fica na tela de selecao com uma mensagem)
+Function TemGrade()
+  On Error Resume Next
+  Dim g
+  Err.Clear
+  Set g = session.findById(GRADE)
+  TemGrade = (Err.Number = 0)
+  Err.Clear
+End Function
+
+' Exporta a grade (planilha) para pasta\nome e fecha a planilha que o SAP abrir no Excel. Apaga antes o que sobrou.
+Sub ExportarGrade(pasta, nome)
+  Dim f, t, caminho
+  On Error Resume Next
+  If Not fso.FolderExists(pasta) Then CriarPasta pasta
+  For Each f In fso.GetFolder(pasta).Files
+    If LCase(Left(f.Name, Len(nome))) = LCase(nome) Then
+      FecharPlanilhaNoExcel f.Path, 0
+      fso.DeleteFile f.Path, True
+    End If
+  Next
+  Err.Clear
+  session.findById("wnd[0]/tbar[1]/btn[43]").press
+  Esperar
+  session.findById(EXPORT & "/txtGS_EXPORT-FILE_NAME").text = nome
+  session.findById(EXPORT & "/cmbGS_EXPORT-FORMAT").setFocus
+  session.findById("wnd[1]/tbar[0]/btn[20]").press
+  Esperar
+  session.findById("wnd[1]/usr/ctxtDY_PATH").text = pasta
+  session.findById("wnd[1]/usr/ctxtDY_PATH").setFocus
+  session.findById("wnd[1]/tbar[0]/btn[0]").press
+  Esperar
+  If Err.Number <> 0 Then Fechar 3, "janela de exportacao da grade diferente do esperado: " & Err.Description
+  Err.Clear
+  ' arquivo ja existente (nao deveria) -> "Substituir"
+  If ExisteJanela("wnd[1]") Then session.findById("wnd[1]/tbar[0]/btn[11]").press
+  Err.Clear
+  caminho = ""
+  For t = 1 To 120
+    For Each f In fso.GetFolder(pasta).Files
+      If LCase(Left(f.Name, Len(nome))) = LCase(nome) Then caminho = f.Path
+    Next
+    If caminho <> "" Then Exit For
+    WScript.Sleep 1000
+  Next
+  If caminho = "" Then Fechar 6, "o SAP nao gravou o arquivo " & nome & " em " & pasta
+  WScript.Sleep 3000
+  ' o SAP abre a planilha no Excel depois de exportar: fecha so ela (espera ate 15 s ela aparecer)
+  FecharPlanilhaNoExcel caminho, 15
+  WScript.StdOut.WriteLine "ARQUIVO " & caminho
+End Sub
+
+Sub CriarPasta(pasta)
+  Dim partes, acum, i
+  On Error Resume Next
+  partes = Split(pasta, "\")
+  acum = partes(0)
+  For i = 1 To UBound(partes)
+    acum = acum & "\" & partes(i)
+    If Not fso.FolderExists(acum) Then fso.CreateFolder acum
+  Next
+  Err.Clear
+End Sub
+
+' Equivale ao botao "1. Executar" da planilha antiga: periodo, todos os registros e exportacao.
+Sub ExportarRelatorio(ini, fim, pasta, nome)
+  AbrirTransacao
+  InformarPeriodo ini, fim
+  MarcarOpcoes
+  On Error Resume Next
+  session.findById("wnd[0]/tbar[1]/btn[8]").press
+  Esperar
+  Err.Clear
+  If Not TemGrade() Then Fechar 4, "o relatorio nao trouxe registros no periodo (" & TextoBarra() & ")"
+  ExportarGrade pasta, nome
+End Sub
+
+' Consulta o log (todas as situacoes) so das chaves do arquivo e exporta.
+Sub ConsultarSituacao(ini, fim, arqChaves, pasta, nome)
+  If Not fso.FileExists(arqChaves) Then Fechar 3, "arquivo de chaves nao encontrado: " & arqChaves
+  AbrirTransacao
+  InformarPeriodo ini, fim
+  ColarChaves arqChaves
+  MarcarOpcoes
+  On Error Resume Next
+  session.findById("wnd[0]/tbar[1]/btn[8]").press
+  Esperar
+  Err.Clear
+  If Not TemGrade() Then Fechar 4, "nenhuma das chaves esta no log (" & TextoBarra() & ")"
+  ExportarGrade pasta, nome
+End Sub
+
+' Equivale a macro "Reprocessar": cola cada lote, executa e reprocessa tudo o que apareceu na grade.
+Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
+  Dim ts, linhas(), n, i, k, ini2, fim2, nLotes, lote, tmp, ok, falhas, passo, msg, h
+  If Not fso.FileExists(arqChaves) Then Fechar 3, "arquivo de chaves nao encontrado: " & arqChaves
+  If tamLote < 1 Then tamLote = 200
+  n = 0
+  ReDim linhas(0)
+  Set ts = fso.OpenTextFile(arqChaves, 1)
+  Do While Not ts.AtEndOfStream
+    k = Trim(ts.ReadLine)
+    If k <> "" Then
+      ReDim Preserve linhas(n)
+      linhas(n) = k
+      n = n + 1
+    End If
+  Loop
+  ts.Close
+  If n = 0 Then Fechar 4, "arquivo de chaves vazio"
+  nLotes = Int((n - 1) / tamLote) + 1
+  tmp = fso.BuildPath(fso.GetParentFolderName(arqChaves), "lote-atual.txt")
+  ok = 0
+  falhas = 0
+  AbrirTransacao
+  InformarPeriodo ini, fim
+  For lote = 0 To nLotes - 1
+    ini2 = lote * tamLote
+    fim2 = ini2 + tamLote - 1
+    If fim2 > n - 1 Then fim2 = n - 1
+    Set h = fso.CreateTextFile(tmp, True)
+    For i = ini2 To fim2
+      h.WriteLine linhas(i)
+    Next
+    h.Close
+    On Error Resume Next
+    Err.Clear
+    passo = "colar o lote"
+    sh.Run "cmd /c clip < """ & tmp & """", 0, True
+    session.findById("wnd[0]/usr/btn%_S_CHAVE_%_APP_%-VALU_PUSH").press
+    Esperar
+    session.findById("wnd[1]/tbar[0]/btn[16]").press
+    session.findById("wnd[1]/tbar[0]/btn[24]").press
+    session.findById("wnd[1]/tbar[0]/btn[8]").press
+    Esperar
+    passo = "executar"
+    session.findById("wnd[0]/usr/chkP_ERRO").Selected = False
+    session.findById("wnd[0]/usr/chkP_TODE").Selected = True
+    session.findById("wnd[0]/tbar[1]/btn[8]").press
+    Esperar
+    msg = ""
+    If Err.Number = 0 Then
+      If Not TemGrade() Then
+        msg = "SEMGRADE " & TextoBarra()
+      Else
+        passo = "reprocessar"
+        session.findById(GRADE).setCurrentCell -1, ""
+        session.findById(GRADE).SelectAll
+        session.findById("wnd[0]/tbar[1]/btn[13]").press
+        Esperar
+        If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
+        passo = "voltar"
+        session.findById("wnd[0]/tbar[0]/btn[3]").press
+        Esperar
+      End If
+    End If
+    If Err.Number <> 0 Then
+      falhas = falhas + 1
+      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " FALHOU (" & passo & "): " & Err.Description
+      Err.Clear
+      ' volta para a tela de selecao limpa para o proximo lote
+      AbrirTransacao
+      InformarPeriodo ini, fim
+    ElseIf msg <> "" Then
+      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " " & msg
+      ok = ok + 1
+    Else
+      ok = ok + 1
+      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " OK (" & (fim2 - ini2 + 1) & " chaves)"
+    End If
+  Next
+  On Error Resume Next
+  fso.DeleteFile tmp, True
+  Err.Clear
+  If falhas > 0 And ok = 0 Then Fechar 3, "todos os " & nLotes & " lote(s) falharam"
+  Fechar 0, ok & " lote(s) ok, " & falhas & " com falha - " & comoConectou
+End Sub
+
+' ================================================================ rotinas
+Sub ConectarSap()
+  Dim sapGui, i, c
+  On Error Resume Next
+  Set sapGui = GetObject("SAPGUI")
+  If Err.Number <> 0 Or Not IsObject(sapGui) Then
+    Err.Clear
+    If sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "%SAP_LOGON_EXE%" And sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "" Then
+      sh.Run """" & sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") & """", 1, False
+    Else
+      sh.Run "saplogon.exe", 1, False
+    End If
+    For i = 1 To 60
+      WScript.Sleep 1000
+      Err.Clear
+      Set sapGui = GetObject("SAPGUI")
+      If Err.Number = 0 And IsObject(sapGui) Then Exit For
+    Next
+    If Err.Number <> 0 Or Not IsObject(sapGui) Then Sair 5, "SAP Logon nao abriu (scripting habilitado?)"
+  End If
+  Err.Clear
+  Set application = sapGui.GetScriptingEngine
+  If Err.Number <> 0 Then Sair 5, "SAP GUI Scripting desabilitado"
+
+  ' Conexao ja logada NESTE PC: usa uma janela parada na tela inicial; so abre janela nova se todas estiverem em uso.
+  ' Escolha da conexao: a do config ("conexao"); senao uma com "PRD" no nome; senao a unica logada.
+  Dim conexao, vistas, s, transacao, j, logadas, porNome, porPrd, unica, usuario
+  conexao = Env("SAP_CONEXAO")
+  vistas = ""
+  logadas = 0
+  Set connection = Nothing
+  Set porNome = Nothing
+  Set porPrd = Nothing
+  Set unica = Nothing
+  For i = 0 To application.Children.Count - 1
+    Set c = application.Children(i)
+    usuario = ""
+    transacao = ""
+    For j = 0 To c.Children.Count - 1
+      If c.Children(j).Info.User <> "" Then usuario = c.Children(j).Info.User
+      transacao = transacao & c.Children(j).Info.Transaction & " "
+    Next
+    vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] "
+    If usuario <> "" Then
+      logadas = logadas + 1
+      Set unica = c
+      If conexao <> "" And InStr(1, c.Description, conexao, vbTextCompare) > 0 And porNome Is Nothing Then Set porNome = c
+      If InStr(1, c.Description, "PRD", vbTextCompare) > 0 And porPrd Is Nothing Then Set porPrd = c
+    End If
+  Next
+  If Not porNome Is Nothing Then
+    Set connection = porNome
+  ElseIf Not porPrd Is Nothing Then
+    Set connection = porPrd
+  ElseIf logadas = 1 Then
+    Set connection = unica
+  End If
+
+  If Not connection Is Nothing Then
+    ' 1) janela parada na tela inicial (SAP Easy Access) -> reaproveita, sem abrir nem fechar nada
+    For i = connection.Children.Count - 1 To 0 Step -1
+      Set s = connection.Children(i)
+      transacao = UCase(s.Info.Transaction)
+      If Not s.Busy And s.Info.User <> "" And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
+        Set session = s
+        comoConectou = "janela do SAP ja aberta reaproveitada; " & vistas
+        Exit Sub
+      End If
+    Next
+    ' 2) todas em uso (alguem trabalhando): abre uma janela so para o robo e fecha no fim
+    Dim antes
+    antes = connection.Children.Count
+    If antes < 6 Then
+      connection.Children(0).CreateSession
+      For i = 1 To 30
+        WScript.Sleep 500
+        If connection.Children.Count > antes Then Exit For
+      Next
+      If connection.Children.Count > antes Then
+        Set session = connection.Children(connection.Children.Count - 1)
+        sessaoCriada = True
+        comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim); " & vistas
+        Exit Sub
+      End If
+    End If
+    Sair 3, "SAP logado, mas todas as janelas estao em uso e nao da para abrir outra (limite de 6): " & vistas
+  End If
+
+  ' Tem SAP logado neste PC mas nao deu para escolher qual: NAO loga de novo (cada login abre mais janelas)
+  If logadas > 0 Then Sair 3, "ha " & logadas & " conexao(oes) logada(s) e nenhuma com o nome do config.json ('" & conexao & "'): " & vistas
+  If vistas <> "" Then comoConectou = "conexoes abertas sem login: " & vistas & "-> "
+
+  ' Ninguem logado: faz o login
+  Fazerlogin
+End Sub
+
+Sub Fazerlogin()
+  Dim senha, i
+  senha = Env("SAP_SENHA")
+  If senha = "" Then Sair 2, "SAP deslogado e sem senha guardada (rode guardar-senha-sap.cmd)"
+  On Error Resume Next
+  Err.Clear
+  Set connection = application.OpenConnection(Env("SAP_CONEXAO"), True)
+  If Err.Number <> 0 Then Sair 5, "nao abriu a conexao '" & Env("SAP_CONEXAO") & "': " & Err.Description
+  Set session = connection.Children(0)
+  If Env("SAP_MANDANTE") <> "" Then session.findById("wnd[0]/usr/txtRSYST-MANDT").text = Env("SAP_MANDANTE")
+  session.findById("wnd[0]/usr/txtRSYST-BNAME").text = Env("SAP_USUARIO")
+  session.findById("wnd[0]/usr/pwdRSYST-BCODE").text = senha
+  If Env("SAP_IDIOMA") <> "" Then session.findById("wnd[0]/usr/txtRSYST-LANGU").text = Env("SAP_IDIOMA")
+  If Err.Number <> 0 Then Sair 3, "tela de login diferente do esperado: " & Err.Description
+  session.findById("wnd[0]").sendVKey 0
+  Esperar
+  ' "Usuario ja conectado": continuar sem encerrar as outras sessoes
+  Err.Clear
+  If ExisteJanela("wnd[1]") Then
+    session.findById("wnd[1]/usr/radMULTI_LOGON_OPT2").select
+    Err.Clear
+    session.findById("wnd[1]/tbar[0]/btn[0]").press
+    Esperar
+  End If
+  ' Ainda na tela de login (ou senha expirada pedindo troca) = falhou
+  Err.Clear
+  Dim naTelaLogin
+  naTelaLogin = False
+  session.findById "wnd[0]/usr/pwdRSYST-BCODE"
+  If Err.Number = 0 Then naTelaLogin = True
+  Err.Clear
+  session.findById "wnd[1]/usr/pwdRSYST-NCODE"
+  If Err.Number = 0 Then naTelaLogin = True
+  Err.Clear
+  If naTelaLogin Or session.Info.User = "" Then
+    Dim msg
+    msg = TextoBarra()
+    On Error Resume Next
+    connection.CloseConnection
+    Sair 2, "login recusado: " & msg
+  End If
+  comoConectou = comoConectou & "fez o login"
+  ' Outras janelas informativas apos o login (ex.: mensagem do sistema): fecha com Enter
+  For i = 1 To 3
+    If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
+  Next
+End Sub
+
+' Fecha no Excel SO a planilha deste caminho, em qualquer Excel que esteja com ela aberta (as outras planilhas
+' ficam como estao). Se aquele Excel ficar sem nenhuma planilha, fecha o Excel tambem.
+' segundos > 0: espera ate esse tempo o SAP abrir a planilha (depois de exportar) para entao fechar.
+Sub FecharPlanilhaNoExcel(caminho, segundos)
+  Dim wb, app, t
+  On Error Resume Next
+  For t = 0 To segundos
+    If ArquivoPreso(caminho) Then
+      Err.Clear
+      ' GetObject pelo caminho acha a pasta de trabalho no Excel que a abriu (inclusive outro Excel)
+      Set wb = GetObject(caminho)
+      If Err.Number = 0 And IsObject(wb) Then
+        Set app = wb.Application
+        wb.Close False
+        If app.Workbooks.Count = 0 Then app.Quit
+      End If
+      Err.Clear
+      WScript.Sleep 1500
+      ' Ainda preso (Modo de Exibicao Protegida ou Excel que a automacao nao enxerga): fecha a janela pelo titulo
+      If ArquivoPreso(caminho) Then
+        sh.Run "powershell -NoProfile -ExecutionPolicy Bypass -File """ & fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "fechar-janela-excel.ps1") & """ -Nome """ & fso.GetFileName(caminho) & """", 0, True
+        WScript.Sleep 2000
+      End If
+      Exit For
+    End If
+    If segundos > 0 Then WScript.Sleep 1000
+  Next
+  Err.Clear
+End Sub
+
+' True se o arquivo existe e esta aberto por outro programa (nao da para abrir para escrita).
+Function ArquivoPreso(caminho)
+  Dim f
+  ArquivoPreso = False
+  If Not fso.FileExists(caminho) Then Exit Function
+  On Error Resume Next
+  Err.Clear
+  Set f = fso.OpenTextFile(caminho, 8, False)
+  If Err.Number <> 0 Then
+    ArquivoPreso = True
+  Else
+    f.Close
+  End If
+  Err.Clear
+End Function
+
+Function Dois(n)
+  Dois = Right("0" & n, 2)
+End Function
+
+
+Function ExisteJanela(id)
+  On Error Resume Next
+  Dim w
+  Err.Clear
+  Set w = session.findById(id)
+  ExisteJanela = (Err.Number = 0)
+  Err.Clear
+End Function
+
+Function TextoBarra()
+  On Error Resume Next
+  TextoBarra = session.findById("wnd[0]/sbar").Text
+  Err.Clear
+End Function
+
+Sub Esperar()
+  On Error Resume Next
+  Dim i
+  For i = 1 To 600
+    If Not session.Busy Then Exit For
+    WScript.Sleep 200
+  Next
+  Err.Clear
+End Sub
+
+Function Env(nome)
+  Dim v
+  v = sh.ExpandEnvironmentStrings("%" & nome & "%")
+  If v = "%" & nome & "%" Then v = ""
+  Env = v
+End Function
+
+' Fecha a janela que o robo abriu (/i = so esta sessao) ou volta a sessao para a tela inicial.
+Sub Fechar(codigo, mensagem)
+  On Error Resume Next
+  Dim j
+  For j = 1 To 3
+    If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
+  Next
+  If sessaoCriada Then
+    session.findById("wnd[0]/tbar[0]/okcd").text = "/i"
+    session.findById("wnd[0]").sendVKey 0
+  Else
+    session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
+    session.findById("wnd[0]").sendVKey 0
+  End If
+  Sair codigo, mensagem
+End Sub
+
+Sub Sair(codigo, mensagem)
+  WScript.StdOut.WriteLine "RESULTADO " & codigo & " " & mensagem
+  WScript.Quit codigo
+End Sub

@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "node --test test/*.test.js",
     "build:robo": "node scripts/build-robo-core.cjs",
-    "build:robo-partidas": "node scripts/build-robo-partidas.cjs"
+    "build:robo-partidas": "node scripts/build-robo-partidas.cjs",
+    "build:robo-escrituracao": "node scripts/build-robo-escrituracao.cjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.112.2",

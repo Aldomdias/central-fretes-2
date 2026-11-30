@@ -280,6 +280,7 @@ export default function ReprocessarCteRobo() {
               <button type="button" className="btn-primary" onClick={baixarDadosMacro} title="Planilha comum (sem codigo) para a planilha do robo">Baixar dados para o Excel (.xlsx)</button>
               <BaixarPlanilhaRobo gerar={gerarMacroReprocessar} />
             </div>
+            <p style={{ margin: '8px 0 0', fontSize: 13, color: '#64748b' }}>Sem Excel: o <b>robô de escrituração do PC</b> (pasta <code>scripts/robo-escrituracao</code>, <code>rodar.cmd</code>) usa este mesmo arquivo de dados, faz o login no SAP sozinho e grava as partidas na Central.</p>
             <details style={{ marginTop: 8, fontSize: 13 }}>
               <summary style={{ cursor: 'pointer', color: '#64748b' }}>Outras opções</summary>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
