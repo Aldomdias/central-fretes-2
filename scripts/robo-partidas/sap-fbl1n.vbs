@@ -21,6 +21,7 @@ Dim application, connection, session, sessaoCriada, comoConectou
 sessaoCriada = False
 comoConectou = ""
 ConectarSap
+If Not connection Is Nothing Then FaxinaJanelas
 
 ' ---------------------------------------------------------------- ZMMCTE_PED_LOG (fila de chaves)
 ' Modo REPROCESSAR: <variante> = arquivo .txt com uma chave por linha; <de>/<ate> = periodo do log.
@@ -343,6 +344,54 @@ Sub ReprocessarChaves(arqChaves, de, ate)
   Esperar
   If msgFim <> "" Then msgFim = " (" & msgFim & ")"
   Fechar 0, "reprocessado" & msgFim & " - " & comoConectou
+End Sub
+
+' Faxina: fecha janelas do SAP paradas na tela inicial (Easy Access) que estao sobrando, mantendo so a que o robo
+' usa. Janela em outra transacao (alguem trabalhando) nunca e tocada. Conexao extra em que TODAS as janelas estao
+' paradas na tela inicial tambem e fechada (era um login a mais). Nada em andamento e perdido.
+Function NaTelaInicial(s)
+  Dim tr
+  On Error Resume Next
+  tr = UCase(s.Info.Transaction)
+  NaTelaInicial = (Not s.Busy) And (tr = "SESSION_MANAGER" Or tr = "S000" Or tr = "SMEN")
+  Err.Clear
+End Function
+
+Sub FaxinaJanelas()
+  Dim i, j, c, s, todasParadas, fechadas
+  On Error Resume Next
+  fechadas = 0
+  ' conexoes extras inteiras paradas na tela inicial
+  For i = application.Children.Count - 1 To 0 Step -1
+    Set c = application.Children(i)
+    If c.Id <> connection.Id Then
+      If c.Children.Count > 0 Then
+        todasParadas = True
+        For j = 0 To c.Children.Count - 1
+          If Not NaTelaInicial(c.Children(j)) Then todasParadas = False
+        Next
+        If todasParadas And InStr(1, c.Description, Env("SAP_CONEXAO"), vbTextCompare) > 0 Then
+          fechadas = fechadas + c.Children.Count
+          c.CloseConnection
+          WScript.Sleep 1000
+        End If
+      End If
+    End If
+  Next
+  ' janelas a mais na conexao do robo
+  For j = connection.Children.Count - 1 To 0 Step -1
+    Set s = connection.Children(j)
+    If s.Id <> session.Id Then
+      If NaTelaInicial(s) Then
+        s.findById("wnd[0]/tbar[0]/okcd").text = "/i"
+        s.findById("wnd[0]").sendVKey 0
+        fechadas = fechadas + 1
+        WScript.Sleep 500
+      End If
+    End If
+  Next
+  If fechadas > 0 Then comoConectou = comoConectou & " (faxina: " & fechadas & " janela(s) parada(s) fechada(s))"
+  Err.Clear
 End Sub
 
 Sub PreencherCampo(id, valor)
