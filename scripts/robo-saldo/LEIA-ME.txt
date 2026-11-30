@@ -1,0 +1,35 @@
+ROBO DE CORRECAO DE SALDO -> CENTRAL DE FRETES
+==============================================
+
+O que faz
+---------
+Faz o que o botao "Corrigir saldo" da planilha do robo (.xlsm) faz, fora do Excel e com login automatico no SAP:
+  1. ZMMCTE_PED_LOG no periodo: CT-e com erro "saldo*" (so as chaves do arquivo de dados, se vierem);
+  2. ME2L (layout DEFAULT) dos pedidos: preco liquido de cada um;
+  3. valor liquido correto = ARRED(valor do CT-e x preco liquido / valor bruto do pedido; 2);
+  4. para cada CT-e: abre o pedido (ME22N) pelo log, troca o valor liquido do servico, salva e reprocessa a linha;
+  5. consulta o log e grava na Central a partida (MIRO) de quem escriturou e o acompanhamento de lancamentos.
+ATENCAO: o passo 4 ALTERA pedidos no SAP. Comece SEMPRE por: rodar.cmd --simular
+
+Como usar (a cada rodada)
+-------------------------
+1. Na Central, tela Correcao de saldo: ajuste o periodo (ou carregue as chaves da fila) e clique em
+   "Baixar dados para o Excel (.xlsx)" (arquivo dados-correcao-saldo.xlsx).
+2. rodar.cmd --simular  -> exporta, calcula e mostra o que corrigiria (nada e alterado). Confira
+   exportacoes\resultado_correcao_saldo.csv (chave, pedido, valor do CT-e, valor bruto, valor liquido calculado).
+3. rodar.cmd  -> pergunta "Continuar?" e corrige de verdade.
+   (rodar.cmd C:\caminho\dados-correcao-saldo.xlsx usa um arquivo especifico; sem caminho pega o mais novo em Downloads.)
+
+Instalar (igual aos outros robos)
+---------------------------------
+1. Pasta inteira em C:\robos_central\robo-saldo
+2. config.exemplo.json -> config.json (conexao, mandante, usuario do SAP; mesmos do robo de escrituracao)
+3. guardar-senha-sap.cmd (a senha e criptografada pelo Windows, por usuario e por PC)
+4. Node.js instalado e SAP GUI com scripting ligado (ver o LEIA-ME do robo de escrituracao)
+
+Onde ver
+--------
+  logs\AAAA-MM-DD.log ........................ cada rodada (um registro por CT-e corrigido)
+  exportacoes\resultado_correcao_saldo.csv ... resultado por CT-e (corrigido / falhou / sem calculo)
+  exportacoes\partidas_gravadas.csv .......... partidas gravadas na Central
+  estado\historico.jsonl ..................... resumo de cada rodada (o painel dos robos le este arquivo)

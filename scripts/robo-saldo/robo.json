@@ -1,0 +1,11 @@
+{
+  "id": "saldo",
+  "nome": "Correção de saldo",
+  "descricao": "Corrige o valor líquido do pedido dos CT-e com erro de saldo (ME22N), reprocessa e grava as partidas na Central. Antes, baixe os dados na Central (tela Correção de saldo).",
+  "ordem": 2,
+  "script": "robo-saldo.mjs",
+  "acoes": [
+    { "id": "simular", "nome": "Simular (não altera pedido)", "args": ["--simular", "--sem-perguntar"], "simulacao": true },
+    { "id": "rodar", "nome": "Corrigir saldo agora", "args": ["--sem-perguntar"], "confirmar": "Corrigir o pedido (ME22N) e reprocessar no SAP os CT-e do arquivo de dados mais novo da pasta Downloads? Isso ALTERA pedidos no SAP." }
+  ]
+}
