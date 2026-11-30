@@ -60,3 +60,14 @@ test('explicarTravasOms: CTE_ALREADY_BILLED traz explicacao e o que fazer; codig
   assert.match(b.titulo, /OUTRA_TRAVA/);
   assert.deepEqual(explicarTravasOms([]), []);
 });
+
+test('valorAprovadoOms: desconto so segue se a gestao confirmou (LIBERADA_COM_DESCONTO)', async () => {
+  const { valorAprovadoOms } = await import('../src/utils/omsEnvioPuro.js');
+  const base = { valor_fatura: 15056.75, valor_recuperado: 500.95 };
+  // Com desconto confirmado pelo aprovador (valor pode diferir do sugerido).
+  assert.equal(valorAprovadoOms({ ...base, status: 'LIBERADA_COM_DESCONTO', desconto_aplicado_confirmado: true, valor_recuperado: 400 }), 14656.75);
+  // Sem desconto / auditoria futura / sem diferenca: valor integral, mesmo com valor sugerido gravado.
+  assert.equal(valorAprovadoOms({ ...base, status: 'PRONTA_PARA_PAGAMENTO', desconto_aplicado_confirmado: false }), 15056.75);
+  assert.equal(valorAprovadoOms({ ...base, status: 'PRONTA_PARA_PAGAMENTO', desconto_aplicado_confirmado: true }), 15056.75);
+  assert.equal(valorAprovadoOms({ ...base, status: 'LIBERADA_COM_DESCONTO', desconto_aplicado_confirmado: false }), 15056.75);
+});

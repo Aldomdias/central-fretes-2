@@ -82,7 +82,19 @@ export const OPERADOR_ROBO_OMS = Object.freeze({ id: 'robo-auditor', name: 'Robo
 
 export const omsInvoiceIdValido = (id) => /^[0-9a-f]{24}$/i.test(String(id || '').trim());
 
-/** Corpo do lote de 1 fatura (so liberar). O valor aprovado e o valor da fatura, mesmo com desconto. */
+/**
+ * Valor que vai ao Verum/OMS. Desconto so segue se a gestao CONFIRMOU um desconto (status LIBERADA_COM_DESCONTO,
+ * desconto_aplicado_confirmado e valor_recuperado = valor confirmado pelo aprovador, que pode diferir do sugerido).
+ * Liberada sem desconto, sem diferenca ou por auditoria futura: valor integral da fatura.
+ */
+export function valorAprovadoOms(fatura) {
+  const valor = Number(fatura?.valor_fatura || 0);
+  const confirmado = fatura?.status === 'LIBERADA_COM_DESCONTO' && fatura?.desconto_aplicado_confirmado === true;
+  const desconto = confirmado ? Math.min(Math.max(Number(fatura?.valor_recuperado || 0), 0), valor) : 0;
+  return Number((valor - desconto).toFixed(2));
+}
+
+/** Corpo do lote de 1 fatura (so liberar). valorFatura = valor aprovado a enviar (ver valorAprovadoOms). */
 export function montarPayloadLiberacao({ requestId, omsInvoiceId, valorFatura, performedBy }) {
   return {
     requestId,

@@ -9927,7 +9927,7 @@ function AprovacaoGestao({ state, onState }) {
             } : {},
         });
         // Aprovada e liberada no AMD (inclui a decisao da gestao): libera no OMS/SAP. RECUSAR nao entra (status COM_DIVERGENCIA).
-        const rOms = await liberarNoOmsAposAprovacao({ fatura: { ...fatura, ...campos }, statusNovo, nomeAuditor: usuarioNome });
+        const rOms = await liberarNoOmsAposAprovacao({ fatura: { ...fatura, ...campos, status: statusNovo }, statusNovo, nomeAuditor: usuarioNome });
         resultados.push({ ok: true, nome, oms: rOms });
       } catch (error) {
         resultados.push({ ok: false, nome: fatura.numero_fatura, erro: error.message || String(error) });
