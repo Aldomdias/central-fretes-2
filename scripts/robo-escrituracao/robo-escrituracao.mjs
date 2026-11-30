@@ -327,6 +327,13 @@ async function gravarPartidas(chaves, situacao, dados, central, n) {
   return { gravadas, falhas, hist, histFalha, semMiro, semValor, filaSaldo };
 }
 
+// Historico de rodadas (uma linha JSON por rodada): o painel dos robos le este arquivo para o resumo das operacoes.
+function registrarHistorico(reg) {
+  try {
+    fs.appendFileSync(path.join(ESTADO_DIR, 'historico.jsonl'), `${JSON.stringify({ robo: 'escrituracao', quando: new Date().toISOString(), simulacao: SIMULAR, ...reg })}\n`);
+  } catch { /* historico e so informativo */ }
+}
+
 // ---------------------------------------------------------------- principal
 async function main() {
   const n = await import(pathToFileURL(path.join(PASTA, 'robo-core.mjs')).href);
@@ -343,12 +350,12 @@ async function main() {
   if (!chaves.length) {
     log('sem chaves no arquivo: exportando o relatorio da ZMMCTE_PED_LOG');
     const r = rodarSap(['EXPORTAR', sapDe(dados), sapAte(dados), TRAB_DIR, ARQ_EXPORT]);
-    if (r.codigo === 4) { log(`o relatorio nao trouxe registros no periodo (${r.mensagem})`); return; }
+    if (r.codigo === 4) { log(`o relatorio nao trouxe registros no periodo (${r.mensagem})`); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
     if (r.codigo !== 0) throw new Error(`SAP (codigo ${r.codigo}): ${r.mensagem}`);
     const rel = chavesDoRelatorio(lerExport(r.arquivo, n), dados);
     log(`relatorio lido: ${rel.chaves.length} chave(s); ${rel.stats.ign} linha(s) de transportadora ignorada; ${rel.stats.semMsg} sem mensagem; ${rel.stats.comMiro} de CT-e ja com MIRO`);
     chaves = rel.chaves;
-    if (!chaves.length) { log('nenhum CT-e com erro no periodo (depois de tirar as ignoradas)'); return; }
+    if (!chaves.length) { log('nenhum CT-e com erro no periodo (depois de tirar as ignoradas)'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
   } else {
     log(`${chaves.length} chave(s) vieram da Central; conferindo no log quais ja tem MIRO`);
     const s = consultarSituacao(chaves, dados, n);
@@ -358,7 +365,7 @@ async function main() {
       log(`conferencia no log: ${chaves.length - pendentes.length} chave(s) ja com MIRO (puladas); ${pendentes.length} pendente(s)`);
       chaves = pendentes;
     }
-    if (!chaves.length) { log('todas as chaves da lista ja tem MIRO no SAP: nada a reprocessar'); return; }
+    if (!chaves.length) { log('todas as chaves da lista ja tem MIRO no SAP: nada a reprocessar'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
   }
 
   if (SIMULAR) { log(`SIMULACAO: reprocessaria ${chaves.length} chave(s) em ${Math.ceil(chaves.length / dados.lote)} lote(s); nada foi enviado ao SAP nem gravado`); return; }
@@ -375,6 +382,7 @@ async function main() {
   const s2 = consultarSituacao(chaves, dados, n);
   if (s2.semLog) { log('o SAP nao achou as chaves no log depois do reprocessamento; nada gravado'); return; }
   const g = await gravarPartidas(chaves, s2, dados, central, n);
+  registrarHistorico({ status: g.falhas || g.histFalha ? 'ATENCAO' : 'OK', chaves: chaves.length, gravadas: g.gravadas, falhas: g.falhas, semMiro: g.semMiro, semValor: g.semValor, filaSaldo: g.filaSaldo, usuario: dados.usuario });
   log(`RESUMO: ${chaves.length} chave(s) reprocessada(s); partidas gravadas na Central: ${g.gravadas}${g.falhas ? ` (${g.falhas} com falha)` : ''}; acompanhamento: ${g.hist}${g.histFalha ? ` (${g.histFalha} com falha)` : ''}; sem MIRO no log (nao escriturados): ${g.semMiro}; sem valor na base: ${g.semValor}${g.filaSaldo ? `; ${g.filaSaldo} com erro de saldo foram para a fila da Correcao de saldo` : ''}`);
 }
 
@@ -382,6 +390,6 @@ if (!pegarTrava()) {
   log('outra rodada ainda em andamento; esta foi pulada');
 } else {
   main()
-    .catch((e) => { log(`ERRO: ${e.message}`); process.exitCode = 1; })
+    .catch((e) => { log(`ERRO: ${e.message}`); registrarHistorico({ status: 'ERRO', erro: e.message.slice(0, 300) }); process.exitCode = 1; })
     .finally(soltarTrava);
 }

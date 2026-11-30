@@ -10,3 +10,5 @@ test-output.txt
 .codex-build-*/
 logs/
 _saida/
+
+node_modules/.vite/
