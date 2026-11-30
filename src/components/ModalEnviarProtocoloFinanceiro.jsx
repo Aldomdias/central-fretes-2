@@ -35,7 +35,7 @@ const NOME_STATUS_PROTOCOLO = {
   MISTA: 'Mista',
 };
 
-export default function ModalEnviarProtocoloFinanceiro({ state, fatura, detalhes, tolerancia, descontoAutomaticoExato, sessao, onClose, onState }) {
+export default function ModalEnviarProtocoloFinanceiro({ state, fatura, detalhes, tolerancia, descontoAutomaticoExato, semDescontoAutomatico = false, sessao, onClose, onState }) {
   const [carregando, setCarregando] = useState(true);
   const [contasBancarias, setContasBancarias] = useState([]);
   const [contaSelecionadaId, setContaSelecionadaId] = useState('');
@@ -100,8 +100,9 @@ export default function ModalEnviarProtocoloFinanceiro({ state, fatura, detalhes
   // O protocolo precisa usar o mesmo snapshot exibido nos cards da fatura.
   // auditoria_total_descontar e apenas o ultimo valor persistido e pode estar
   // defasado depois de recalculo, saldo autorizado ou mudanca de opcao.
-  const descontoAutomaticoTotal = Number(descontoAutomaticoExato ?? descontoAutomatico.total ?? 0);
-  const compensacaoCobrancaMenor = Number((descontoAutomaticoTotal - descontoAutomatico.total).toFixed(2));
+  // Auditoria futura: valor cheio, sem desconto automatico (a diferenca so e tratada na auditoria posterior).
+  const descontoAutomaticoTotal = semDescontoAutomatico ? 0 : Number(descontoAutomaticoExato ?? descontoAutomatico.total ?? 0);
+  const compensacaoCobrancaMenor = semDescontoAutomatico ? 0 : Number((descontoAutomaticoTotal - descontoAutomatico.total).toFixed(2));
   const descontoManualNum = Number(descontoManual || 0) || 0;
   const descontoTotal = Number((descontoAutomaticoTotal + descontoManualNum).toFixed(2));
   const valorRealAPagar = Number((valorFatura - descontoTotal).toFixed(2));

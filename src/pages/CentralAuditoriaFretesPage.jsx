@@ -47,7 +47,7 @@ import { carregarResumoCtesFaturas } from '../services/diagnosticoFaturasService
 import OmsCtesFaltantesPanel from '../components/OmsCtesFaltantesPanel';
 import { guardarXmlsOriginais, montarRegistroXml } from '../services/cteXmlOriginalService';
 import { importarIdsOmsDaPlanilha, resumirImportacaoIds } from '../services/omsIdFaturasService';
-import { ROTULO_ENVIO_OMS, atualizarEnvioOms, estadoEnvioOms, faturasComMesmoCte, listarEnviosOms, liberarFaturaNoOms, liberarNoOmsAposAprovacao } from '../services/omsFaturasEnvioService';
+import { ROTULO_ENVIO_OMS, STATUS_LIBERADOS_AMD, atualizarEnvioOms, estadoEnvioOms, faturasComMesmoCte, listarEnviosOms, liberarFaturaNoOms, liberarNoOmsAposAprovacao } from '../services/omsFaturasEnvioService';
 import AlertaBloqueioOms from '../components/AlertaBloqueioOms';
 import { explicarTravasOms } from '../utils/omsEnvioPuro';
 import { getSupabaseClient as getSupabaseOms } from '../lib/supabaseClient';
@@ -2254,7 +2254,19 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
   }, [detalhesOriginais.length, fatura.id, mensagemLiberacao, referenciaCtes]);
   const saldoTransporteDoCte = (item) => Number(item.saldo_autorizado || 0);
   const resumoAuditoriaFatura = useMemo(() => resumirDetalhesAuditoria(detalhes, toleranciaFatura), [detalhes, toleranciaFatura.acima, toleranciaFatura.abaixo]);
-  const totalDescontarFatura = descontoConformeEscolha(resumoAuditoriaFatura.cobrancaAcima, resumoAuditoriaFatura.cobrancaAbaixo, faturaConsideraMenor(fatura));
+  // Liberada pela gestao como "auditoria futura": paga-se o valor cheio e nenhum
+  // desconto automatico pode ser aplicado (nem no protocolo do financeiro) ate a
+  // auditoria posterior. Vale a decisao de liberacao mais recente da fatura.
+  const liberadaAuditoriaFutura = useMemo(() => {
+    if (!STATUS_LIBERADOS_AMD.has(fatura.status)) return false;
+    const ultima = state.historico
+      .filter((item) => item.fatura_id === fatura.id && STATUS_LIBERADOS_AMD.has(item.status_novo))
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))[0];
+    return ultima?.acao === 'APROVACAO_GESTAO_LIBEROU_AUDITORIA_FUTURA';
+  }, [state.historico, fatura.id, fatura.status]);
+  const totalDescontarFatura = liberadaAuditoriaFutura
+    ? 0
+    : descontoConformeEscolha(resumoAuditoriaFatura.cobrancaAcima, resumoAuditoriaFatura.cobrancaAbaixo, faturaConsideraMenor(fatura));
   const diferencaAtualFatura = Number((Number(fatura.valor_fatura || 0) - resumoAuditoriaFatura.calculoAmd).toFixed(2));
   // Marcar/desmarcar "Cobranca a menor" grava a escolha na fatura: a lista e a
   // liberacao (individual e em lote) passam a seguir a mesma regra.
@@ -4083,7 +4095,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         <Card label="Calculo AMD" value={dinheiro(resumoAuditoriaFatura.calculoAmd)} />
         <Card label="Cobranca acima" value={dinheiro(resumoAuditoriaFatura.cobrancaAcima)} color="#dc2626" onClick={() => cliqueCard('acima')} ativo={cardAtivo('acima')} />
         <Card label="Cobranca abaixo" value={dinheiro(resumoAuditoriaFatura.cobrancaAbaixo)} color="#d97706" onClick={() => cliqueCard('abaixo')} ativo={cardAtivo('abaixo')} />
-        <Card label="Total a descontar" value={dinheiro(totalDescontarFatura)} color={totalDescontarFatura ? '#d97706' : '#047857'} detail={faturaConsideraMenor(fatura) ? 'Considerando cobranca a menor' : 'So cobranca a maior'} />
+        <Card label="Total a descontar" value={dinheiro(totalDescontarFatura)} color={totalDescontarFatura ? '#d97706' : '#047857'} detail={liberadaAuditoriaFutura ? 'Auditoria futura: valor cheio, sem desconto' : faturaConsideraMenor(fatura) ? 'Considerando cobranca a menor' : 'So cobranca a maior'} />
         <Card
           label="CT-es com partida"
           value={resumoPartidasCtes ? resumoPartidasCtes.com : (erroPartidasCtes ? '—' : '...')}
@@ -4537,6 +4549,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
           detalhes={detalhes}
           tolerancia={toleranciaFatura}
           descontoAutomaticoExato={totalDescontarFatura}
+          semDescontoAutomatico={liberadaAuditoriaFutura}
           sessao={sessao}
           onClose={() => setProtocoloAberto(false)}
           onState={onState}
