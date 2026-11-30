@@ -211,7 +211,15 @@ Sub Fazerlogin()
   Dim senha, i
   ' Trava: o robo ja fez login ha pouco e mesmo assim nao enxerga o SAP aberto (contexto diferente do Windows):
   ' logar de novo so abriria mais janelas. Para e avisa.
-  If Env("SAP_PODE_LOGAR") = "0" Then Sair 3, "nao enxerga o SAP aberto e ja fez login ha menos de 1 hora; nao vai logar de novo (" & Diagnostico() & "; " & comoConectou & ")"
+  ' Trava: ha janela do SAP na tela mas o robo nao enxerga a conexao -> logar so abriria mais janelas.
+  ' Sem janela do SAP na tela, pode logar. Se nao der para contar as janelas, vale a trava de 1 hora.
+  Dim telas
+  telas = JanelasSapNaTela()
+  If telas = "" Then
+    If Env("SAP_PODE_LOGAR") = "0" Then Sair 3, "nao enxerga o SAP aberto e ja fez login ha menos de 1 hora; nao vai logar de novo (" & Diagnostico() & "; " & comoConectou & ")"
+  ElseIf CLng(Split(telas, "|")(0)) > 0 Then
+    Sair 3, "ha " & Split(telas, "|")(0) & " janela(s) do SAP na tela que o robo nao consegue usar (" & Split(telas, "|")(1) & "); nao vai logar de novo. " & Diagnostico()
+  End If
   senha = Env("SAP_SENHA")
   If senha = "" Then Sair 2, "SAP deslogado e sem senha guardada (rode guardar-senha-sap.cmd)"
   On Error Resume Next
@@ -404,6 +412,18 @@ Sub FaxinaJanelas()
   If fechadas > 0 Then comoConectou = comoConectou & " (faxina: " & fechadas & " janela(s) parada(s) fechada(s))"
   Err.Clear
 End Sub
+
+' Janelas do SAP abertas na tela (contar-janelas-sap.ps1): "N|titulos", ou "" se nao deu para contar.
+Function JanelasSapNaTela()
+  Dim ex, saida
+  On Error Resume Next
+  JanelasSapNaTela = ""
+  Set ex = sh.Exec("powershell -NoProfile -ExecutionPolicy Bypass -File """ & fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "contar-janelas-sap.ps1") & """")
+  If Err.Number <> 0 Then Err.Clear : Exit Function
+  saida = Trim(ex.StdOut.ReadAll())
+  If InStr(saida, "|") > 0 And IsNumeric(Split(saida, "|")(0)) Then JanelasSapNaTela = saida
+  Err.Clear
+End Function
 
 ' Para o log: quantas conexoes o robo enxerga e se ele mesmo teve de abrir o SAP Logon.
 Function Diagnostico()
