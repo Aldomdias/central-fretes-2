@@ -14,6 +14,7 @@
 
 import { TRANSACAO_SAP, dataSapValida } from './reprocessarCte';
 import { declaracoesPartidasVba, rotinasPartidasVba } from './partidasRoboVba';
+import { PLANILHA_ROBO } from './sapMacroExcel';
 
 export const MACRO_SALDO = 'CorrigirSaldo';
 export const NOME_DADOS_SALDO = 'dados-correcao-saldo.xlsx';
@@ -648,7 +649,9 @@ export function gerarMacroSaldo() {
 export function matrizDadosSaldo({ chaves = [], dataInicial, dataFinal = '', ignorar = [], central = {}, usuario = '' }) {
   if (!dataSapValida(dataInicial)) throw new Error('Informe a data inicial.');
   if (dataFinal && !dataSapValida(dataFinal)) throw new Error('Data final invalida.');
-  const { versao } = gerarMacroSaldo();
+  // Versao da planilha .xlsm PUBLICADA: a planilha da equipe segue aceitando o arquivo de dados mesmo depois de a
+  // macro mudar. Ao publicar a planilha nova, atualize PLANILHA_ROBO.versoes.CorrigirSaldo.
+  const versao = PLANILHA_ROBO.versoes.CorrigirSaldo;
   const listaIgnorar = ignorar.map((t) => semAcento(t).toUpperCase().trim()).filter(Boolean).join(',');
   return [
     ['chave', '', `macro ${versao}`, dataInicial, dataFinal, listaIgnorar, central.url || '', central.chave || '', usuario || '', '', 'saldo'],
