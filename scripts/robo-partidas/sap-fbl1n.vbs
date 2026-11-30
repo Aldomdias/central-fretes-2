@@ -153,7 +153,7 @@ Sub ConectarSap()
       If Err.Number <> 0 Then transacao = transacao & "(erro info: " & Err.Description & ") "
       Err.Clear
     Next
-    vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] ""
+    vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] "
     If usuario <> "" Then
       logadas = logadas + 1
       Set unica = c
