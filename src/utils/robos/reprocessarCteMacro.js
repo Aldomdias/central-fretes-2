@@ -16,6 +16,7 @@ import {
   dataSapValida,
 } from './reprocessarCte';
 import { declaracoesPartidasVba, rotinasPartidasVba } from './partidasRoboVba';
+import { PLANILHA_ROBO } from './sapMacroExcel';
 
 export const MACRO_REPROCESSAR = 'ReprocessarCTe';
 export const NOME_DADOS_REPROCESSAR = 'dados-reprocessar-cte.xlsx';
@@ -518,7 +519,10 @@ export function gerarMacroReprocessar() {
 export function matrizDadosReprocessar({ chaves = [], dataInicial, dataFinal = '', lote = LOTE_PADRAO, ignorar = [], deduplicar = true, central = {}, usuario = '' }) {
   if (!dataSapValida(dataInicial)) throw new Error('Informe a data inicial.');
   if (dataFinal && !dataSapValida(dataFinal)) throw new Error('Data final invalida.');
-  const { versao } = gerarMacroReprocessar();
+  // Versao da planilha .xlsm PUBLICADA (nao a do codigo novo): a planilha atual continua aceitando este arquivo de
+  // dados mesmo depois de a macro mudar. O robo do PC (scripts/robo-escrituracao) nao confere a versao.
+  // Ao publicar a planilha nova, atualize PLANILHA_ROBO.versoes.ReprocessarCTe.
+  const versao = PLANILHA_ROBO.versoes.ReprocessarCTe;
   const n = Math.max(1, Math.floor(Number(lote)) || LOTE_PADRAO);
   const listaIgnorar = ignorar.map((t) => semAcento(t).toUpperCase().trim()).filter(Boolean).join(',');
   return [
