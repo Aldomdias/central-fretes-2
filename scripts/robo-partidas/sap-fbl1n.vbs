@@ -17,7 +17,8 @@ Dim sh, fso
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
-Dim application, connection, session, sessaoCriada, comoConectou
+Dim application, connection, session, sessaoCriada, comoConectou, abriuLogon
+abriuLogon = "nao"
 sessaoCriada = False
 comoConectou = ""
 ConectarSap
@@ -110,6 +111,7 @@ Sub ConectarSap()
   Set sapGui = GetObject("SAPGUI")
   If Err.Number <> 0 Or Not IsObject(sapGui) Then
     Err.Clear
+    abriuLogon = "sim"
     If sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "%SAP_LOGON_EXE%" And sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "" Then
       sh.Run """" & sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") & """", 1, False
     Else
@@ -201,6 +203,9 @@ End Sub
 
 Sub Fazerlogin()
   Dim senha, i
+  ' Trava: o robo ja fez login ha pouco e mesmo assim nao enxerga o SAP aberto (contexto diferente do Windows):
+  ' logar de novo so abriria mais janelas. Para e avisa.
+  If Env("SAP_PODE_LOGAR") = "0" Then Sair 3, "nao enxerga o SAP aberto e ja fez login ha menos de 1 hora; nao vai logar de novo (" & Diagnostico() & ")"
   senha = Env("SAP_SENHA")
   If senha = "" Then Sair 2, "SAP deslogado e sem senha guardada (rode guardar-senha-sap.cmd)"
   On Error Resume Next
@@ -240,7 +245,7 @@ Sub Fazerlogin()
     connection.CloseConnection
     Sair 2, "login recusado: " & msg
   End If
-  comoConectou = comoConectou & "fez o login"
+  comoConectou = comoConectou & "fez o login; " & Diagnostico()
   ' Outras janelas informativas apos o login (ex.: mensagem do sistema): fecha com Enter
   For i = 1 To 3
     If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
@@ -393,6 +398,16 @@ Sub FaxinaJanelas()
   If fechadas > 0 Then comoConectou = comoConectou & " (faxina: " & fechadas & " janela(s) parada(s) fechada(s))"
   Err.Clear
 End Sub
+
+' Para o log: quantas conexoes o robo enxerga e se ele mesmo teve de abrir o SAP Logon.
+Function Diagnostico()
+  On Error Resume Next
+  Dim n
+  n = -1
+  n = application.Children.Count
+  Diagnostico = "conexoes visiveis ao robo: " & n & "; SAP Logon aberto pelo robo: " & abriuLogon
+  Err.Clear
+End Function
 
 Sub PreencherCampo(id, valor)
   On Error Resume Next

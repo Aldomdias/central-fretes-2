@@ -59,6 +59,10 @@ const ARQ_ENVIADOS = path.join(ESTADO_DIR, 'enviados.json');
 const ARQ_LOGIN_BLOQUEADO = path.join(ESTADO_DIR, 'login-bloqueado.txt');
 const ARQ_SENHA = path.join(ESTADO_DIR, 'senha-sap.dat');
 const ARQ_TRAVA = path.join(ESTADO_DIR, 'rodando.lock');
+const ARQ_ULTIMO_LOGIN = path.join(ESTADO_DIR, 'ultimo-login.txt');
+const podeLogar = () => {
+  try { return Date.now() - new Date(fs.readFileSync(ARQ_ULTIMO_LOGIN, 'utf8').trim()).getTime() > 60 * 60 * 1000; } catch { return true; }
+};
 
 // ---------------------------------------------------------------- trava (uma rodada por vez)
 function pegarTrava() {
@@ -143,12 +147,15 @@ function rodarSap(argumentos) {
       SAP_IDIOMA: sap.idioma || 'PT',
       SAP_LOGON_EXE: sap.saplogon || '',
       SAP_SENHA: senhaSap(),
+      // Trava contra logins em serie: se o robo logou ha menos de 1 hora, nao loga de novo.
+      SAP_PODE_LOGAR: podeLogar() ? '1' : '0',
     },
   });
   const saida = `${r.stdout || ''}${r.stderr || ''}`.trim();
   const linha = saida.split(/\r?\n/).find((l) => l.startsWith('RESULTADO')) || saida.split(/\r?\n/).pop() || '';
   const codigo = r.status ?? -1;
   if (r.error) return { codigo: -1, mensagem: r.error.message };
+  if (/fez o login/.test(linha)) fs.writeFileSync(ARQ_ULTIMO_LOGIN, new Date().toISOString());
   const arquivoExportado = (saida.split(/\r?\n/).find((l) => l.startsWith('ARQUIVO ')) || '').slice(8).trim();
   return { codigo, mensagem: linha.replace(/^RESULTADO \d+ /, ''), arquivo: arquivoExportado || null };
 }
