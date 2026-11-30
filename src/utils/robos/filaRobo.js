@@ -58,8 +58,20 @@ function lerLocal(chave) {
   try { return JSON.parse(window.localStorage.getItem(chave) || 'null') || {}; } catch { return {}; }
 }
 
+// Grava o lote no navegador. Se estourar a quota, libera o lote antigo da mesma chave (que vai ser
+// substituido de qualquer jeito) e tenta de novo; se ainda nao couber, avisa em portugues.
 function gravarLocal(chave, valor) {
-  window.localStorage.setItem(chave, JSON.stringify(valor));
+  const texto = JSON.stringify(valor);
+  try {
+    window.localStorage.setItem(chave, texto);
+  } catch {
+    try {
+      window.localStorage.removeItem(chave);
+      window.localStorage.setItem(chave, texto);
+    } catch {
+      throw new Error('o armazenamento do navegador deste computador esta cheio. Limpe os dados do site (F12 > Application > Local Storage, apague as chaves central_fretes_robo_*) e tente de novo.');
+    }
+  }
 }
 
 // Quantas notas o lote salvo da tela tem hoje (para confirmar antes de substituir).
