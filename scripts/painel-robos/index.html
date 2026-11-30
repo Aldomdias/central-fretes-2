@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robôs · Central de Fretes</title>
+<style>
+  :root {
+    --bg: #f3f5f9; --card: #fff; --txt: #0f172a; --mut: #64748b; --linha: #e2e8f0;
+    --azul: #2563eb; --verde: #16a34a; --verm: #dc2626; --amar: #d97706; --roxo: #7c3aed;
+    --sombra: 0 1px 2px rgba(15,23,42,.06), 0 4px 14px rgba(15,23,42,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1220; --card: #131c2e; --txt: #e6ecf5; --mut: #94a3b8; --linha: #24304a; --sombra: 0 1px 2px rgba(0,0,0,.4); }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, "Segoe UI", sans-serif; background: var(--bg); color: var(--txt); }
+  header { display: flex; align-items: center; gap: 14px; padding: 16px 24px; background: #0f172a; color: #fff; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  header .sub { color: #94a3b8; font-size: 13px; }
+  header .esp { flex: 1; }
+  header a, header button { color: #fff; background: rgba(255,255,255,.12); border: 0; padding: 7px 12px; border-radius: 8px; text-decoration: none; cursor: pointer; font-size: 13px; }
+  header a:hover, header button:hover { background: rgba(255,255,255,.2); }
+  main { max-width: 1180px; margin: 0 auto; padding: 22px 24px 60px; display: grid; gap: 22px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--mut); margin: 0 0 10px; font-weight: 650; }
+  .grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border-radius: 14px; box-shadow: var(--sombra); padding: 18px; border-top: 4px solid var(--linha); display: flex; flex-direction: column; gap: 12px; }
+  .card.ok { border-top-color: var(--verde); } .card.rod { border-top-color: var(--azul); } .card.erro { border-top-color: var(--verm); } .card.off { border-top-color: var(--mut); opacity: .85; }
+  .topo { display: flex; align-items: flex-start; gap: 10px; }
+  .topo h3 { margin: 0; font-size: 16px; flex: 1; }
+  .desc { color: var(--mut); font-size: 13px; margin: 2px 0 0; }
+  .selo { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 99px; white-space: nowrap; text-transform: uppercase; letter-spacing: .04em; }
+  .selo.ok { background: #dcfce7; color: #166534; } .selo.rod { background: #dbeafe; color: #1e40af; } .selo.erro { background: #fee2e2; color: #991b1b; } .selo.off { background: #e2e8f0; color: #475569; } .selo.aviso { background: #fef3c7; color: #92400e; }
+  .ultima { font-size: 13px; background: color-mix(in srgb, var(--mut) 8%, transparent); border-radius: 10px; padding: 9px 11px; }
+  .ultima b { font-weight: 650; }
+  .ultima .mut { color: var(--mut); }
+  .acoes { display: flex; flex-wrap: wrap; gap: 8px; }
+  button.acao { border: 0; border-radius: 9px; padding: 9px 14px; font-weight: 600; cursor: pointer; background: var(--azul); color: #fff; font-size: 13px; }
+  button.acao.sec { background: transparent; color: var(--txt); border: 1px solid var(--linha); }
+  button.acao:hover:not(:disabled) { filter: brightness(1.08); }
+  button.acao:disabled { opacity: .45; cursor: not-allowed; }
+  .alerta { font-size: 13px; border-radius: 9px; padding: 8px 11px; background: #fef3c7; color: #92400e; }
+  .alerta.verm { background: #fee2e2; color: #991b1b; }
+  pre.log { margin: 0; background: #0b1220; color: #cbd5e1; border-radius: 10px; padding: 10px 12px; font: 12px/1.5 ui-monospace, Consolas, monospace; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  details summary { cursor: pointer; color: var(--mut); font-size: 13px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .kpi { background: var(--card); border-radius: 12px; box-shadow: var(--sombra); padding: 14px 16px; }
+  .kpi span { display: block; color: var(--mut); font-size: 12px; }
+  .kpi strong { font-size: 26px; font-variant-numeric: tabular-nums; }
+  .painel { background: var(--card); border-radius: 14px; box-shadow: var(--sombra); padding: 18px; }
+  .barras { display: flex; align-items: flex-end; justify-content: flex-start; gap: 6px; height: 150px; padding-top: 10px; }
+  .barra { flex: 1; min-width: 8px; max-width: 46px; display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch; height: 100%; position: relative; }
+  .barra i { display: block; background: var(--azul); border-radius: 4px 4px 0 0; min-height: 2px; }
+  .barra i.g { background: var(--verde); }
+  .barra:hover::after { content: attr(data-t); position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 4px 8px; border-radius: 6px; font-size: 11px; white-space: nowrap; z-index: 5; }
+  .eixo { display: flex; justify-content: space-between; color: var(--mut); font-size: 11px; margin-top: 4px; }
+  .leg { display: flex; gap: 14px; font-size: 12px; color: var(--mut); margin-top: 8px; }
+  .leg i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--linha); }
+  th { color: var(--mut); font-weight: 600; font-size: 12px; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .vazio { color: var(--mut); padding: 14px 0; text-align: center; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.3); display: none; z-index: 10; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Robôs · Central de Fretes</h1><div class="sub" id="raiz">carregando…</div></div>
+  <div class="esp"></div>
+  <a id="linkCentral" href="#" target="_blank" rel="noopener" style="display:none">Abrir a Central</a>
+  <button id="btnAtualizar">Atualizar</button>
+</header>
+<main>
+  <section><h2>Robôs</h2><div class="grade" id="robos"><div class="vazio">carregando…</div></div></section>
+  <section>
+    <h2>Resumo das operações <select id="dias" style="margin-left:8px"><option value="7">7 dias</option><option value="30" selected>30 dias</option><option value="90">90 dias</option></select></h2>
+    <div class="kpis" id="kpis"></div>
+  </section>
+  <section class="painel">
+    <h2>Por dia</h2>
+    <div class="barras" id="barras"></div>
+    <div class="eixo" id="eixo"></div>
+    <div class="leg"><span><i style="background:var(--azul)"></i>CT-e reprocessados</span><span><i style="background:var(--verde)"></i>partidas gravadas na Central</span></div>
+  </section>
+  <section class="painel">
+    <h2>Por robô</h2>
+    <table id="totais"></table>
+  </section>
+  <section class="painel">
+    <h2>Últimas operações</h2>
+    <table id="recentes"></table>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const TOKEN = '__TOKEN__';
+const CENTRAL = '__CENTRAL__';
+const $ = (s) => document.querySelector(s);
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = (n) => Number(n || 0).toLocaleString('pt-BR');
+const dh = (iso) => { if (!iso) return '-'; const d = new Date(iso); return isNaN(d) ? esc(iso) : d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); };
+const aberto = new Set(); // cartoes com o log aberto (nao fecha a cada atualizacao)
+
+async function api(caminho, opcoes = {}) {
+  const r = await fetch(caminho, { ...opcoes, headers: { 'X-Token': TOKEN, 'Content-Type': 'application/json' } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.erro || `erro ${r.status}`);
+  return j;
+}
+function aviso(t) { const e = $('#toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(aviso.t); aviso.t = setTimeout(() => { e.style.display = 'none'; }, 4500); }
+
+function resumoUltima(u) {
+  if (!u) return '<span class="mut">Nenhuma rodada registrada ainda.</span>';
+  const partes = [];
+  if (u.resumo) partes.push(esc(u.resumo));
+  else if (u.status === 'ERRO') partes.push(`<b>Erro:</b> ${esc(u.erro || '')}`);
+  else if (u.status === 'SEM_TRABALHO') partes.push('Nada a reprocessar na rodada.');
+  else partes.push(`${fmt(u.chaves)} CT-e reprocessado(s); ${fmt(u.gravadas)} partida(s) gravada(s) na Central${u.semMiro ? `; ${fmt(u.semMiro)} sem MIRO` : ''}${u.filaSaldo ? `; ${fmt(u.filaSaldo)} foram para a fila da Correção de saldo` : ''}.`);
+  return `<b>Última rodada</b> <span class="mut">${dh(u.quando)}${u.usuario ? ' · ' + esc(u.usuario) : ''}</span><br>${partes.join('')}`;
+}
+
+function cartao(r) {
+  let cls = 'ok', selo = 'Pronto', seloCls = 'ok';
+  if (!r.instalado) { cls = 'off'; selo = r.semConfig ? 'Falta config.json' : 'Não instalado'; seloCls = 'off'; }
+  else if (r.loginBloqueado) { cls = 'erro'; selo = 'Login bloqueado'; seloCls = 'erro'; }
+  else if (r.rodando) { cls = 'rod'; selo = 'Rodando…'; seloCls = 'rod'; }
+  else if (r.ultima && r.ultima.status === 'ERRO') { cls = 'erro'; selo = 'Última deu erro'; seloCls = 'erro'; }
+  const linhas = (r.rodandoPeloPainel || (r.execucao && !r.execucao.fim) ? r.execucao.linhas : (r.execucao ? r.execucao.linhas : r.log)).join('\n');
+  const exec = r.execucao ? `<div class="mut" style="font-size:12px;color:var(--mut)">${esc(r.execucao.acao)} · iniciada ${dh(r.execucao.inicio)}${r.execucao.fim ? ` · terminou ${dh(r.execucao.fim)} (código ${r.execucao.codigo})` : ' · em andamento'}</div>` : '';
+  return `<div class="card ${cls}" data-id="${esc(r.id)}">
+    <div class="topo"><div style="flex:1"><h3>${esc(r.nome)}</h3><p class="desc">${esc(r.descricao)}</p></div><span class="selo ${seloCls}">${selo}</span></div>
+    ${r.loginBloqueado ? `<div class="alerta verm">Login do SAP bloqueado (${esc(r.loginBloqueado)}). Rode <b>guardar-senha-sap.cmd</b> na pasta do robô e tente de novo.</div>` : ''}
+    <div class="ultima">${resumoUltima(r.ultima)}</div>
+    <div class="acoes">${r.acoes.map((a) => `<button class="acao ${a.simulacao ? 'sec' : ''}" data-acao="${esc(a.id)}" data-conf="${esc(a.confirmar)}" ${(!r.instalado || r.rodando) ? 'disabled' : ''}>${esc(a.nome)}</button>`).join('')}</div>
+    ${exec}
+    <details data-log="${esc(r.id)}" ${aberto.has(r.id) || r.rodando ? 'open' : ''}><summary>Andamento / log</summary><pre class="log">${esc(linhas) || 'Sem registros.'}</pre></details>
+  </div>`;
+}
+
+async function carregarRobos() {
+  try {
+    const { robos, raiz } = await api('/api/robos');
+    $('#raiz').textContent = `Robôs em ${raiz}`;
+    $('#robos').innerHTML = robos.length ? robos.map(cartao).join('') : '<div class="vazio">Nenhum robô encontrado. Cada pasta de robô precisa ter um robo.json e ficar ao lado da pasta do painel.</div>';
+    document.querySelectorAll('details[data-log]').forEach((d) => { d.addEventListener('toggle', () => { d.open ? aberto.add(d.dataset.log) : aberto.delete(d.dataset.log); }); const p = d.querySelector('pre'); p.scrollTop = p.scrollHeight; });
+  } catch (e) { $('#robos').innerHTML = `<div class="vazio">${esc(e.message)}</div>`; }
+}
+
+async function carregarResumo() {
+  try {
+    const r = await api(`/api/resumo?dias=${$('#dias').value}`);
+    const tot = r.totais.reduce((a, t) => ({ rodadas: a.rodadas + t.rodadas, erros: a.erros + t.erros, chaves: a.chaves + t.chaves, gravadas: a.gravadas + t.gravadas }), { rodadas: 0, erros: 0, chaves: 0, gravadas: 0 });
+    $('#kpis').innerHTML = [['Rodadas', tot.rodadas], ['CT-e reprocessados', tot.chaves], ['Partidas gravadas', tot.gravadas], ['Rodadas com erro', tot.erros]]
+      .map(([t, v]) => `<div class="kpi"><span>${t}</span><strong>${fmt(v)}</strong></div>`).join('');
+    const max = Math.max(1, ...r.porDia.map((d) => d.chaves));
+    $('#barras').innerHTML = r.porDia.length ? r.porDia.map((d) => `<div class="barra" data-t="${d.dia.split('-').reverse().join('/')}: ${fmt(d.chaves)} reprocessados, ${fmt(d.gravadas)} partidas"><i style="height:${Math.round(d.chaves / max * 100)}%"></i><i class="g" style="height:${Math.round(d.gravadas / max * 100)}%"></i></div>`).join('') : '<div class="vazio" style="width:100%">Sem operações no período.</div>';
+    $('#eixo').innerHTML = r.porDia.length ? `<span>${r.porDia[0].dia.split('-').reverse().slice(0, 2).join('/')}</span><span>${r.porDia[r.porDia.length - 1].dia.split('-').reverse().slice(0, 2).join('/')}</span>` : '';
+    $('#totais').innerHTML = r.totais.length ? `<tr><th>Robô</th><th class="n">Rodadas</th><th class="n">CT-e reprocessados</th><th class="n">Partidas gravadas</th><th class="n">Erros</th></tr>${r.totais.map((t) => `<tr><td>${esc(t.nome)}</td><td class="n">${fmt(t.rodadas)}</td><td class="n">${fmt(t.chaves)}</td><td class="n">${fmt(t.gravadas)}</td><td class="n">${fmt(t.erros)}</td></tr>`).join('')}` : '<tr><td class="vazio">Sem dados.</td></tr>';
+    $('#recentes').innerHTML = r.recentes.length ? `<tr><th>Quando</th><th>Robô</th><th>Quem</th><th>Situação</th><th>Resultado</th></tr>${r.recentes.map((h) => `<tr><td>${dh(h.quando)}</td><td>${esc(h.roboNome)}</td><td>${esc(h.usuario || '-')}</td><td>${esc(h.status || '-')}</td><td>${h.resumo ? esc(h.resumo) : h.status === 'ERRO' ? esc(h.erro || '') : `${fmt(h.chaves)} reprocessado(s), ${fmt(h.gravadas)} partida(s)${h.semMiro ? `, ${fmt(h.semMiro)} sem MIRO` : ''}`}</td></tr>`).join('')}` : '<tr><td class="vazio">Sem operações registradas.</td></tr>';
+  } catch (e) { $('#kpis').innerHTML = `<div class="vazio">${esc(e.message)}</div>`; }
+}
+
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button.acao');
+  if (!b) return;
+  const id = b.closest('.card').dataset.id;
+  if (b.dataset.conf && !confirm(b.dataset.conf)) return;
+  try { await api('/api/rodar', { method: 'POST', body: JSON.stringify({ robo: id, acao: b.dataset.acao }) }); aviso('Robô iniciado.'); aberto.add(id); } catch (e) { aviso(e.message); }
+  carregarRobos();
+});
+$('#btnAtualizar').onclick = () => { carregarRobos(); carregarResumo(); };
+$('#dias').onchange = carregarResumo;
+if (CENTRAL && !CENTRAL.startsWith('__')) { const a = $('#linkCentral'); a.href = CENTRAL; a.style.display = ''; }
+carregarRobos(); carregarResumo();
+setInterval(carregarRobos, 3000);
+setInterval(carregarResumo, 30000);
+</script>
+</body>
+</html>

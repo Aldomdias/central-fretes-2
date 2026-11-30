@@ -1,0 +1,11 @@
+{
+  "id": "escrituracao",
+  "nome": "Escrituração (Reprocessar CT-e)",
+  "descricao": "Reprocessa na ZMMCTE_PED_LOG os CT-e pendentes e grava as partidas (MIRO) na Central. Antes, baixe os dados na Central (Baixar dados para o Excel).",
+  "ordem": 1,
+  "script": "robo-escrituracao.mjs",
+  "acoes": [
+    { "id": "simular", "nome": "Simular (não grava nada)", "args": ["--simular", "--sem-perguntar"], "simulacao": true },
+    { "id": "rodar", "nome": "Escriturar agora", "args": ["--sem-perguntar"], "confirmar": "Reprocessar no SAP os CT-e do arquivo de dados mais novo da pasta Downloads?" }
+  ]
+}

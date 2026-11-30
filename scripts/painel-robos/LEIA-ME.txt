@@ -1,0 +1,40 @@
+PAINEL DOS ROBOS - CENTRAL DE FRETES
+====================================
+
+O que e
+-------
+Uma pagina (HTML) que abre no navegador do proprio PC, com um cartao por robo: botoes para rodar, andamento
+em tempo real, log e o resumo das operacoes (rodadas, CT-e reprocessados, partidas gravadas, erros, por dia
+e por robo). Roda tudo fora do Excel.
+
+Como usar
+---------
+Dois cliques em painel.cmd. Ele abre http://127.0.0.1:8765 no navegador. Deixe a janela preta aberta enquanto
+usa o painel (fechar a janela fecha o painel; os robos que ja estiverem rodando terminam sozinhos).
+
+Organizacao das pastas (tudo dentro de C:\robos_central, por exemplo)
+---------------------------------------------------------------------
+  C:\robos_central\painel-robos\        <- esta pasta
+  C:\robos_central\robo-escrituracao\   <- robo de escrituracao
+  C:\robos_central\robo-partidas\       <- robo de partidas (FBL1N)
+O painel acha sozinho as pastas irmas que tem um arquivo robo.json. Robo novo = pasta nova ao lado, sem mexer no painel.
+Cada robo tem o proprio config.json e a propria senha do SAP guardada (guardar-senha-sap.cmd na pasta dele).
+Se as pastas ficarem em outro lugar: copie config.exemplo.json para config.json e ajuste "pastaRobos".
+
+Seguranca
+---------
+- O painel so atende neste PC (127.0.0.1), nao na rede.
+- So roda as acoes listadas no robo.json de cada robo.
+- Cada abertura gera um token que so a pagina conhece: outro site aberto no navegador nao consegue mandar rodar robo.
+- Nenhuma senha passa pelo painel.
+
+Do robo para o painel
+---------------------
+Cada robo grava um resumo de cada rodada em estado\historico.jsonl (uma linha por rodada). O painel le esses arquivos.
+O robo de partidas ainda nao tem esse historico: o painel mostra so a ultima rodada dele.
+
+Arquivos
+--------
+  painel.mjs ........ o servidor local
+  index.html ........ a pagina
+  painel.cmd ........ abre o painel

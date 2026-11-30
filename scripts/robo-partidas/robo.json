@@ -1,0 +1,14 @@
+{
+  "id": "partidas",
+  "nome": "Partidas SAP (FBL1N)",
+  "descricao": "Exporta as partidas da FBL1N e envia para a Central só o que mudou. Roda sozinho pelo Agendador; aqui você força uma rodada.",
+  "ordem": 5,
+  "script": "robo-partidas.mjs",
+  "acoes": [
+    { "id": "todas", "nome": "Todas as partidas", "args": ["todas"] },
+    { "id": "fila", "nome": "Só fila de chaves (XML Verum)", "args": ["fila"] },
+    { "id": "comp", "nome": "Compensadas", "args": ["comp"] },
+    { "id": "aberto", "nome": "Em aberto", "args": ["aberto"], "confirmar": "A rodada de partidas em aberto envia tudo o que está em aberto e demora mais. Continuar?" },
+    { "id": "simular", "nome": "Simular (todas)", "args": ["todas", "--simular"], "simulacao": true }
+  ]
+}

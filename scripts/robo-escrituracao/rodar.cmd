@@ -14,4 +14,4 @@ if not defined NODE (
 )
 %NODE% robo-escrituracao.mjs %*
 echo.
-pause
+if not defined ROBO_PAINEL pause
