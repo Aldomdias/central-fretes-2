@@ -170,7 +170,8 @@ const tabelaAusente = (m = '') => /does not exist|could not find the table|schem
 async function pendentesDaFila() {
   const n = await carregarNucleo();
   const { data, error } = await n.getSupabaseClient().from(TABELA_FILA)
-    .select('chave_cte,cnpj_emitente,numero_cte,serie_cte,tentativas,criado_em,atualizado_em').eq('status', 'PENDENTE').limit(500);
+    .select('chave_cte,cnpj_emitente,numero_cte,serie_cte,tentativas,criado_em,atualizado_em').eq('status', 'PENDENTE')
+    .order('tentativas', { ascending: true }).order('criado_em', { ascending: true }).limit(1000);
   if (error) { if (!tabelaAusente(error.message)) log(`fila de chaves: ${error.message}`); return []; }
   return data || [];
 }
@@ -183,9 +184,13 @@ async function atualizarFila(chave, campos) {
 
 async function reprocessarFila() {
   if (SIMULAR) return;
-  const pendentes = (await pendentesDaFila()).filter((p) => /^\d{44}$/.test(p.chave_cte) && !/^0+$/.test(p.chave_cte));
-  if (!pendentes.length) return;
-  const LOTE = Number(CONFIG.filaXml?.lote || 200); // mesmo tamanho de lote do robo de Escrituracao
+  const validas = (await pendentesDaFila()).filter((p) => /^\d{44}$/.test(p.chave_cte) && !/^0+$/.test(p.chave_cte));
+  if (!validas.length) return;
+  // O SAP so aguenta reprocessar poucas chaves por vez: lotes de 10, ate 100 por rodada (o resto vai na seguinte).
+  const LOTE = Number(CONFIG.filaXml?.lote || 10);
+  const MAX = Number(CONFIG.filaXml?.maxPorRodada || 100);
+  const pendentes = validas.slice(0, MAX);
+  if (validas.length > MAX) log(`FILA XML: ${validas.length} pendente(s); nesta rodada vao ${MAX}, o resto nas proximas`);
   const de = new Date(); de.setDate(de.getDate() - Number(CONFIG.filaXml?.diasLog || 60));
   const arq = path.join(ESTADO_DIR, 'chaves-reprocessar.txt');
   log(`FILA XML: reprocessando ${pendentes.length} chave(s) na ZMMCTE_PED_LOG em lote(s) de ${LOTE}`);
@@ -208,7 +213,8 @@ async function reprocessarFila() {
 
 async function conferirFila() {
   if (SIMULAR) return;
-  const pendentes = await pendentesDaFila();
+  // So as ja tentadas (ou com mais de 1 hora na fila): com fila grande, nao consulta tudo a cada rodada.
+  const pendentes = (await pendentesDaFila()).filter((p) => (p.tentativas || 0) > 0 || Date.now() - new Date(p.criado_em).getTime() > 3600000);
   if (!pendentes.length) return;
   const n = await carregarNucleo();
   const db = n.getSupabaseClient();
