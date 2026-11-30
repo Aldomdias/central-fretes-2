@@ -183,21 +183,27 @@ async function atualizarFila(chave, campos) {
 
 async function reprocessarFila() {
   if (SIMULAR) return;
-  const pendentes = await pendentesDaFila();
+  const pendentes = (await pendentesDaFila()).filter((p) => /^\d{44}$/.test(p.chave_cte) && !/^0+$/.test(p.chave_cte));
   if (!pendentes.length) return;
-  const arq = path.join(ESTADO_DIR, 'chaves-reprocessar.txt');
-  fs.writeFileSync(arq, `${pendentes.map((p) => p.chave_cte).join('\r\n')}\r\n`);
+  const LOTE = Number(CONFIG.filaXml?.lote || 200); // mesmo tamanho de lote do robo de Escrituracao
   const de = new Date(); de.setDate(de.getDate() - Number(CONFIG.filaXml?.diasLog || 60));
-  log(`FILA XML: reprocessando ${pendentes.length} chave(s) na ZMMCTE_PED_LOG`);
-  const r = rodarSap([arq, 'REPROCESSAR', br(de), br(hoje()), arq]);
-  log(`FILA XML: SAP (codigo ${r.codigo}) ${r.mensagem}`);
-  if (r.codigo === 2) {
-    fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${r.mensagem}`);
-    throw new Error(`login do SAP falhou (${r.mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
+  const arq = path.join(ESTADO_DIR, 'chaves-reprocessar.txt');
+  log(`FILA XML: reprocessando ${pendentes.length} chave(s) na ZMMCTE_PED_LOG em lote(s) de ${LOTE}`);
+  for (let i = 0; i < pendentes.length; i += LOTE) {
+    const lote = pendentes.slice(i, i + LOTE);
+    fs.writeFileSync(arq, `${lote.map((p) => p.chave_cte).join('\r\n')}\r\n`);
+    const r = rodarSap([arq, 'REPROCESSAR', br(de), br(hoje()), arq]);
+    log(`FILA XML: lote ${i / LOTE + 1} (${lote.length}): SAP (codigo ${r.codigo}) ${r.mensagem}`);
+    if (r.codigo === 2) {
+      fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${r.mensagem}`);
+      throw new Error(`login do SAP falhou (${r.mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
+    }
+    const agora = new Date().toISOString();
+    const motivo = r.codigo === 0 ? null : r.mensagem.slice(0, 300);
+    for (const p of lote) await atualizarFila(p.chave_cte, { tentativas: (p.tentativas || 0) + 1, ultima_tentativa: agora, motivo });
+    // SAP fora / tela diferente: os proximos lotes falhariam igual
+    if (r.codigo !== 0 && r.codigo !== 4) break;
   }
-  const agora = new Date().toISOString();
-  const motivo = r.codigo === 0 ? null : r.mensagem.slice(0, 300);
-  for (const p of pendentes) await atualizarFila(p.chave_cte, { tentativas: (p.tentativas || 0) + 1, ultima_tentativa: agora, motivo });
 }
 
 async function conferirFila() {
