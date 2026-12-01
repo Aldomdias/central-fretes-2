@@ -93,25 +93,17 @@ Sub InformarPeriodo(ini, fim)
   Err.Clear
 End Sub
 
-' Marca TODOS os status da tela (Erro, Sucesso, Sem processamento, Cancelados...): com so a chave preenchida, puxa tudo.
-Sub MarcarTodosStatus()
-  Dim usr, i, c, n
+' Desmarca TODOS os status da tela (Erro, Sucesso, Sem processamento, Cancelados...): com so a chave preenchida e
+' nenhum status marcado, o SAP traz tudo daquela chave.
+Sub DesmarcarStatus()
+  Dim usr, i, c
   On Error Resume Next
   Err.Clear
   Set usr = session.findById("wnd[0]/usr")
-  n = 0
   For i = 0 To usr.Children.Count - 1
     Set c = usr.Children(i)
-    If c.Type = "GuiCheckBox" Then
-      c.Selected = True
-      n = n + 1
-    End If
+    If c.Type = "GuiCheckBox" Then c.Selected = False
   Next
-  Err.Clear
-  If n = 0 Then
-    session.findById("wnd[0]/usr/chkP_ERRO").Selected = True
-    session.findById("wnd[0]/usr/chkP_TODE").Selected = True
-  End If
   Err.Clear
 End Sub
 
@@ -223,7 +215,7 @@ Sub ConsultarSituacao(ini, fim, arqChaves, pasta, nome)
   AbrirTransacao
   InformarPeriodo ini, fim
   ColarChaves arqChaves
-  MarcarTodosStatus
+  DesmarcarStatus
   On Error Resume Next
   session.findById("wnd[0]/tbar[1]/btn[8]").press
   Esperar
@@ -336,7 +328,7 @@ Sub CorrigirPedidos(ini, fim, arqItens)
   If Not fso.FileExists(arqItens) Then Fechar 3, "arquivo de itens nao encontrado: " & arqItens
   AbrirTransacao
   InformarPeriodo ini, fim
-  MarcarTodosStatus
+  DesmarcarStatus
   ok = 0
   falhas = 0
   n = 0
@@ -359,7 +351,7 @@ Sub CorrigirPedidos(ini, fim, arqItens)
         If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
         AbrirTransacao
         InformarPeriodo ini, fim
-        MarcarTodosStatus
+        DesmarcarStatus
         Err.Clear
       End If
     End If
@@ -403,6 +395,11 @@ Sub ConectarSap()
     Set s0 = Nothing
     Set s0 = application.FindById(idSes)
     If Err.Number = 0 And IsObject(s0) Then
+      ' a etapa anterior acabou de mandar a janela para a tela inicial: espera ela terminar (ate 20 s)
+      For j = 1 To 100
+        If Not s0.Busy Then Exit For
+        WScript.Sleep 200
+      Next
       If s0.Info.User <> "" And Not s0.Busy Then
         Set session = s0
         Set connection = s0.Parent
@@ -452,6 +449,10 @@ Sub ConectarSap()
     ' 1) janela parada na tela inicial (SAP Easy Access) -> reaproveita, sem abrir nem fechar nada
     For i = connection.Children.Count - 1 To 0 Step -1
       Set s = connection.Children(i)
+      For j = 1 To 25
+        If Not s.Busy Then Exit For
+        WScript.Sleep 200
+      Next
       transacao = UCase(s.Info.Transaction)
       If Not s.Busy And s.Info.User <> "" And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
         Set session = s
@@ -646,6 +647,7 @@ Sub Fechar(codigo, mensagem)
     ' ainda ha etapas nesta rodada: volta a janela do robo para a tela inicial e deixa aberta
     session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
     session.findById("wnd[0]").sendVKey 0
+    Esperar
   ElseIf sessaoCriada Then
     session.findById("wnd[0]/tbar[0]/okcd").text = "/i"
     session.findById("wnd[0]").sendVKey 0
@@ -653,6 +655,7 @@ Sub Fechar(codigo, mensagem)
   Else
     session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
     session.findById("wnd[0]").sendVKey 0
+    Esperar
   End If
   Sair codigo, mensagem
 End Sub
