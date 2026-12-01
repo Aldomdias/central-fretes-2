@@ -11,6 +11,7 @@ import {
   responderComoEquipe,
   STATUS_PERGUNTA,
   ultimaRodadaIa,
+  urlAnexo,
 } from '../services/iaPerguntasService';
 
 const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
@@ -38,6 +39,51 @@ const estilos = {
   linha: (ativa) => ({ cursor: 'pointer', background: ativa ? 'var(--panel-soft)' : undefined }),
 };
 
+const tamanho = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((b || 0) / 1024))} KB`);
+
+function ListaAnexos({ anexos }) {
+  if (!Array.isArray(anexos) || !anexos.length) return null;
+  return (
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+      {anexos.map((a) => (
+        <a
+          key={a.path || a.nome}
+          href={urlAnexo(a)}
+          target="_blank"
+          rel="noreferrer"
+          download={a.nome}
+          style={{ fontSize: 12, padding: '4px 8px', border: '1px solid var(--border)', borderRadius: 6, textDecoration: 'none', color: 'var(--brand)', background: 'var(--panel)' }}
+        >
+          📎 {a.nome} <span style={{ color: 'var(--muted)' }}>({tamanho(a.tamanho)})</span>
+        </a>
+      ))}
+    </div>
+  );
+}
+
+function SeletorArquivos({ arquivos, onChange, rotulo = 'Anexar arquivos' }) {
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+      <label className="btn-secondary" style={{ cursor: 'pointer' }}>
+        {rotulo}
+        <input
+          type="file"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => { onChange([...arquivos, ...Array.from(e.target.files || [])]); e.target.value = ''; }}
+        />
+      </label>
+      {arquivos.map((f, i) => (
+        // eslint-disable-next-line react/no-array-index-key
+        <span key={i} style={{ padding: '2px 6px', border: '1px solid var(--border)', borderRadius: 6 }}>
+          {f.name} ({tamanho(f.size)})
+          <button type="button" className="btn-link" onClick={() => onChange(arquivos.filter((_, j) => j !== i))} aria-label={`Remover ${f.name}`}> ✕</button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function Selo({ status }) {
   const s = STATUS_PERGUNTA[status] || { label: status, cor: '#718096' };
   return <span style={estilos.selo(s.cor)}>{s.label}</span>;
@@ -47,18 +93,26 @@ function NovaPergunta({ sessao, onCriada }) {
   const [categoria, setCategoria] = useState('FATURA');
   const [referencia, setReferencia] = useState('');
   const [texto, setTexto] = useState('');
+  const [arquivos, setArquivos] = useState([]);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
-  const dica = CATEGORIAS_PERGUNTA.find((c) => c.chave === categoria)?.dicaReferencia || '';
+  const cat = CATEGORIAS_PERGUNTA.find((c) => c.chave === categoria);
+  const dica = cat?.dicaReferencia || '';
+  const placeholders = {
+    FORMATAR_TABELA: 'Ex.: Formatar a tabela anexa da Transportadora X (origem Itajaí, B2C) no modelo Verum, vigência a partir de 01/01.',
+    ANALISE: 'Ex.: Comparar o custo das transportadoras do anexo com o realizado de outubro por UF.',
+  };
 
   const enviar = async (e) => {
     e.preventDefault();
     setSalvando(true);
     setErro('');
     try {
-      const nova = await criarPergunta({ sessao, categoria, referencia, pergunta: texto });
+      if (cat?.pedeAnexo && !arquivos.length) throw new Error('Anexe a tabela que deve ser formatada.');
+      const nova = await criarPergunta({ sessao, categoria, referencia, pergunta: texto, arquivos });
       setTexto('');
       setReferencia('');
+      setArquivos([]);
       onCriada(nova);
     } catch (err) {
       setErro(err.message);
@@ -88,13 +142,14 @@ function NovaPergunta({ sessao, onCriada }) {
           rows={4}
           value={texto}
           onChange={(e) => setTexto(e.target.value)}
-          placeholder="Ex.: Por que o robô não auditou a fatura 123456 da FL Brasil? / Por que o AMD deste CT-e deu zero?"
+          placeholder={placeholders[categoria] || 'Ex.: Por que o robô não auditou a fatura 123456 da FL Brasil? / Por que o AMD deste CT-e deu zero?'}
         />
       </label>
+      <SeletorArquivos arquivos={arquivos} onChange={setArquivos} rotulo={cat?.pedeAnexo ? 'Anexar tabela (obrigatório)' : 'Anexar arquivos'} />
       {erro && <div style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-          A IA passa de hora em hora (próxima por volta de {proximaPassagem()}), consulta os dados e responde aqui.
+          A IA passa de hora em hora, consulta os dados e responde aqui — com arquivos, quando for o caso (ex.: tabela pronta no modelo).
         </span>
         <button type="submit" className="btn-primary" disabled={salvando || texto.trim().length < 10}>
           {salvando ? 'Enviando...' : 'Enviar pergunta'}
@@ -106,6 +161,7 @@ function NovaPergunta({ sessao, onCriada }) {
 
 function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
   const [texto, setTexto] = useState('');
+  const [arquivos, setArquivos] = useState([]);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
   const dono = String(pergunta.usuario_id || '') === String(sessao?.id || '');
@@ -118,6 +174,7 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
     try {
       const atual = await acao();
       setTexto('');
+      setArquivos([]);
       onAtualizada(atual);
     } catch (err) {
       setErro(err.message);
@@ -141,13 +198,18 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
           // eslint-disable-next-line react/no-array-index-key
           <div key={i}>
             <div style={estilos.meta}>
-              {m.autor === 'ia' ? 'IA' : m.autor === 'humano' ? `Equipe · ${m.nome || ''}` : (m.nome || 'Usuário')} · {dataHora(m.em)}
+              {m.autor === 'ia' ? (m.nome || 'IA') : m.autor === 'humano' ? `Equipe · ${m.nome || ''}` : (m.nome || 'Usuário')} · {dataHora(m.em)}
             </div>
-            <div style={estilos.bolha(m.autor)}>{m.texto}</div>
+            <div style={estilos.bolha(m.autor)}>
+              {m.texto}
+              <ListaAnexos anexos={m.anexos} />
+            </div>
           </div>
         ))}
         {['PENDENTE', 'EM_ANALISE'].includes(pergunta.status) && (
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>Na fila da IA — próxima passagem por volta de {proximaPassagem()}.</div>
+          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+            {pergunta.status === 'EM_ANALISE' ? 'A IA está trabalhando nesta solicitação.' : `Na fila da IA — próxima passagem por volta de ${proximaPassagem()}.`}
+          </div>
         )}
         {pergunta.status === 'ERRO' && <div style={{ fontSize: 12, color: '#c53030' }}>A IA não conseguiu responder: {pergunta.erro}</div>}
       </div>
@@ -184,14 +246,15 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
       {(dono || equipe) && pergunta.status !== 'ENCERRADA' && (
         <div style={{ display: 'grid', gap: 8 }}>
           <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={equipe && !dono ? 'Resposta da equipe...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
+          <SeletorArquivos arquivos={arquivos} onChange={setArquivos} />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {dono && (
-              <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto }))}>
+              <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos }))}>
                 Enviar para a IA
               </button>
             )}
             {equipe && (
-              <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto }))}>
+              <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto, arquivos }))}>
                 Responder como equipe e encerrar
               </button>
             )}
@@ -253,7 +316,7 @@ export default function PerguntasIaPage({ sessao }) {
     setAviso('');
     try {
       const r = await processarAgora();
-      setAviso(`IA processou: ${r.respondidas} respondida(s), ${r.erros} erro(s) de ${r.pendentes} na fila.`);
+      setAviso(r.pulou ? r.motivo : `IA processou: ${r.respondidas} respondida(s), ${r.erros} erro(s) de ${r.pendentes} na fila.`);
       await carregar();
     } catch (err) {
       setAviso(`Falha ao acionar a IA: ${err.message}`);
@@ -268,12 +331,12 @@ export default function PerguntasIaPage({ sessao }) {
         <div className="page-header">
           <h1>Perguntas para a IA</h1>
           <p>
-            Registre dúvidas sobre faturas, auditoria, CT-es, tabelas e AMD. A IA consulta a base (somente leitura) de hora em hora,
-            responde e avalia cada solicitação; quando depender de alguém da equipe, ela sinaliza.
+            Registre dúvidas e pedidos: faturas, auditoria, CT-es, tabelas, AMD, formatação de tabela no modelo Verum/AMD e análises.
+            Anexe arquivos quando precisar. A IA passa de hora em hora, responde (com arquivos, se for o caso) e sinaliza quando depender da equipe.
           </p>
         </div>
         <div style={{ display: 'grid', gap: 6, justifyItems: 'end', fontSize: 12, color: 'var(--muted)' }}>
-          <span>Última passagem da IA: {rodada ? `${dataHora(rodada.iniciado_em)} (${rodada.respondidas || 0} respondidas)` : '-'}</span>
+          <span>Última resposta da IA: {rodada ? `${dataHora(rodada.respondido_em)} · ${rodada.atendido_por}` : '-'}</span>
           {equipe && (
             <button type="button" className="btn-secondary" disabled={processando} onClick={rodarAgora}>
               {processando ? 'IA processando...' : 'Processar fila agora'}
@@ -322,6 +385,7 @@ export default function PerguntasIaPage({ sessao }) {
                 <div style={{ fontSize: 11, color: 'var(--muted)' }}>
                   {equipe && todas ? `${p.usuario_nome || '-'} · ` : ''}{dataHora(p.criado_em)}
                   {equipe && p.avaliacao?.prioridade ? ` · prioridade ${p.avaliacao.prioridade}` : ''}
+                  {p.qtd_anexos ? ` · 📎 ${p.qtd_anexos}` : ''}
                 </div>
               </div>
             ))}

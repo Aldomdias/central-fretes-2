@@ -8,6 +8,9 @@
  * (resposta, avaliacao, rastro das consultas) e ia_perguntas_rodadas.
  * Variaveis: SUPABASE_URL (ou VITE_SUPABASE_URL), SUPABASE_SERVICE_ROLE_KEY, OPENAI_API_KEY,
  * OPENAI_MODEL / IA_PERGUNTAS_MODEL (opcional), OPENAI_BASE_URL (opcional), CRON_SECRET (opcional).
+ * DESLIGADO por padrao: por enquanto quem atende e a IA externa (Claude) pelo script scripts/ia-perguntas-atender.mjs
+ * (guia em docs/ia-perguntas-atendimento.md). Para ligar este agente: IA_PERGUNTAS_AUTOMATICO=1 no Vercel.
+ * Mesmo ligado, ele nao pega pedidos de formatacao de tabela/analise nem perguntas com anexo (ficam para a IA externa).
  */
 import { createClient } from '@supabase/supabase-js';
 
@@ -386,6 +389,9 @@ export default async function handler(req, res) {
   const manual = /[?&]agora=1\b/.test(String(req.url || ''));
   const segredo = process.env.CRON_SECRET;
   if (!manual && segredo && req.headers.authorization !== `Bearer ${segredo}`) return res.status(401).json({ erro: 'Nao autorizado.' });
+  if (process.env.IA_PERGUNTAS_AUTOMATICO !== '1') {
+    return res.status(200).json({ ok: true, pulou: true, motivo: 'Agente automatico desligado: as perguntas sao atendidas pela IA externa de hora em hora.' });
+  }
   const inicio = Date.now();
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const chave = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -417,6 +423,8 @@ export default async function handler(req, res) {
   const detalhe = [];
   for (const p of fila || []) {
     if (Date.now() - inicio > ORCAMENTO_MS) break;
+    // Tarefas com arquivo (formatar tabela, analise, qualquer anexo) ficam para a IA externa.
+    if (['FORMATAR_TABELA', 'ANALISE'].includes(p.categoria) || Number(p.qtd_anexos || 0) > 0) continue;
     // Trava otimista: so segue se ninguem pegou a pergunta no meio tempo.
     // eslint-disable-next-line no-await-in-loop
     const { data: travada } = await db.from('ia_perguntas').update({ status: 'EM_ANALISE', em_analise_desde: new Date().toISOString(), tentativas: Number(p.tentativas || 0) + 1 })
@@ -428,9 +436,10 @@ export default async function handler(req, res) {
       const avaliacao = r.avaliacao && typeof r.avaliacao === 'object' ? r.avaliacao : {};
       const texto = String(r.resposta || '').trim() || 'Nao consegui elaborar uma resposta.';
       const mensagens = [...(Array.isArray(p.mensagens) && p.mensagens.length ? p.mensagens : [{ autor: 'usuario', nome: p.usuario_nome, texto: p.pergunta, em: p.criado_em }]),
-        { autor: 'ia', nome: 'IA', texto, em: new Date().toISOString() }];
+        { autor: 'ia', nome: 'IA (OpenAI)', texto, em: new Date().toISOString() }];
       // eslint-disable-next-line no-await-in-loop
       await db.from('ia_perguntas').update({
+        atendido_por: 'IA (OpenAI)',
         status: avaliacao.precisa_humano ? 'AGUARDANDO_HUMANO' : 'RESPONDIDA',
         resposta: texto, avaliacao, consultas: r.consultas, modelo: ia.model,
         tokens: Number(p.tokens || 0) + r.tokens, erro: null, mensagens,

@@ -1,0 +1,74 @@
+# Atendimento das "Perguntas para a IA"
+
+A tela **Automação → Perguntas para a IA** recebe dúvidas e pedidos da equipe, com anexos. Por enquanto quem atende é a
+IA do Aldo (Claude, nesta máquina), de hora em hora, usando o script `scripts/ia-perguntas-atender.mjs`. O agente
+automático da nuvem (`api/ia-perguntas.js`, OpenAI) fica desligado até a variável `IA_PERGUNTAS_AUTOMATICO=1` ser
+configurada no Vercel.
+
+## Rotina de cada passagem
+
+```powershell
+node scripts/ia-perguntas-atender.mjs listar
+node scripts/ia-perguntas-atender.mjs pegar 12
+# ... trabalha em _saida/ia-perguntas/12/ (entrada/ tem os anexos e conversa.json) ...
+node scripts/ia-perguntas-atender.mjs responder 12 --texto-arquivo _saida/ia-perguntas/12/resposta.md --anexo _saida/ia-perguntas/12/saida/tabela-rotas-verum.xlsx --anexo _saida/ia-perguntas/12/saida/tabela-fretes-verum.xlsx
+```
+
+- `pegar` marca a pergunta como **IA analisando** (o usuário vê isso) e baixa os anexos e a conversa.
+- `responder` sobe os arquivos de resposta e grava a mensagem como "IA (Claude)". Opções:
+  - `--status AGUARDANDO_HUMANO` quando depende de alguém da equipe, como uma decisão, um dado que falta ou uma correção no sistema;
+  - `--tipo DUVIDA|PROBLEMA_DADOS|BUG_SISTEMA|MELHORIA|TAREFA|OUTRO`, `--prioridade BAIXA|MEDIA|ALTA`;
+  - `--acao "..."`: o que a equipe deve fazer. `--resumo "..."`: uma linha de resumo.
+- Se não der para concluir na passagem, use `devolver <n>` para a pergunta voltar para a fila.
+- Quando o usuário replica, a pergunta volta para **PENDENTE** com a conversa inteira. Leia tudo antes de responder.
+
+Regras:
+- Responder sempre em português, de forma objetiva.
+- Não alterar dados de produção para "resolver" uma pergunta (faturas, tabelas publicadas, status). O que exigir alteração
+  vai com `--status AGUARDANDO_HUMANO` e a ação descrita, a menos que o Aldo autorize na conversa.
+- Nunca inventar dados. Se faltar algo, diga o que procurou e peça o que falta. O usuário pode responder na própria tela.
+
+## Tipos de pedido
+
+### Dúvidas (fatura, auditoria, CT-e, AMD)
+Consultar o banco. Para "por que não auditou a fatura X", aplique as regras do Robô Auditor:
+- status elegível;
+- transportadora ativa em `auditor_robo_transportadoras`;
+- `data_inicio`;
+- execução em `auditor_robo_execucoes`;
+- tentativas "nao_concluiu" em `auditor_robo_rodadas`;
+- se a fatura é só de NFS-e.
+
+`api/ia-perguntas.js` (`diagnosticarFatura`) tem o passo a passo em código.
+
+### Formatar tabela (modelo Verum / AMD)
+O usuário anexa a tabela no layout da transportadora. A entrega são os arquivos prontos para subir no sistema.
+
+1. **Referência do que já existe:** procure a tabela vigente da transportadora. Ela está nas tabelas `transportadoras` →
+   `origens` → `rotas` / `cotacoes` / `generalidades`. Procure também nas negociações: `tabelas_negociacao`,
+   `tabelas_negociacao_itens` e `tabelas_negociacao_taxas_destino`. Elas mostram como a transportadora já foi cadastrada:
+   nomes de cotação/praça, faixas, taxas, canal e código da unidade.
+2. **Layout Verum** (o mesmo que o sistema exporta e importa):
+   - *Rotas*: Nome da transportadora, Código da unidade (`0001 - B2C` / `0001 - B2B`), Cotação, Código IBGE Origem, Código IBGE
+     Destino, CEP inicial, CEP final, Método de envio, Prazo de entrega, Início da vigência, Término da vigência.
+   - *Fretes*: Nome da transportadora, Código da unidade, Regra de cálculo, Rota do frete, Peso mínimo, Peso limite, Excesso de
+     peso, Taxa aplicada, Frete percentual, Frete mínimo, Composição do frete, Início da vigência, Fim da vigência.
+   - O código está em `src/utils/importacao.js` (`sheetRowsForTipoVerum`). O pacote xlsx oficial aceito pela Verum é gerado por
+     `src/utils/verumXlsx.js`.
+3. **Regras que já deram problema:**
+   - números de planilha passam por `parseNumeroPlanilha` (milhar em formato US);
+   - IBGE de municípios homônimos é checado pela UF;
+   - o prefixo da rota tem de bater com a cotação;
+   - ad valorem não pode ser cobrado em dobro;
+   - prazo ausente vira 999 e é registrado como gap;
+   - vigência só a informada, sem supor.
+   - Taxas gerais (GRIS, pedágio, TAS, TDA…) vão para generalidades, nunca na rota.
+4. **Exemplos de entregas anteriores:** pastas `tabelas-black-corrigidas-2026-11-26/` e `verum-latam-itajai-2026-11-26/`, além dos
+   scripts `scripts/converter-generalidades-vera-*.cjs`.
+5. **Resposta:** anexe os xlsx (rotas e fretes, e generalidades se houver) e um resumo com cobertura, gaps e premissas
+   adotadas. Se algo depender da transportadora (prazo, praça sem IBGE), liste o que falta.
+
+### Análises
+Trabalhe com o anexo e/ou com a base: realizado em `realizado_local_ctes` (filtrar por uf, canal e período, sem ilike em
+cidade), faturas e tabelas. A entrega é um xlsx com as abas de dados mais o texto com as conclusões. Deixe as premissas
+explícitas.
