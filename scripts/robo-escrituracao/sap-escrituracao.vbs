@@ -97,29 +97,47 @@ End Sub
 ' Na primeira vez imprime no log o estado de cada caixa (STATUS ...), para conferir.
 Dim statusImpresso
 Sub AjustarStatus()
-  Dim usr, i, c, modoSt, txt
+  Dim usr, i, c, modoSt, txt, ids(), nIds, alvo
   On Error Resume Next
   modoSt = LCase(Env("SAP_STATUS"))
   If modoSt = "" Then modoSt = "nenhum"
+  ' 1) anota o nome de cada caixa ANTES de mexer: ao mudar uma caixa o SAP redesenha a tela e a lista antiga
+  '    deixa de valer (por isso so a primeira mudava e o resto falhava)
   Set usr = session.findById("wnd[0]/usr")
-  If modoSt = "todos" Or modoSt = "nenhum" Then
-    For i = 0 To usr.Children.Count - 1
-      Set c = usr.Children(i)
-      If c.Type = "GuiCheckBox" Then c.Selected = (modoSt = "todos")
-    Next
-  Else
-    session.findById("wnd[0]/usr/chkP_ERRO").Selected = False
-    session.findById("wnd[0]/usr/chkP_TODE").Selected = True
-  End If
+  nIds = 0
+  ReDim ids(0)
+  For i = 0 To usr.Children.Count - 1
+    Set c = usr.Children(i)
+    If c.Type = "GuiCheckBox" Then
+      ReDim Preserve ids(nIds)
+      ids(nIds) = "wnd[0]/usr/chk" & c.Name
+      nIds = nIds + 1
+    End If
+  Next
+  Err.Clear
+  ' 2) muda uma por uma, buscando a caixa de novo e esperando o SAP a cada mudanca
+  For i = 0 To nIds - 1
+    alvo = (modoSt = "todos")
+    If modoSt = "planilha" Then alvo = (ids(i) = "wnd[0]/usr/chkP_TODE")
+    Err.Clear
+    Set c = session.findById(ids(i))
+    If Err.Number = 0 Then
+      If c.Selected <> alvo Then
+        c.Selected = alvo
+        Esperar
+      End If
+    End If
+  Next
   Err.Clear
   If Not statusImpresso Then
     statusImpresso = True
     txt = ""
-    For i = 0 To usr.Children.Count - 1
-      Set c = usr.Children(i)
-      If c.Type = "GuiCheckBox" Then txt = txt & c.Name & "=" & IIfTxt(c.Selected, "marcado", "desmarcado") & " (" & c.Text & "); "
+    For i = 0 To nIds - 1
+      Err.Clear
+      Set c = session.findById(ids(i))
+      If Err.Number = 0 Then txt = txt & Mid(ids(i), 15) & "=" & IIfTxt(c.Selected, "marcado", "desmarcado") & "; "
     Next
-    WScript.StdOut.WriteLine "STATUS (" & modoSt & "): " & txt
+    WScript.StdOut.WriteLine "STATUS (" & modoSt & "): " & nIds & " caixa(s): " & txt
   End If
   Err.Clear
 End Sub
