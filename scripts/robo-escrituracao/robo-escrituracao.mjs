@@ -399,8 +399,8 @@ async function main() {
   // Lote padrao 30 (nao usa os 200 da tela da Central, que pesam o SAP); "lote" no config.json muda.
   const lote = Number(CONFIG.lote) > 0 ? Math.floor(Number(CONFIG.lote)) : 30;
   // Padrao 30 por rodada (para nao pesar o SAP); "maxPorRodada": 0 no config.json = sem limite.
-  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : (CONFIG.maxPorRodada === 0 ? 0 : 30);
-  log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}${dados.dataFimAuto ? ' (hoje, automatico)' : ''}, lotes de ${lote}${maxRodada ? `, no maximo ${maxRodada} chave(s) por rodada` : ''}, ignorar: ${dados.ignorar.join(', ') || '-'}`);
+  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : 0; // padrao: todas as chaves
+  log(`${dados.chaves.length ? `${dados.chaves.length} chave(s) no arquivo (busca so pela chave, sem data)` : `sem chaves: relatorio de ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}${dados.dataFimAuto ? ' (hoje, automatico)' : ''}`}, lotes de ${lote}${maxRodada ? `, no maximo ${maxRodada} chave(s) por rodada` : ''}, ignorar: ${dados.ignorar.join(', ') || '-'}`);
 
   let chaves = dados.chaves;
   if (!chaves.length) {
@@ -413,15 +413,8 @@ async function main() {
     chaves = rel.chaves;
     if (!chaves.length) { log('nenhum CT-e com erro no periodo (depois de tirar as ignoradas)'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
   } else {
-    log(`${chaves.length} chave(s) vieram da Central; conferindo no log quais ja tem MIRO`);
-    const s = await consultarSituacao(chaves, dados, n);
-    if (s.semLog) log(`o SAP nao achou nenhuma das chaves no log do periodo (${dados.dataIni} a ${dados.dataFim || 'sem fim'}); reprocessando todas`);
-    else {
-      const pendentes = chaves.filter((k) => !s.miros.has(k));
-      log(`conferencia no log: ${chaves.length - pendentes.length} chave(s) ja com MIRO (puladas); ${pendentes.length} pendente(s)`);
-      chaves = pendentes;
-    }
-    if (!chaves.length) { log('todas as chaves da lista ja tem MIRO no SAP: nada a reprocessar'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
+    // Chaves da provisao = CT-e sem partida (nao escriturados, com erro ou parados): reprocessa TODAS, sem conferencia antes.
+    log(`${chaves.length} chave(s) vieram da Central: reprocessando todas, de ${lote} em ${lote}, so pela chave (sem data e sem status)`);
   }
 
   if (maxRodada && chaves.length > maxRodada) {

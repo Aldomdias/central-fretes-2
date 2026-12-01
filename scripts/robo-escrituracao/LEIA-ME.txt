@@ -60,7 +60,7 @@ Arquivos
 Quantas chaves por vez (config.json, opcional)
 ----------------------------------------------
   "lote": 30 ............... chaves coladas no SAP por vez (PADRAO 30; nao usa o "Chaves por lote" da Central)
-  "maxPorRodada": 30 ....... no maximo N chaves por rodada; o resto fica para a proxima (PADRAO 30; 0 = sem limite)
+  "maxPorRodada": 100 ...... opcional: no maximo N chaves por rodada (PADRAO: todas as chaves do arquivo)
 Se a rodada estiver demorando, diminua. O log mostra "pegando N nesta rodada" quando o limite entra.
 
 Janela do SAP

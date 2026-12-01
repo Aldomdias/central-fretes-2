@@ -7,6 +7,5 @@
     "saplogon": "C:\\Program Files (x86)\\SAP\\FrontEnd\\SAPgui\\saplogon.exe"
   },
   "pastaDados": "",
-  "lote": 30,
-  "maxPorRodada": 30
+  "lote": 30
 }

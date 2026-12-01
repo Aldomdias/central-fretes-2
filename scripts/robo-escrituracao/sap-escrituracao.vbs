@@ -246,8 +246,8 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
   falhas = 0
   semGrade = 0
   seguidos = 0
-  AbrirTransacao
-  InformarPeriodo ini, fim
+  ' Cada lote: abre a transacao do zero (/N), sem data, sem status marcado, cola as chaves, executa,
+  ' seleciona tudo e reprocessa. O proximo lote abre a transacao de novo (nao depende do "voltar").
   For lote = 0 To nLotes - 1
     ini2 = lote * tamLote
     fim2 = ini2 + tamLote - 1
@@ -257,6 +257,10 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
       h.WriteLine linhas(i)
     Next
     h.Close
+    passo = "abrir a transacao"
+    AbrirTransacao
+    InformarPeriodo ini, fim
+    DesmarcarStatus
     On Error Resume Next
     Err.Clear
     passo = "colar o lote"
@@ -268,7 +272,6 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
     session.findById("wnd[1]/tbar[0]/btn[8]").press
     Esperar
     passo = "executar"
-    DesmarcarStatus
     session.findById("wnd[0]/tbar[1]/btn[8]").press
     Esperar
     msg = ""
@@ -282,28 +285,18 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
         session.findById(GRADE).SelectAll
         session.findById("wnd[0]/tbar[1]/btn[13]").press
         Esperar
+        ' mensagem de confirmacao, se aparecer
         If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
-        passo = "voltar"
-        session.findById("wnd[0]/tbar[0]/btn[3]").press
-        Esperar
       End If
     End If
     If Err.Number <> 0 Then
       falhas = falhas + 1
       WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " FALHOU (" & passo & "): " & Err.Description
       Err.Clear
-      ' volta para a tela de selecao limpa para o proximo lote
-      AbrirTransacao
-      InformarPeriodo ini, fim
     ElseIf msg <> "" Then
-      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " " & msg & " (o SAP nao achou nenhuma dessas chaves no periodo/filtros)"
+      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " " & msg & " (o SAP nao achou nenhuma dessas chaves)"
       semGrade = semGrade + 1
       seguidos = seguidos + 1
-      ' 3 lotes seguidos sem nenhum registro: algo esta errado (periodo, caixas Erro/Todos, chaves fora do log). Para aqui.
-      If seguidos >= 3 And ok = 0 Then
-        fso.DeleteFile tmp, True
-        Fechar 4, "3 lotes seguidos sem nenhum registro no SAP (barra: " & ultBarra & "), mesmo sem filtro de data e com todos os status marcados: essas chaves nao estao no log da ZMMCTE_PED_LOG"
-      End If
     Else
       ok = ok + 1
       seguidos = 0
