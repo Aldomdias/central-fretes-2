@@ -195,6 +195,14 @@ export function montarLinhasDiagnostico({ itens = [], faturas = [], transportado
   return linhas;
 }
 
+// Nome sem sufixo societario nem pontuacao: "Transportadora Fabris Ltda." -> "TRANSPORTADORA FABRIS".
+const SUFIXOS_SOCIETARIOS = new Set(['LTDA', 'LTD', 'SA', 'S', 'A', 'ME', 'EPP', 'EIRELI', 'MEI', 'CIA', 'E', 'FILIAL', 'MATRIZ']);
+export function nucleoNomeTransportadora(nome) {
+  const palavras = norm(nome).replace(/[^A-Z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  while (palavras.length > 1 && SUFIXOS_SOCIETARIOS.has(palavras[palavras.length - 1])) palavras.pop();
+  return palavras.join(' ');
+}
+
 // ---- Uma transportadora so, mesmo com nomes e CNPJs diferentes nas faturas ----
 // cadastroPorRaiz: Map(raiz -> { id, nome }) do cadastro (CNPJ principal, origens e CNPJs adicionais).
 // Chave da fatura: transportadora do cadastro dona da raiz; sem cadastro, a propria raiz; sem CNPJ, o nome.
@@ -207,26 +215,36 @@ export function criarAgrupadorTransportadoras(faturas = [], cadastroPorRaiz = ne
   // Fatura sem CNPJ vai para o grupo de quem usa o mesmo nome.
   const chavePorNome = new Map();
   faturas.forEach((f) => { const c = chaveBruta(f); const n = norm(f.transportadora); if (c && n && !chavePorNome.has(n)) chavePorNome.set(n, c); });
-  const chaveDaFatura = (f) => chaveBruta(f) || chavePorNome.get(norm(f.transportadora)) || `N:${norm(f.transportadora)}`;
-  const nomesPorChave = new Map();
+  const chaveInicial = (f) => chaveBruta(f) || chavePorNome.get(norm(f.transportadora)) || `N:${norm(f.transportadora)}`;
   const nomeCadastro = new Map([...cadastroPorRaiz.values()].map((t) => [`T:${t.id}`, String(t.nome || '').trim()]));
-  faturas.forEach((f) => {
-    const nome = String(f.transportadora || '').trim();
-    if (!nome) return;
-    const c = chaveDaFatura(f);
-    if (!nomesPorChave.has(c)) nomesPorChave.set(c, new Map());
-    nomesPorChave.get(c).set(nome, (nomesPorChave.get(c).get(nome) || 0) + 1);
-  });
+  const contarNomes = (chaveFn) => {
+    const mapa = new Map();
+    faturas.forEach((f) => {
+      const nome = String(f.transportadora || '').trim();
+      if (!nome) return;
+      const c = chaveFn(f);
+      if (!mapa.has(c)) mapa.set(c, new Map());
+      mapa.get(c).set(nome, (mapa.get(c).get(nome) || 0) + 1);
+    });
+    return mapa;
+  };
+  const rotuloDoGrupo = (c, nomes) => nomeCadastro.get(c) || [...nomes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+  // Grupos (CNPJs/cadastros diferentes) com o mesmo nome a menos de LTDA, S/A, ME, EIRELI... viram um so,
+  // senao "TRANSPORTADORA FABRIS" e "TRANSPORTADORA FABRIS LTDA" dividem as informacoes.
+  const iniciais = contarNomes(chaveInicial);
+  const totalDe = (nomes) => [...nomes.values()].reduce((s, n) => s + n, 0);
+  const grupoPorNucleo = new Map();
+  [...iniciais].sort((a, b) => (b[0].startsWith('T:') - a[0].startsWith('T:')) || totalDe(b[1]) - totalDe(a[1]))
+    .forEach(([c, nomes]) => {
+      const nucleo = nucleoNomeTransportadora(rotuloDoGrupo(c, nomes));
+      if (nucleo && !grupoPorNucleo.has(nucleo)) grupoPorNucleo.set(nucleo, c);
+    });
+  const chaveFinal = new Map();
+  iniciais.forEach((nomes, c) => { chaveFinal.set(c, grupoPorNucleo.get(nucleoNomeTransportadora(rotuloDoGrupo(c, nomes))) || c); });
+  const chaveDaFatura = (f) => { const c = chaveInicial(f); return chaveFinal.get(c) || c; };
+  const nomesPorChave = contarNomes(chaveDaFatura);
   const rotulos = new Map();
-  const usados = new Map();
-  nomesPorChave.forEach((nomes, c) => {
-    const maisUsado = [...nomes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
-    const rotulo = nomeCadastro.get(c) || maisUsado;
-    rotulos.set(c, rotulo);
-    usados.set(norm(rotulo), [...(usados.get(norm(rotulo)) || []), c]);
-  });
-  // Dois grupos com o mesmo nome (raizes sem cadastro): diferencia pela raiz.
-  usados.forEach((chaves) => { if (chaves.length > 1) chaves.forEach((c) => { if (c.startsWith('R:')) rotulos.set(c, `${rotulos.get(c)} (${c.slice(2)})`); }); });
+  nomesPorChave.forEach((nomes, c) => { rotulos.set(c, rotuloDoGrupo(c, nomes)); });
   const opcoes = [...rotulos].map(([chave, rotulo]) => ({ chave, rotulo, nomes: [...nomesPorChave.get(chave).keys()] }))
     .sort((a, b) => a.rotulo.localeCompare(b.rotulo, 'pt-BR'));
   const chavePorRotulo = new Map(opcoes.map((o) => [norm(o.rotulo), o.chave]));
