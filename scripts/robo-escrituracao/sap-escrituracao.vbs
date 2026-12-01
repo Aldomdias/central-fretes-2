@@ -91,19 +91,46 @@ Sub InformarPeriodo(ini, fim)
   Err.Clear
 End Sub
 
-' Desmarca TODOS os status da tela (Erro, Sucesso, Sem processamento, Cancelados...): com so a chave preenchida e
-' nenhum status marcado, o SAP traz tudo daquela chave.
-Sub DesmarcarStatus()
-  Dim usr, i, c
+' Caixas de status da ZMMCTE_PED_LOG. SAP_STATUS (config.json "status"):
+'   nenhum (padrao) = todas desmarcadas, so a chave filtra   planilha = como a planilha da equipe: so "Erro" desmarcado (P_ERRO), P_TODE marcado, o resto como o SAP abre
+'   todos = todas marcadas
+' Na primeira vez imprime no log o estado de cada caixa (STATUS ...), para conferir.
+Dim statusImpresso
+Sub AjustarStatus()
+  Dim usr, i, c, modoSt, txt
   On Error Resume Next
-  Err.Clear
+  modoSt = LCase(Env("SAP_STATUS"))
+  If modoSt = "" Then modoSt = "nenhum"
   Set usr = session.findById("wnd[0]/usr")
-  For i = 0 To usr.Children.Count - 1
-    Set c = usr.Children(i)
-    If c.Type = "GuiCheckBox" Then c.Selected = False
-  Next
+  If modoSt = "todos" Or modoSt = "nenhum" Then
+    For i = 0 To usr.Children.Count - 1
+      Set c = usr.Children(i)
+      If c.Type = "GuiCheckBox" Then c.Selected = (modoSt = "todos")
+    Next
+  Else
+    session.findById("wnd[0]/usr/chkP_ERRO").Selected = False
+    session.findById("wnd[0]/usr/chkP_TODE").Selected = True
+  End If
+  Err.Clear
+  If Not statusImpresso Then
+    statusImpresso = True
+    txt = ""
+    For i = 0 To usr.Children.Count - 1
+      Set c = usr.Children(i)
+      If c.Type = "GuiCheckBox" Then txt = txt & c.Name & "=" & IIfTxt(c.Selected, "marcado", "desmarcado") & " (" & c.Text & "); "
+    Next
+    WScript.StdOut.WriteLine "STATUS (" & modoSt & "): " & txt
+  End If
   Err.Clear
 End Sub
+
+Function IIfTxt(cond, a, b)
+  If cond Then
+    IIfTxt = a
+  Else
+    IIfTxt = b
+  End If
+End Function
 
 ' Marca "todos os registros" (Erro desligado), como a planilha antiga.
 Sub MarcarOpcoes()
@@ -213,7 +240,7 @@ Sub ConsultarSituacao(ini, fim, arqChaves, pasta, nome)
   AbrirTransacao
   InformarPeriodo ini, fim
   ColarChaves arqChaves
-  DesmarcarStatus
+  AjustarStatus
   On Error Resume Next
   session.findById("wnd[0]/tbar[1]/btn[8]").press
   Esperar
@@ -260,7 +287,7 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
     passo = "abrir a transacao"
     AbrirTransacao
     InformarPeriodo ini, fim
-    DesmarcarStatus
+    AjustarStatus
     On Error Resume Next
     Err.Clear
     passo = "colar o lote"

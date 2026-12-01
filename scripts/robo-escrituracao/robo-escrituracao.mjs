@@ -165,6 +165,7 @@ function rodarSap(argumentos, aoLinha = null) {
         SAP_LOGON_EXE: sap.saplogon || '',
         SAP_SENHA: senhaCache,
         SAP_SESSAO_ARQ: ARQ_SESSAO,
+        SAP_STATUS: String(CONFIG.status || 'nenhum'), // caixas de status: nenhum (padrao, so a chave) | planilha | todos
         SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
       },
     });
@@ -174,7 +175,7 @@ function rodarSap(argumentos, aoLinha = null) {
       resto += buf.toString('latin1');
       const partes = resto.split(/\r?\n/);
       resto = partes.pop();
-      partes.filter(Boolean).forEach((l) => { linhas.push(l); if (aoLinha) aoLinha(l); });
+      partes.filter(Boolean).forEach((l) => { linhas.push(l); if (l.startsWith('STATUS ')) log(l); if (aoLinha) aoLinha(l); });
     };
     proc.stdout.on('data', tratar);
     proc.stderr.on('data', tratar);
