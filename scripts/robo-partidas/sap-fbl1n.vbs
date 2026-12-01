@@ -287,15 +287,13 @@ Sub FecharPlanilhaNoExcel(caminho, segundos)
       If Err.Number = 0 And IsObject(wb) Then
         Set app = wb.Application
         wb.Close False
+        ' So fecha o Excel se ele ficou sem nenhuma planilha (nunca fecha planilha de outra pessoa)
         If app.Workbooks.Count = 0 Then app.Quit
       End If
       Err.Clear
       WScript.Sleep 1500
-      ' Ainda preso (Modo de Exibicao Protegida ou Excel que a automacao nao enxerga): fecha a janela pelo titulo
-      If ArquivoPreso(caminho) Then
-        sh.Run "powershell -NoProfile -ExecutionPolicy Bypass -File """ & fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "fechar-janela-excel.ps1") & """ -Nome """ & fso.GetFileName(caminho) & """", 0, True
-        WScript.Sleep 2000
-      End If
+      ' Se continuar preso, NAO mexe em janela do Excel (fechar a janela pode fechar o Excel inteiro, com as
+      ' planilhas do usuario): a exportacao usa o nome reserva e segue.
       Exit For
     End If
     If segundos > 0 Then WScript.Sleep 1000
