@@ -66,6 +66,7 @@ export const MODULOS_SISTEMA = [
   { chave: 'consulta-tracking', label: 'Consulta Tracking', grupo: 'Operação' },
   { chave: 'painel-black', label: 'Painel Black', grupo: 'Operação' },
   { chave: 'robos', label: 'Automação (Robôs)', grupo: 'Automação' },
+  { chave: 'perguntas-ia', label: 'Perguntas para a IA', grupo: 'Automação' },
   { chave: 'usuarios', label: 'Gestão de Usuários', grupo: 'Administração', somenteAdmin: true },
   { chave: 'usuarios-ativos', label: 'Usuários Ativos', grupo: 'Administração', somenteAdmin: true },
   { chave: 'consumo-sistema', label: 'Consumo do Sistema', grupo: 'Administração', somenteAdmin: true },
@@ -392,6 +393,8 @@ export function usuarioTemAcesso(usuario, pagina) {
   if (!usuario) return false;
   if (import.meta.env.DEV && pagina === 'importacao-ia-tabelas') return true;
   if (pagina === 'minha-senha') return !contaSomentePainelBlack(usuario);
+  // Perguntas para a IA: aberto a todos os usuarios (cada um ve as proprias; Gestao ve todas).
+  if (pagina === 'perguntas-ia') return !contaSomentePainelBlack(usuario);
   // Gestao decide a fila de Suprimentos mesmo com lista de paginas personalizada.
   if (pagina === 'autorizacoes-suprimentos' && usuario.perfil === 'GESTAO') return true;
   // Modulo novo: Gestao ve sempre, mesmo com lista de paginas salva antes dele existir.

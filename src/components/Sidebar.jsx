@@ -71,6 +71,7 @@ export const MENU_GRUPOS = [
     titulo: 'Automacao',
     itens: [
       { chave: 'robos', label: 'Robos (Automacao)' },
+      { chave: 'perguntas-ia', label: 'Perguntas para a IA' },
     ],
   },
   {
@@ -119,6 +120,7 @@ const ICONS = {
   usuarios: 'M16 11a4 4 0 10-8 0 4 4 0 008 0zm-12 9a8 8 0 0116 0',
   'usuarios-ativos': 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z',
   'consumo-sistema': 'M4 19h16M6 16V9m4 7V5m4 11v-5m4 5V7',
+  'perguntas-ia': 'M8 10h8M8 14h5m-7 6l3-3h9a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v9a2 2 0 002 2h1v3z',
   'minha-senha': 'M7 11V8a5 5 0 0110 0v3m-11 0h12v10H6V11zm6 4v3',
 };
 

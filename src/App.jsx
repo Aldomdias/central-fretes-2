@@ -57,6 +57,7 @@ import CentralControlePage from './pages/CentralControlePage';
 import AutorizacoesTransportePage from './pages/AutorizacoesTransportePage';
 import GestaoContratosPage from './pages/GestaoContratosPage';
 import RobosPage from './pages/RobosPage';
+import PerguntasIaPage from './pages/PerguntasIaPage';
 import AlertasCteValorPage from './pages/AlertasCteValorPage';
 import PainelBlackPage from './pages/PainelBlackPage';
 import { useFreteStore } from './data/store';
@@ -308,6 +309,7 @@ export default function App() {
     'autorizacoes-suprimentos': <AutorizacoesTransportePage canal="SUPRIMENTOS" />,
     'gestao-contratos': <GestaoContratosPage sessao={sessao} />,
     robos: <RobosPage />,
+    'perguntas-ia': <PerguntasIaPage sessao={sessao} />,
     'alertas-cte-valor': <AlertasCteValorPage sessao={sessao} />,
     'consulta-tracking': <ConsultaTrackingPage />,
     'painel-black': <PainelBlackPage />,
