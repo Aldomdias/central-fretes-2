@@ -3,6 +3,7 @@ import { consultarCtesFaltantes, enviarArquivosCte, enviarItensXml } from '../se
 import { buscarXmlsParaLinhas, marcarEnviadosAoOms } from '../services/cteXmlOriginalService';
 import { chaveDoXml, listarChavesReprocessarDaFatura, registrarChavesParaReprocessar } from '../services/reprocessarChavesService';
 import { carregarSessao } from '../utils/authLocal';
+import { expandirZips } from '../utils/zipNavegador';
 
 const ROTULO_IMPORT = { queued: 'na fila', processing: 'processando', imported: 'gravado', failed: 'falhou' };
 const ROTULO_FILA_ROBO = { PENDENTE: 'na fila do robô (até ~10 min)', ESCRITURADO: 'escriturado, partida gravada', SEM_PARTIDA: 'robô não achou a partida' };
@@ -46,11 +47,15 @@ export default function OmsCtesFaltantesPanel({ invoiceId, numeroFatura = '', on
   }
 
   async function enviar(evento) {
-    const arquivos = Array.from(evento.target.files || []);
+    const selecionados = Array.from(evento.target.files || []);
     evento.target.value = '';
-    if (!arquivos.length) return;
-    setOcupado(true); setMsg(`Enviando ${arquivos.length} arquivo(s)...`); setResultado([]);
+    if (!selecionados.length) return;
+    setOcupado(true); setMsg('Lendo os arquivos...'); setResultado([]);
     try {
+      // .zip (XMLs baixados zipados): descompacta e envia cada XML, com os bytes originais.
+      const { arquivos, avisos } = await expandirZips(selecionados, (n) => /\.xml$/i.test(n), 'text/xml');
+      if (!arquivos.length) { setMsg(avisos.join(' ') || 'Nenhum XML encontrado.'); return; }
+      setMsg(`Enviando ${arquivos.length} arquivo(s)...${avisos.length ? ` (${avisos.join(' ')})` : ''}`);
       const chavePorNome = new Map();
       for (const a of arquivos) { try { chavePorNome.set(a.name, chaveDoXml(await a.text())); } catch { /* segue sem a chave */ } }
       const r = await enviarArquivosCte(invoiceId, arquivos, { aoProgredir: (n, t) => setMsg(`Enviados ${n} de ${t}...`) });
@@ -64,7 +69,7 @@ export default function OmsCtesFaltantesPanel({ invoiceId, numeroFatura = '', on
         if (l?.falhas?.length) local += ` Não importados na base: ${l.falhas.join(' | ')}.`;
       }
       await atualizar();
-      setMsg((rec ? `${rec} arquivo(s) não foram aceitos. Veja o motivo abaixo.` : 'Arquivos aceitos. Atualize a lista para acompanhar a gravação.') + local + robo);
+      setMsg((rec ? `${rec} arquivo(s) não foram aceitos. Veja o motivo abaixo.` : 'Arquivos aceitos. Atualize a lista para acompanhar a gravação.') + local + robo + (avisos.length ? ` Zip: ${avisos.join(' ')}` : ''));
     } catch (e) { setMsg(`OMS: ${e.message}`); } finally { setOcupado(false); }
   }
 
@@ -97,14 +102,14 @@ export default function OmsCtesFaltantesPanel({ invoiceId, numeroFatura = '', on
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
             <button className="btn-secondary" disabled={ocupado} onClick={atualizar}>Atualizar lista</button>
             <label className="btn-primary" style={{ cursor: ocupado ? 'not-allowed' : 'pointer', opacity: ocupado ? 0.6 : 1 }}>
-              Enviar XMLs originais
-              <input type="file" accept=".xml,text/xml,application/xml" multiple disabled={ocupado} onChange={enviar} style={{ display: 'none' }} />
+              Enviar XMLs originais (ou .zip)
+              <input type="file" accept=".xml,.zip,text/xml,application/xml,application/zip" multiple disabled={ocupado} onChange={enviar} style={{ display: 'none' }} />
             </label>
             <button className="btn-primary" disabled={ocupado || !faltantes?.length} onClick={enviarGuardados} title="Usa os XMLs originais guardados quando o CT-e foi importado na base">Enviar XMLs guardados</button>
             {estado && <span>Situação da fatura no OMS: {estado}</span>}
           </div>
           <p style={{ margin: '0 0 8px', fontSize: 12 }}>
-            Envie o arquivo original (cteProc autorizado ou procEventoCTe de cancelamento), sem abrir e salvar de novo: qualquer alteração invalida a assinatura.
+            Envie o arquivo original (cteProc autorizado ou procEventoCTe de cancelamento), sem abrir e salvar de novo: qualquer alteração invalida a assinatura. Pode mandar o .zip baixado: os XMLs de dentro são enviados um a um.
             Depois de "gravado", reenvie o lote da fatura ao OMS.
           </p>
           {msg && <div style={{ marginBottom: 8 }}>{msg}</div>}

@@ -264,3 +264,24 @@ test('Base64 do XML: texto lido sem alterar o original (UTF-8 e ISO-8859-1)', ()
   const latin = '<?xml version="1.0" encoding="ISO-8859-1"?><a>SÃO</a>';
   assert.equal(textoDoXmlBase64(Buffer.from(latin, 'latin1').toString('base64')), latin);
 });
+
+// ---------------------------------------------------------------- auditoria: so o laudo enviado
+test('auditoria no portal: so o laudo enviado pode ser respondido; o resto fica aguardando', async () => {
+  const { auditoriaPortal, laudoEnviado } = await import('../src/utils/portalAntecipacao.js');
+  const base = { status: 'PENDENTE', ctes_totais: 3, ctes_auditados: 3 };
+  assert.equal(auditoriaPortal(base), 'AGUARDANDO');
+  // token sem status (link nunca enviado) nao conta
+  assert.equal(laudoEnviado({ ...base, confirmacao_transportador_token: 'x' }), false);
+  assert.equal(auditoriaPortal({ ...base, confirmacao_transportador_token: 'x', confirmacao_transportador_status: 'ENVIADO' }), 'RESPONDER');
+  assert.equal(auditoriaPortal({ ...base, confirmacao_transportador_token: 'x', confirmacao_transportador_status: 'APROVADO' }), 'APROVADO');
+  assert.equal(auditoriaPortal({ ...base, confirmacao_transportador_token: 'x', confirmacao_transportador_status: 'CONTESTADO' }), 'CONTESTADO');
+  assert.equal(auditoriaPortal({ ...base, status: 'PRONTA_PARA_PAGAMENTO' }), 'CONCLUIDA');
+});
+
+test('NFS-e no painel: so as disponiveis (sem enviadas para antecipacao nem ja antecipadas)', () => {
+  const ref = new Date('2026-12-01T12:00:00');
+  const base = { status: 'PENDENTE', valor_fatura: 1000, data_emissao: '2026-11-10', data_vencimento: '2026-12-20' };
+  const faturas = [{ ...base, id: 'N' }, { ...base, id: 'E', antecipacao_enviada: true }, { ...base, id: 'C', atribuicao_sap: 'Cessão' }];
+  const resumos = new Map(faturas.map((f) => [f.id, { total: 0, nfse: 1 }]));
+  assert.deepEqual(classificarFaturasPortal(faturas, resumos, ref).nfse.map((f) => f.id), ['N']);
+});

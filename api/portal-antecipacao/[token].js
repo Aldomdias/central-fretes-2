@@ -5,9 +5,9 @@
  * a anon key e as tabelas têm RLS aberta, então a transportadora NUNCA entra no app; aqui ela só recebe HTML já
  * renderizado com as faturas cuja raiz de CNPJ é do grupo da transportadora do token.
  *
- * GET  /api/portal-antecipacao/<token>                  -> lista: aptas, enviadas p/ antecipação, já antecipadas
+ * GET  /api/portal-antecipacao/<token>                  -> lista: aptas à antecipação (CT-e) e faturas de NFS-e (só o disponível)
  * GET  /api/portal-antecipacao/<token>?fatura=<id>      -> fatura: auditoria, CT-es lançados e importação de XML
- * GET  /api/portal-antecipacao/<token>?laudo=<id>       -> abre o portal da fatura (/api/portal-fatura/<token>)
+ * GET  /api/portal-antecipacao/<token>?laudo=<id>       -> abre o portal da fatura (/api/portal-fatura/<token>), só se o laudo foi enviado
  * POST /api/portal-antecipacao/<token>  JSON { acao: 'xmls', faturaId, enviadoPor, arquivos: [{ nome, xml(Base64) }] }
  *      -> por XML: já lançado = OK; não lançado = OMS (mesmo cliente de api/oms-faturas.js) + fila do robô de partidas;
  *         raiz do emitente estranha = recusado.
@@ -15,7 +15,7 @@
  *      -> PDF da NFS-e lido no servidor e descartado; cada nota vai para a fila do robô "Lançamento NFS-e" (api/_portalNfse.mjs).
  * Toda chamada reconfere que a fatura é da transportadora do token.
  */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { DOMParser as XmlDomParser } from '@xmldom/xmldom';
 import { criarClienteOms, dividirXmls, lerConfigOms, OmsError } from '../_omsFreteAudit.mjs';
@@ -24,10 +24,11 @@ import { carregarGruposRaizComClient, carregarResumoCtesFaturasCore, raizesPorTr
 import { situacaoAuditoria } from '../../src/utils/diagnosticoFaturas.js';
 import { chaveDoXml } from '../../src/utils/chaveCteXml.js';
 import { lerCteXml } from '../../src/utils/cteXml.js';
+import { extrairZip } from '../../src/utils/zipNavegador.js';
 import {
   ACAO_HISTORICO_XML_PORTAL, LIMITE_ARQUIVOS_POR_CHAMADA, LIMITE_BYTES_XML, ROTULO_AUDITORIA, ROTULO_CONFIRMACAO, ROTULO_FILA_ROBO, ROTULO_PARTIDA,
   base64Valido, bytesBase64, candidataPortal, classificarFaturasPortal, contarResultados, criadoPorPortal, decidirXml, faturaDoGrupo,
-  situacaoRetornoOms, textoDoXmlBase64,
+  situacaoRetornoOms, textoDoXmlBase64, auditoriaPortal, laudoEnviado, ROTULO_AUDITORIA_PORTAL,
 } from '../../src/utils/portalAntecipacao.js';
 
 export const config = { maxDuration: 120 };
@@ -202,6 +203,12 @@ td{padding:9px;border-bottom:1px solid #e2e8f0;vertical-align:top}
 .upload{padding:14px;border:2px dashed #94a3b8;border-radius:10px;background:#f8fafc}
 .upload input[type=text]{box-sizing:border-box;width:100%;max-width:420px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;font-size:13px}
 label.small{display:block;font-size:12px;color:#64748b;margin:8px 0 4px}
+.filtros{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin:0 0 12px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px}
+.filtros label{display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:3px}
+.filtros input,.filtros select{padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;background:#fff}
+.filtros .cont{margin-left:auto;font-size:12px;color:#334155;font-weight:700}
+header .topo{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
+header .btn{background:#fff;color:#001848}
 footer{padding:16px 30px;color:#64748b;font-size:12px;border-top:1px solid #e2e8f0}
 @media(max-width:760px){.resumo{grid-template-columns:1fr 1fr}}
 `;
@@ -209,7 +216,8 @@ footer{padding:16px 30px;color:#64748b;font-size:12px;border-top:1px solid #e2e8
 function layout(titulo, corpo, sub = '') {
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(titulo)}</title><style>${CSS}</style></head><body><main class="page">
-<header><h1>Painel de antecipação</h1>${sub}</header>${corpo}
+<header><div class="topo"><div><h1>Painel de antecipação</h1>${sub}</div>
+<button type="button" class="btn" onclick="location.reload()" title="Busca de novo as faturas e a situação dos CT-es e notas">⟳ Atualizar</button></div></header>${corpo}
 <footer>Central Fretes · Este link é exclusivo da sua transportadora e só mostra as faturas dela. Não compartilhe.</footer></main></body></html>`;
 }
 
@@ -231,22 +239,19 @@ const tagCtes = (r) => {
   return partes.join('') || '<span class="tag">sem documentos</span>';
 };
 
+// Auditoria na lista: só o laudo que foi enviado à transportadora; o resto aparece como "Aguardando auditoria".
+const CLASSE_AUDITORIA = { RESPONDER: 'aviso', APROVADO: 'ok', CONTESTADO: 'aviso', CONCLUIDA: 'ok', AGUARDANDO: '' };
 function tagAuditoria(f, aud) {
-  const divs = aud.div.get(String(f.id)) || [];
-  const semNf = aud.semNf.get(String(f.id)) || [];
-  const partes = [`<span class="tag">${esc(ROTULO_AUDITORIA[situacaoAuditoria(f)] || situacaoAuditoria(f))}</span>`];
-  const dif = Number(f.diferenca || 0);
-  if (divs.length) partes.push(`<span class="tag aviso">${divs.length} CT-e(s) com divergência</span>`);
-  else if (dif > 0.01) partes.push(`<span class="tag aviso">divergência ${esc(dinheiro(dif))}</span>`);
-  if (semNf.length) partes.push(`<span class="tag falta">${semNf.length} CT-e(s) sem NF</span>`);
+  const sit = auditoriaPortal(f);
+  const partes = [`<span class="tag ${CLASSE_AUDITORIA[sit]}">${esc(ROTULO_AUDITORIA_PORTAL[sit])}</span>`];
+  if (laudoEnviado(f)) {
+    const divs = aud.div.get(String(f.id)) || [];
+    const semNf = aud.semNf.get(String(f.id)) || [];
+    if (divs.length) partes.push(`<span class="tag aviso">${divs.length} CT-e(s) com divergência</span>`);
+    if (semNf.length) partes.push(`<span class="tag falta">${semNf.length} CT-e(s) sem NF</span>`);
+    if (sit !== 'RESPONDER' && f.confirmacao_transportador_em) partes.push(`<div class="ch">${esc(dataBr(f.confirmacao_transportador_em))}</div>`);
+  }
   return partes.join(' ');
-}
-
-function tagConfirmacao(f) {
-  const st = f.confirmacao_transportador_status;
-  if (!st) return '<span class="tag">-</span>';
-  const cls = st === 'APROVADO' ? 'ok' : st === 'CONTESTADO' ? 'aviso' : 'info';
-  return `<span class="tag ${cls}">${esc(ROTULO_CONFIRMACAO[st] || st)}</span>${f.confirmacao_transportador_em ? `<div class="ch">${esc(dataBr(f.confirmacao_transportador_em))}</div>` : ''}`;
 }
 
 function linhasFaturas(lista, resumos, aud, base, comAcoes) {
@@ -254,18 +259,52 @@ function linhasFaturas(lista, resumos, aud, base, comAcoes) {
   const linhas = lista.map((f) => {
     const r = resumos.get(String(f.id));
     const viaPortal = (aud.xmlPortal.get(String(f.id)) || []).length;
-    return `<tr>
+    const falta = r ? Math.max(r.total - r.lancados, 0) : 0;
+    return `<tr data-num="${esc(String(f.numero_fatura || '').toLowerCase())}" data-venc="${esc(String(f.data_vencimento || '').slice(0, 10))}" data-valor="${Number(f.valor_fatura || 0)}" data-falta="${falta > 0 ? 1 : 0}" data-aud="${esc(auditoriaPortal(f))}" data-portal="${viaPortal ? 1 : 0}">
       <td><strong>${esc(f.numero_fatura || '-')}</strong>${viaPortal ? '<div><span class="tag info">XML enviado por você</span></div>' : ''}</td>
       <td>${esc(dataBr(f.data_emissao))}</td><td>${esc(dataBr(f.data_vencimento))}</td>
       <td class="num">${esc(dinheiro(f.valor_fatura))}</td>
-      <td>${tagCtes(r)}</td><td>${tagAuditoria(f, aud)}</td><td>${tagConfirmacao(f)}</td>
+      <td>${tagCtes(r)}</td><td>${tagAuditoria(f, aud)}</td>
       <td>${comAcoes ? `<a class="btn" href="${base}?fatura=${encodeURIComponent(f.id)}">Abrir fatura</a>` : `<a class="btn cinza" href="${base}?fatura=${encodeURIComponent(f.id)}">Ver</a>`}</td></tr>`;
   }).join('');
-  return `<div class="tw"><table><thead><tr><th>Fatura</th><th>Emissão</th><th>Vencimento</th><th class="num">Valor</th><th>Documentos</th><th>Auditoria</th><th>Confirmação</th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>`;
+  return `${FILTROS_LISTA}<div class="tw"><table><thead><tr><th>Fatura</th><th>Emissão</th><th>Vencimento</th><th class="num">Valor</th><th>Documentos</th><th>Auditoria</th><th></th></tr></thead><tbody id="corpoLista">${linhas}</tbody></table></div><script>${SCRIPT_FILTROS}</script>`;
 }
 
+const FILTROS_LISTA = `<div class="filtros">
+  <label>Fatura<input type="search" id="fNum" placeholder="número"></label>
+  <label>Vencimento de<input type="date" id="fDe"></label>
+  <label>até<input type="date" id="fAte"></label>
+  <label>CT-es<select id="fCtes"><option value="">Todos</option><option value="1">Falta lançar</option><option value="0">Todos lançados</option></select></label>
+  <label>Auditoria<select id="fAud"><option value="">Todas</option>${Object.entries(ROTULO_AUDITORIA_PORTAL).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+  <label>Enviado por você<select id="fPortal"><option value="">Todas</option><option value="1">Já enviei arquivo</option><option value="0">Ainda não enviei</option></select></label>
+  <button type="button" class="btn cinza" id="fLimpar">Limpar</button>
+  <span class="cont" id="fCont"></span>
+</div>`;
+
+const SCRIPT_FILTROS = `
+(function(){
+  var ids=['fNum','fDe','fAte','fCtes','fAud','fPortal'];
+  var el={}; ids.forEach(function(i){el[i]=document.getElementById(i)});
+  var linhas=Array.prototype.slice.call(document.querySelectorAll('#corpoLista tr'));
+  var chave='portalAntecFiltros';
+  try{var salvo=JSON.parse(sessionStorage.getItem(chave)||'{}');ids.forEach(function(i){if(salvo[i]!=null)el[i].value=salvo[i]})}catch(e){}
+  function brl(v){return v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'})}
+  function aplicar(){
+    var num=el.fNum.value.trim().toLowerCase(),de=el.fDe.value,ate=el.fAte.value,ctes=el.fCtes.value,aud=el.fAud.value,portal=el.fPortal.value;
+    var n=0,soma=0;
+    linhas.forEach(function(tr){var d=tr.dataset;var ok=(!num||d.num.indexOf(num)>=0)&&(!de||d.venc>=de)&&(!ate||(d.venc&&d.venc<=ate))&&(!ctes||d.falta===ctes)&&(!aud||d.aud===aud)&&(!portal||d.portal===portal);
+      tr.style.display=ok?'':'none'; if(ok){n++;soma+=Number(d.valor||0)}});
+    el.fCont.textContent=n+' de '+linhas.length+' fatura(s) · '+brl(soma);
+    var v={};ids.forEach(function(i){v[i]=el[i].value});try{sessionStorage.setItem(chave,JSON.stringify(v))}catch(e){}
+  }
+  ids.forEach(function(i){el[i].addEventListener('input',aplicar);el[i].addEventListener('change',aplicar)});
+  document.getElementById('fLimpar').addEventListener('click',function(){ids.forEach(function(i){el[i].value=''});aplicar()});
+  aplicar();
+})();`;
+
 function paginaLista({ transportadora, blocos, resumos, aud, base, aba }) {
-  const abas = [['aptas', 'Aptas à antecipação (CT-e)', blocos.aptas], ['nfse', 'Faturas de NFS-e', blocos.nfse], ['enviadas', 'Enviadas p/ antecipação', blocos.enviadas], ['antecipadas', 'Já antecipadas', blocos.antecipadas]];
+  // Só o que está disponível: faturas já enviadas para antecipação ou já antecipadas (Cessão) não aparecem.
+  const abas = [['aptas', 'Aptas à antecipação (CT-e)', blocos.aptas], ['nfse', 'Faturas de NFS-e', blocos.nfse]];
   const atual = abas.find((a) => a[0] === aba) || abas[0];
   const totalApto = blocos.aptas.reduce((s, f) => s + Number(f.valor_fatura || 0), 0);
   const faltam = blocos.aptas.reduce((s, f) => { const r = resumos.get(String(f.id)); return s + (r ? r.total - r.lancados : 0); }, 0);
@@ -274,14 +313,14 @@ function paginaLista({ transportadora, blocos, resumos, aud, base, aba }) {
     <div class="card"><small>Aptas à antecipação</small><strong>${blocos.aptas.length}</strong></div>
     <div class="card"><small>Valor apto</small><strong>${esc(dinheiro(totalApto))}</strong></div>
     <div class="card"><small>CT-es que faltam lançar (aptas)</small><strong style="color:${faltam ? '#b91c1c' : '#065f46'}">${faltam}</strong></div>
-    <div class="card"><small>Enviadas / já antecipadas</small><strong>${blocos.enviadas.length} / ${blocos.antecipadas.length}</strong></div>
+    <div class="card"><small>Faturas de NFS-e em aberto</small><strong>${blocos.nfse.length}</strong></div>
   </div>
   <div class="abas">${abas.map(([id, rot, l]) => `<a href="${base}?aba=${id}" class="${id === atual[0] ? 'ativa' : ''}">${esc(rot)} (${l.length})</a>`).join('')}</div>
   <div class="sec">
-    ${atual[0] === 'nfse' ? '<div class="box info">Faturas com <b>nota fiscal de serviço (NFS-e)</b>. Abra a fatura e envie o <b>PDF original</b> de cada nota: ela é lida na hora e entra direto na fila de lançamento no SAP. O PDF não fica guardado, só os dados da nota.</div>' : atual[0] === 'aptas' ? '<div class="box info">Para antecipar, todos os CT-es da fatura precisam estar <b>lançados no SAP</b>. Abra a fatura, veja quais faltam e importe os XMLs originais: os já lançados ficam OK e os que faltam seguem para lançamento. Se houver divergência de auditoria, responda pelo botão <b>Ver laudo / responder auditoria</b> dentro da fatura.</div>' : '<div class="box info">Bloco só para acompanhamento.</div>'}
-    ${linhasFaturas(atual[2], resumos, aud, base, atual[0] === 'aptas' || atual[0] === 'nfse')}
+    ${atual[0] === 'nfse' ? '<div class="box info">Faturas com <b>nota fiscal de serviço (NFS-e)</b>. Abra a fatura e envie o <b>PDF original</b> de cada nota: ela é lida na hora e entra direto na fila de lançamento no SAP. O PDF não fica guardado, só os dados da nota.</div>' : atual[0] === 'aptas' ? '<div class="box info">Para antecipar, todos os CT-es da fatura precisam estar <b>lançados no SAP</b>. Abra a fatura, veja quais faltam e importe os XMLs originais: os já lançados ficam OK e os que faltam seguem para lançamento. Quando o laudo de auditoria de uma fatura for enviado a você, ele aparece como <b>Laudo enviado — aguardando sua resposta</b> e pode ser respondido dentro da fatura; as demais ficam como <b>Aguardando auditoria</b>. Os XMLs podem ser enviados a qualquer momento.</div>' : ''}
+    ${linhasFaturas(atual[2], resumos, aud, base, true)}
   </div>`;
-  return layout(`Painel de antecipação — ${transportadora.nome}`, corpo, `<p>${esc(transportadora.nome)}</p><p>Atualizado em ${esc(dataHoraBr(new Date()))}</p>`);
+  return layout(`Painel de antecipação — ${transportadora.nome}`, corpo, `<p>${esc(transportadora.nome)}</p><p>Atualizado em ${esc(dataHoraBr(new Date()))} · o link é sempre o mesmo, cada abertura mostra a situação do momento</p>`);
 }
 
 // Linhas dos CT-es da fatura (também devolvidas no JSON do POST para atualizar a tabela sem recarregar).
@@ -299,7 +338,7 @@ function htmlCtes(resumo, extras) {
       if (xml?.enviado_oms_em) andamento.push(`XML no OMS desde ${esc(dataHoraBr(xml.enviado_oms_em))}`);
       else if (xml) andamento.push('XML guardado (aguardando envio pela auditoria)');
       if (fila) andamento.push(`${esc(ROTULO_FILA_ROBO[fila.status] || fila.status)}${fila.motivo ? ` (${esc(fila.motivo)})` : ''}`);
-      return `<tr><td><strong>${esc(i.numero_cte || '-')}</strong>${i.serie_cte ? `<span class="ch"> série ${esc(i.serie_cte)}</span>` : ''}<div class="ch">${esc(chave || 'sem chave na fatura')}</div></td>
+      return `<tr data-lancado="${lancado ? 1 : 0}"><td><strong>${esc(i.numero_cte || '-')}</strong>${i.serie_cte ? `<span class="ch"> série ${esc(i.serie_cte)}</span>` : ''}<div class="ch">${esc(chave || 'sem chave na fatura')}</div></td>
         <td class="num">${esc(dinheiro(i.valor_frete))}</td>
         <td><span class="tag ${lancado ? 'ok' : 'falta'}">${esc(ROTULO_PARTIDA[i.situacao] || i.situacao)}</span>${lancado && i.data_lancamento ? `<div class="ch">${esc(dataBr(i.data_lancamento))}</div>` : ''}</td>
         <td>${andamento.join('<br>') || (lancado ? '' : '<span class="ch">envie o XML</span>')}</td></tr>`;
@@ -321,6 +360,13 @@ async function extrasCtes(db, resumo) {
 }
 
 function blocoAuditoria(f, aud, base) {
+  if (!laudoEnviado(f)) {
+    const concluida = auditoriaPortal(f) === 'CONCLUIDA';
+    return `<div class="sec"><h2>Auditoria da fatura</h2>
+      <div class="box ${concluida ? 'ok' : 'info'}"><b>${esc(ROTULO_AUDITORIA_PORTAL[auditoriaPortal(f)])}.</b> ${concluida
+    ? 'Não há laudo para responder nesta fatura.'
+    : 'O laudo ainda não foi enviado a você. Quando for, ele aparece aqui para responder. Enquanto isso, você já pode enviar os arquivos abaixo.'}</div></div>`;
+  }
   const divs = aud.div.get(String(f.id)) || [];
   const semNf = aud.semNf.get(String(f.id)) || [];
   const ret = aud.ret.get(String(f.id)) || [];
@@ -352,6 +398,7 @@ const SCRIPT_UPLOAD = `
 (function(){
   var LIM_ARQ=${LIMITE_ARQUIVOS_POR_CHAMADA}, LIM_XML=${LIMITE_BYTES_XML}, LIM_GRUPO=3*1024*1024;
   var ROT={JA_LANCADO:['ok','Já lançado — OK'],GUARDAR:['info','Guardado — a auditoria envia'],RECUSADO:['falta','Recusado']};
+  var extrairZip = ${extrairZip.toString()};
   function b64(buf){var bytes=new Uint8Array(buf),bin='';for(var i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));return btoa(bin)}
   function lerArquivo(a){return new Promise(function(ok,err){var r=new FileReader();r.onload=function(){ok(b64(r.result))};r.onerror=function(){err(r.error)};r.readAsArrayBuffer(a)})}
   function e(t){return String(t==null?'':t).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -363,6 +410,13 @@ const SCRIPT_UPLOAD = `
     var arqs=Array.prototype.slice.call(inp.files||[]); if(!arqs.length){alert('Escolha os arquivos XML.');return}
     var itens=[], linhas=[];
     for(var i=0;i<arqs.length;i++){var a=arqs[i];
+      if(/\\.zip$/i.test(a.name)){
+        msg.className='box info'; msg.textContent='Abrindo '+a.name+'...';
+        try{var dentro=await extrairZip(await a.arrayBuffer(),function(n){return /\\.xml$/i.test(n)});
+          if(!dentro.length)linhas.push({nome:a.name,decisao:'RECUSADO',motivo:'Nenhum XML dentro do zip'});
+          dentro.forEach(function(d){var nm=a.name+' › '+d.nome;if(d.bytes.length>LIM_XML)linhas.push({nome:nm,decisao:'RECUSADO',motivo:'Arquivo acima de 1 MB'});else itens.push({nome:nm,xml:b64(d.bytes)})});
+        }catch(err){linhas.push({nome:a.name,decisao:'RECUSADO',motivo:err.message})}
+        continue}
       if(!/\\.xml$/i.test(a.name)){linhas.push({nome:a.name,decisao:'RECUSADO',motivo:'Não é arquivo .xml'});continue}
       if(a.size>LIM_XML){linhas.push({nome:a.name,decisao:'RECUSADO',motivo:'Arquivo acima de 1 MB'});continue}
       itens.push({nome:a.name,xml:await lerArquivo(a)})}
@@ -392,12 +446,12 @@ function secaoNfse(fatura, nfse) {
     <div class="upload" style="margin-top:12px">
       <p style="margin:0 0 8px;font-size:13px;line-height:1.5">Envie o <b>PDF original</b> de cada NFS-e (o arquivo baixado da prefeitura, não uma foto ou impressão escaneada).
       A nota é lida na hora e entra direto na <b>fila de lançamento</b>: código de imposto e CFOP saem da própria nota. Só são aceitas notas emitidas pelos CNPJs da sua transportadora,
-      com tomador do nosso grupo, que constam nesta fatura e com o mesmo valor. <b>O PDF não fica guardado</b>: depois de lido, só os dados da nota são registrados. Até 3 MB por arquivo; um PDF pode ter várias notas.</p>
+      com tomador do nosso grupo, que constam nesta fatura e com o mesmo valor. <b>O PDF não fica guardado</b>: depois de lido, só os dados da nota são registrados. Até 3 MB por arquivo; um PDF pode ter várias notas e pode mandar um <b>.zip</b> com os PDFs.</p>
       <form id="frmNfse" data-fatura="${esc(fatura.id)}">
         <label class="small" for="enviadoPorNfse">Quem está enviando (nome e e-mail) *</label>
         <input type="text" id="enviadoPorNfse" placeholder="Nome — email@transportadora.com.br" maxlength="200" required>
         <label class="small" for="pdfsNfse">PDFs das notas</label>
-        <input type="file" id="pdfsNfse" accept=".pdf,application/pdf" multiple>
+        <input type="file" id="pdfsNfse" accept=".pdf,.zip,application/pdf,application/zip" multiple>
         <p><button type="submit" class="btn verde" id="btnNfse">Enviar notas</button></p>
       </form>
       <div id="msgNfse"></div><div id="resNfse"></div>
@@ -423,18 +477,19 @@ function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse 
   ${blocoAuditoria(fatura, aud, base)}
   ${temNfse ? secaoNfse(fatura, nfse) : ''}
   ${temCte ? `<div class="sec"><h2>CT-es da fatura</h2>
+    <label style="display:inline-flex;gap:6px;align-items:center;font-size:13px;margin:0 0 8px"><input type="checkbox" id="soFaltam" onchange="var s=this.checked;document.querySelectorAll('#corpoCtes tr').forEach(function(tr){tr.style.display=s&&tr.getAttribute('data-lancado')==='1'?'none':''})"> Mostrar só os que faltam lançar</label>
     <div class="tw"><table><thead><tr><th>CT-e</th><th class="num">Valor</th><th>SAP</th><th>Andamento</th></tr></thead><tbody id="corpoCtes">${htmlCtes(resumo, extras)}</tbody></table></div>
   </div>
   <div class="sec"><h2>Importar XMLs dos CT-es</h2>
     <div class="upload">
       <p style="margin:0 0 8px;font-size:13px;line-height:1.5">Envie o <b>arquivo original</b> autorizado (cteProc), sem abrir e salvar de novo: qualquer alteração invalida a assinatura digital.
       CT-e já lançado fica <b>OK</b>; o que falta lançar segue para o OMS e para a fila de lançamento no SAP. Só são aceitos CT-es emitidos pelos CNPJs da sua transportadora e que constam nesta fatura.
-      Até ${LIMITE_ARQUIVOS_POR_CHAMADA} arquivos por envio e 1 MB por arquivo (mais que isso é enviado em grupos automaticamente).</p>
+      Pode mandar o <b>.zip</b> baixado: os XMLs de dentro são enviados um a um, sem alteração. Até 1 MB por XML; muitos arquivos são enviados em grupos automaticamente.</p>
       <form id="frmXml" data-fatura="${esc(fatura.id)}">
         <label class="small" for="enviadoPor">Quem está enviando (nome e e-mail) *</label>
         <input type="text" id="enviadoPor" placeholder="Nome — email@transportadora.com.br" maxlength="200" required>
         <label class="small" for="arquivos">Arquivos XML</label>
-        <input type="file" id="arquivos" accept=".xml,text/xml,application/xml" multiple>
+        <input type="file" id="arquivos" accept=".xml,.zip,text/xml,application/xml,application/zip" multiple>
         <p><button type="submit" class="btn verde" id="btnXml">Enviar XMLs</button></p>
       </form>
       <div id="msgXml"></div><div id="resXml"></div>
@@ -445,28 +500,6 @@ function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse 
 }
 
 // ---------------------------------------------------------------- ações
-// Link do laudo: mesmo token do app (faturas.confirmacao_transportador_token); gera um se a fatura não tiver.
-async function tokenDoLaudo(db, fatura, transportadora) {
-  if (fatura.confirmacao_transportador_token) return fatura.confirmacao_transportador_token;
-  const token = randomBytes(32).toString('hex');
-  const agora = new Date().toISOString();
-  const { error } = await db.from('faturas').update({
-    confirmacao_transportador_token: token,
-    confirmacao_transportador_status: fatura.confirmacao_transportador_status || 'ENVIADO',
-    confirmacao_transportador_enviado_em: agora,
-  }).eq('id', fatura.id).is('confirmacao_transportador_token', null);
-  if (error) throw error;
-  // Outra aba pode ter gerado ao mesmo tempo: vale o que ficou no banco.
-  const { data } = await db.from('faturas').select('confirmacao_transportador_token').eq('id', fatura.id).maybeSingle();
-  if (data?.confirmacao_transportador_token === token) {
-    await db.from('auditoria_fatura_historico').insert({
-      fatura_id: fatura.id, created_at: agora, acao: 'LINK_CONFIRMACAO_GERADO',
-      descricao: `Link de confirmacao da fatura gerado pelo painel de antecipacao (${transportadora.nome}).`, usuario_nome: 'Portal antecipação',
-    });
-  }
-  return data?.confirmacao_transportador_token || null;
-}
-
 let omsCache = null;
 function clienteOms() { if (!omsCache) omsCache = criarClienteOms(lerConfigOms()); return omsCache; }
 
@@ -640,10 +673,10 @@ export default async function handler(req, res) {
       if (q.laudo) {
         const fatura = await carregarFaturaDoGrupo(db, String(q.laudo), raizes);
         if (!fatura) return enviarHtml(res, 404, paginaErro('Fatura não encontrada', 'Esta fatura não pertence à sua transportadora.'));
-        const t = await tokenDoLaudo(db, fatura, transportadora);
-        if (!t) return enviarHtml(res, 500, paginaErro('Laudo indisponível', 'Não foi possível abrir o laudo agora. Tente novamente.'));
+        // Só o laudo enviado à transportadora (o painel não gera link de laudo).
+        if (!laudoEnviado(fatura)) return enviarHtml(res, 404, paginaErro('Aguardando auditoria', 'O laudo desta fatura ainda não foi enviado. Quando for, ele aparece no painel para você responder.'));
         res.statusCode = 302;
-        res.setHeader('Location', `/api/portal-fatura/${encodeURIComponent(t)}`);
+        res.setHeader('Location', `/api/portal-fatura/${encodeURIComponent(fatura.confirmacao_transportador_token)}`);
         return res.end();
       }
 

@@ -13,6 +13,7 @@ import {
   situacaoNfseLinha, sugerirEscritorio, validarNotaPortal,
 } from '../src/utils/nfsePortal.js';
 import { base64Valido, bytesBase64, criadoPorPortal } from '../src/utils/portalAntecipacao.js';
+import { extrairZip } from '../src/utils/zipNavegador.js';
 
 const MAX_PAGINAS = 30;
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -96,7 +97,25 @@ export const resumoNfseTexto = ({ situacoes }) => `${situacoes.filter((s) => s.s
  * Decisões: JA_LANCADA (já tem MIRO), FILA (pronta para o robô), FILA_PENDENTE (falta algo que a nota não traz,
  * ex. escritório de vendas sem lançamento anterior), RECUSADA (não lida, não é da transportadora/fatura, valor diferente).
  */
-export async function processarNfsePdf(db, { fatura, transportadora, raizes, resumo, arquivo, enviadoPor }) {
+export async function processarNfsePdf(db, params) {
+  try {
+    return await processarNfsePdfInterno(db, params);
+  } catch (e) {
+    // Falha inesperada: registra no histórico da fatura (o auditor vê) e devolve o motivo para a transportadora.
+    console.error('[portal-antecipacao nfse]', e?.stack || e?.message || e);
+    const nome = String(params?.arquivo?.nome || 'nota.pdf').slice(0, 200);
+    try {
+      await db.from('auditoria_fatura_historico').insert({
+        fatura_id: params.fatura.id, created_at: new Date().toISOString(), acao: ACAO_HISTORICO_NFSE_PORTAL, usuario_nome: params.enviadoPor,
+        descricao: `Falha ao processar o PDF ${nome} enviado pelo painel de antecipação (${params.enviadoPor}): ${String(e?.message || e).slice(0, 300)}`,
+        metadata: { origem: 'portal_antecipacao', arquivo: nome, erro: String(e?.message || e).slice(0, 500) },
+      });
+    } catch { /* sem histórico */ }
+    return { ok: true, resultados: [{ nome, decisao: 'RECUSADA', motivo: `Não consegui processar o PDF agora (${String(e?.message || e).slice(0, 120)}). Nossa equipe foi avisada; tente de novo mais tarde.` }] };
+  }
+}
+
+async function processarNfsePdfInterno(db, { fatura, transportadora, raizes, resumo, arquivo, enviadoPor }) {
   const nome = String(arquivo?.nome || 'nota.pdf').replace(/[\u0000-\u001f]/g, ' ').slice(0, 200);
   const b64 = String(arquivo?.pdf || '').trim();
   const recusa = (motivo) => ({ ok: true, resultados: [{ nome, decisao: 'RECUSADA', motivo }] });
@@ -181,6 +200,7 @@ export async function processarNfsePdf(db, { fatura, transportadora, raizes, res
 export const SCRIPT_NFSE = `
 (function(){
   var LIM=${LIMITE_BYTES_PDF};
+  var extrairZip = ${extrairZip.toString()};
   var ROT={FILA:['ok','Na fila de lançamento'],FILA_PENDENTE:['aviso','Recebida (com pendência)'],JA_LANCADA:['ok','Já lançada — OK'],RECUSADA:['falta','Recusada'],IGNORADA:['','Ignorada']};
   function b64(buf){var bytes=new Uint8Array(buf),bin='';for(var i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));return btoa(bin)}
   function ler(a){return new Promise(function(ok,err){var r=new FileReader();r.onload=function(){ok(b64(r.result))};r.onerror=function(){err(r.error)};r.readAsArrayBuffer(a)})}
@@ -192,6 +212,16 @@ export const SCRIPT_NFSE = `
     if(!quem.value.trim()||quem.value.trim().length<3){alert('Informe quem está enviando (nome e e-mail).');quem.focus();return}
     var arqs=Array.prototype.slice.call(inp.files||[]); if(!arqs.length){alert('Escolha os PDFs das notas.');return}
     btn.disabled=true; var linhas=[], ultimo=null;
+    // .zip com os PDFs: cada PDF de dentro vai como um arquivo.
+    var lista=[];
+    for(var z=0;z<arqs.length;z++){var az=arqs[z];
+      if(!/\\.zip$/i.test(az.name)){lista.push(az);continue}
+      try{var dentro=await extrairZip(await az.arrayBuffer(),function(n){return /\\.pdf$/i.test(n)});
+        if(!dentro.length)linhas.push({nome:az.name,decisao:'RECUSADA',motivo:'Nenhum PDF dentro do zip'});
+        dentro.forEach(function(d){lista.push(new File([d.bytes],az.name+' › '+d.nome,{type:'application/pdf'}))});
+      }catch(err){linhas.push({nome:az.name,decisao:'RECUSADA',motivo:err.message})}
+    }
+    arqs=lista;
     for(var i=0;i<arqs.length;i++){var a=arqs[i];
       msg.className='box info'; msg.textContent='Lendo '+(i+1)+' de '+arqs.length+': '+a.name+'... não feche a página.';
       if(!/\\.pdf$/i.test(a.name)){linhas.push({nome:a.name,decisao:'RECUSADA',motivo:'Não é arquivo .pdf'});continue}

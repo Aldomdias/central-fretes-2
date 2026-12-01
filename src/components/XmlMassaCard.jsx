@@ -5,6 +5,7 @@ import { getSupabaseClient } from '../lib/supabaseClient';
 import { importarRealizadoMensalEnxuto } from '../services/realizadoMensalService';
 import { formatarCnpj, normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
 import { registrarImportacao } from '../services/importacoesStatusService';
+import { expandirZips } from '../utils/zipNavegador';
 
 const normNome = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\b(LTDA|ME|EIRELI|S\/?A|EPP)\b/g, '').replace(/[^A-Z0-9]/g, '');
 const fmt = (n) => Number(n || 0).toLocaleString('pt-BR');
@@ -28,12 +29,13 @@ export default function XmlMassaCard() {
     return [...m.entries()].sort();
   }, [lido]);
 
-  function selecionar(fileList) {
-    const xmls = Array.from(fileList || []).filter((f) => /\.xml$/i.test(f.name));
+  async function selecionar(fileList) {
+    // .zip: os XMLs de dentro entram na seleção (bytes originais).
+    const { arquivos: xmls, avisos } = await expandirZips(fileList, (n) => /\.xml$/i.test(n), 'text/xml');
     setArquivos(xmls);
     setLido(null);
     setResultado(null);
-    setErro(xmls.length ? '' : 'Nenhum arquivo XML encontrado na seleção.');
+    setErro([xmls.length ? '' : 'Nenhum arquivo XML encontrado na seleção.', ...avisos].filter(Boolean).join(' '));
   }
 
   async function ler() {
@@ -155,7 +157,7 @@ export default function XmlMassaCard() {
         Selecione vários XMLs de CT-e (ou uma pasta). A transportadora é identificada pelo CNPJ do emitente do XML e só entram CT-es que ainda não estão na base.
       </div>
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-        <label>Vários XMLs<br /><input type="file" accept=".xml,text/xml,application/xml" multiple disabled={ocupado} onChange={(e) => selecionar(e.target.files)} /></label>
+        <label>Vários XMLs (ou .zip)<br /><input type="file" accept=".xml,.zip,text/xml,application/xml,application/zip" multiple disabled={ocupado} onChange={(e) => selecionar(e.target.files)} /></label>
         <label>Pasta inteira<br /><input type="file" multiple webkitdirectory="" directory="" disabled={ocupado} onChange={(e) => selecionar(e.target.files)} /></label>
       </div>
       {arquivos.length ? <div style={{ fontSize: 13 }}>{fmt(arquivos.length)} XML(s) selecionado(s).</div> : null}

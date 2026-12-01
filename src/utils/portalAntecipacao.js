@@ -3,7 +3,7 @@
 // Imports com extensão: roda na função serverless.
 import { obterRaizCnpj } from './cnpj.js';
 import { partesDaChave } from './chaveCteXml.js';
-import { aptaAntecipacao, enviadaAntecipacao, faturaAntecipada, situacaoPagamento, tipoDocumentoFatura } from './diagnosticoFaturas.js';
+import { aptaAntecipacao, enviadaAntecipacao, faturaAntecipada, situacaoAuditoria, situacaoPagamento, tipoDocumentoFatura } from './diagnosticoFaturas.js';
 import { omsInvoiceIdValido } from './omsEnvioPuro.js';
 
 export const ACAO_HISTORICO_XML_PORTAL = 'XML_PORTAL_ANTECIPACAO';
@@ -92,7 +92,8 @@ export function classificarFaturasPortal(faturas = [], resumos = new Map(), refe
   faturas.forEach((f) => {
     if (['CANCELADA', 'SUBSTITUIDA'].includes(f.status)) return;
     const resumo = resumos.get(String(f.id));
-    if (situacaoPagamento(f) === 'ABERTA' && Number(resumo?.nfse || 0) > 0) nfse.push(f);
+    // NFS-e: só as disponíveis (não enviadas para antecipação nem já antecipadas).
+    if (situacaoPagamento(f) === 'ABERTA' && Number(resumo?.nfse || 0) > 0 && !f.antecipacao_enviada && !faturaAntecipada(f)) nfse.push(f);
     if (aptaAntecipacao(f, referencia) && tipoDocumentoFatura(resumo) === 'CTE') aptas.push(f);
     else if (enviadaAntecipacao(f)) enviadas.push(f);
     else if (faturaAntecipada(f)) antecipadas.push(f);
@@ -124,4 +125,27 @@ export const bytesBase64 = (b64) => {
   const s = String(b64 || '');
   const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
   return Math.max(0, Math.floor((s.length * 3) / 4) - pad);
+};
+
+// ---- Auditoria no portal: a transportadora só vê/responde o laudo que foi ENVIADO a ela ----
+// Laudo enviado = o app gerou o link de confirmação da fatura (status ENVIADO) ou ela já respondeu.
+export const STATUS_LAUDO_ENVIADO = new Set(['ENVIADO', 'APROVADO', 'CONTESTADO']);
+export const laudoEnviado = (f) => STATUS_LAUDO_ENVIADO.has(String(f?.confirmacao_transportador_status || '').toUpperCase())
+  && Boolean(f?.confirmacao_transportador_token);
+
+// RESPONDER (laudo enviado, sem resposta), APROVADO / CONTESTADO (respondido), CONCLUIDA (liberada sem laudo
+// para responder) ou AGUARDANDO (ainda em auditoria: nada para responder).
+export function auditoriaPortal(f) {
+  if (laudoEnviado(f)) {
+    const st = String(f.confirmacao_transportador_status).toUpperCase();
+    return st === 'ENVIADO' ? 'RESPONDER' : st;
+  }
+  return situacaoAuditoria(f) === 'LIBERADA' ? 'CONCLUIDA' : 'AGUARDANDO';
+}
+export const ROTULO_AUDITORIA_PORTAL = {
+  RESPONDER: 'Laudo enviado — aguardando sua resposta',
+  APROVADO: 'Laudo confirmado',
+  CONTESTADO: 'Laudo contestado',
+  CONCLUIDA: 'Auditoria concluída',
+  AGUARDANDO: 'Aguardando auditoria',
 };
