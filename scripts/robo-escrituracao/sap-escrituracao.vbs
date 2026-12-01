@@ -96,10 +96,32 @@ End Sub
 ' Na primeira vez imprime no log o estado de cada caixa (STATUS ...), para conferir.
 Dim statusImpresso
 Sub AjustarStatus()
-  Dim usr, i, c, modoSt, txt, ids(), nIds, alvo
+  Dim usr, i, c, modoSt, txt, ids(), nIds, nIds2, alvo, variante
   On Error Resume Next
   modoSt = LCase(Env("SAP_STATUS"))
   If modoSt = "" Then modoSt = "todos"
+  ' Variante do SAP (config.json "variante"): carrega a variante salva pelo usuario na ZMMCTE_PED_LOG (Shift+F5),
+  ' com os flags do jeito que ele quer, e NAO mexe nas caixas. Data e chaves sao preenchidas depois.
+  variante = Env("SAP_VARIANTE")
+  If variante <> "" Then
+    Err.Clear
+    session.findById("wnd[0]").sendVKey 17
+    Esperar
+    session.findById("wnd[1]/usr/txtV-LOW").text = variante
+    session.findById("wnd[1]/usr/txtENAME-LOW").text = ""
+    Err.Clear
+    session.findById("wnd[1]/tbar[0]/btn[8]").press
+    Esperar
+    If Err.Number <> 0 Or ExisteJanela("wnd[1]") Then
+      If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
+      Fechar 3, "nao consegui carregar a variante '" & variante & "' na ZMMCTE_PED_LOG (" & TextoBarra() & "). Confira o nome no config.json"
+    End If
+    ' a variante pode trazer data: limpa (busca so pela chave)
+    session.findById("wnd[0]/usr/ctxtS_DATA-LOW").text = ""
+    session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = ""
+    Err.Clear
+    modoSt = "variante " & variante
+  End If
   ' 1) anota o nome de cada caixa ANTES de mexer: ao mudar uma caixa o SAP redesenha a tela e a lista antiga
   '    deixa de valer (por isso so a primeira mudava e o resto falhava)
   Set usr = session.findById("wnd[0]/usr")
@@ -114,8 +136,9 @@ Sub AjustarStatus()
     End If
   Next
   Err.Clear
-  ' 2) muda uma por uma, buscando a caixa de novo e esperando o SAP a cada mudanca
-  For i = 0 To nIds - 1
+  ' 2) muda uma por uma, buscando a caixa de novo e esperando o SAP a cada mudanca (sem variante)
+  If variante <> "" Then nIds2 = 0 Else nIds2 = nIds
+  For i = 0 To nIds2 - 1
     alvo = (modoSt = "todos")
     If modoSt = "planilha" Then alvo = (ids(i) = "wnd[0]/usr/chkP_TODE")
     Err.Clear
@@ -256,8 +279,8 @@ Sub ConsultarSituacao(ini, fim, arqChaves, pasta, nome)
   If Not fso.FileExists(arqChaves) Then Fechar 3, "arquivo de chaves nao encontrado: " & arqChaves
   AbrirTransacao
   InformarPeriodo ini, fim
-  ColarChaves arqChaves
   AjustarStatus
+  ColarChaves arqChaves
   On Error Resume Next
   session.findById("wnd[0]/tbar[1]/btn[8]").press
   Esperar

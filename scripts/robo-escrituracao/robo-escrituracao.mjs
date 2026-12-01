@@ -165,6 +165,7 @@ function rodarSap(argumentos, aoLinha = null) {
         SAP_LOGON_EXE: sap.saplogon || '',
         SAP_SENHA: senhaCache,
         SAP_SESSAO_ARQ: ARQ_SESSAO,
+        SAP_VARIANTE: String(CONFIG.variante || ''), // variante da ZMMCTE_PED_LOG com os flags (recomendado)
         SAP_STATUS: String(CONFIG.status || 'todos'), // caixas de status: todos (padrao) | nenhum | planilha
         SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
       },
