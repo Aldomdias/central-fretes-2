@@ -14,6 +14,7 @@ export const CATEGORIAS_PERGUNTA = [
 export const STATUS_PERGUNTA = {
   PENDENTE: { label: 'Aguardando IA', cor: '#b7791f' },
   EM_ANALISE: { label: 'IA analisando', cor: '#3182ce' },
+  EM_ANDAMENTO: { label: 'Em andamento', cor: '#6b46c1' },
   RESPONDIDA: { label: 'Respondida', cor: '#2f855a' },
   AGUARDANDO_HUMANO: { label: 'Precisa da equipe', cor: '#c05621' },
   ERRO: { label: 'Erro', cor: '#c53030' },
@@ -117,6 +118,18 @@ export async function responderComoEquipe({ pergunta, sessao, texto, encerrar = 
   const { data, error } = await cliente().from('ia_perguntas').update({
     mensagens, qtd_anexos: contarAnexos(mensagens), atendido_por: nome, resposta: conteudo, status: encerrar ? 'ENCERRADA' : 'RESPONDIDA', respondido_em: agora(), atualizado_em: agora(),
     encerrado_em: encerrar ? agora() : null,
+  }).eq('id', pergunta.id).select('*').single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
+// Equipe (ou quem atende) sinaliza que ja comecou: aviso na conversa + status Em andamento.
+export async function marcarEmAndamento({ pergunta, sessao, texto }) {
+  const nome = sessao?.nome || sessao?.email || 'Equipe';
+  const conteudo = String(texto || '').trim() || 'Já comecei a trabalhar nesta solicitação. Respondo aqui assim que concluir.';
+  const mensagens = [...(pergunta.mensagens || []), { autor: 'humano', tipo: 'andamento', nome, texto: conteudo, em: agora(), anexos: [] }];
+  const { data, error } = await cliente().from('ia_perguntas').update({
+    mensagens, status: 'EM_ANDAMENTO', atendido_por: nome, em_analise_desde: agora(), atualizado_em: agora(),
   }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
   return data;

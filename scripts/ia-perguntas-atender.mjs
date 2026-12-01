@@ -2,8 +2,11 @@
 // Guia completo: docs/ia-perguntas-atendimento.md
 //
 //   node scripts/ia-perguntas-atender.mjs listar [--todas]
-//   node scripts/ia-perguntas-atender.mjs pegar <numero>
-//        -> marca EM_ANALISE, baixa os anexos e a conversa em _saida/ia-perguntas/<numero>/entrada/
+//   node scripts/ia-perguntas-atender.mjs pegar <numero> [--aviso "Comecei a formatar, devolvo ainda hoje."]
+//        -> marca EM ANDAMENTO, avisa o usuario na conversa (texto padrao se nao passar --aviso),
+//           baixa os anexos e a conversa em _saida/ia-perguntas/<numero>/entrada/
+//   node scripts/ia-perguntas-atender.mjs andamento <numero> --texto "Rotas prontas, faltam os fretes."
+//        [--anexo parcial.xlsx]...  -> posta atualizacao de andamento, com arquivos parciais (segue EM ANDAMENTO)
 //   node scripts/ia-perguntas-atender.mjs responder <numero> (--texto "..." | --texto-arquivo resposta.md)
 //        [--anexo arquivo.xlsx]... [--status RESPONDIDA|AGUARDANDO_HUMANO] [--tipo DUVIDA|PROBLEMA_DADOS|BUG_SISTEMA|MELHORIA|TAREFA|OUTRO]
 //        [--prioridade BAIXA|MEDIA|ALTA] [--acao "acao sugerida para a equipe"] [--resumo "1 linha"]
@@ -67,20 +70,60 @@ const conversaDe = (p) => (Array.isArray(p.mensagens) && p.mensagens.length ? p.
 
 async function listar() {
   let q = db.from('ia_perguntas').select('numero,status,categoria,referencia,usuario_nome,criado_em,atualizado_em,pergunta,qtd_anexos,mensagens').order('criado_em', { ascending: true }).limit(100);
-  if (!op.todas) q = q.in('status', ['PENDENTE', 'EM_ANALISE']);
+  if (!op.todas) q = q.in('status', ['PENDENTE', 'EM_ANALISE', 'EM_ANDAMENTO']);
   const { data, error } = await q;
   if (error) throw new Error(error.message);
   if (!data.length) { console.log('Nenhuma pergunta na fila.'); return; }
   for (const p of data) {
     const ultima = conversaDe(p).at(-1);
-    console.log(`#${p.numero} [${p.status}] ${p.categoria}${p.referencia ? ` · ${p.referencia}` : ''} · ${p.usuario_nome || '-'} · ${p.criado_em.slice(0, 16)} · anexos: ${p.qtd_anexos || 0}`);
+    console.log(`#${p.numero} [${p.status === 'EM_ANDAMENTO' ? 'EM ANDAMENTO (ja comecei)' : p.status}] ${p.categoria}${p.referencia ? ` · ${p.referencia}` : ''} · ${p.usuario_nome || '-'} · ${p.criado_em.slice(0, 16)} · anexos: ${p.qtd_anexos || 0}`);
     console.log(`   ultima msg (${ultima.autor}): ${String(ultima.texto).replace(/\s+/g, ' ').slice(0, 220)}`);
   }
 }
 
+const AVISO_PADRAO = {
+  FORMATAR_TABELA: 'Recebi a tabela e já comecei a formatar no modelo. Assim que terminar, devolvo os arquivos aqui.',
+  ANALISE: 'Recebi o pedido e já comecei a análise. Assim que terminar, devolvo o resultado aqui.',
+};
+
+// Mensagem de andamento: o usuario ve que a IA ja comecou (status EM_ANDAMENTO, nao volta para a fila automatica).
+// Sobe os arquivos (--anexo) no Storage e devolve [{nome, tamanho, path, url}] para a mensagem.
+async function subirAnexos(p, arquivos = []) {
+  const anexos = [];
+  const pasta = `${agora().slice(0, 10)}/resp-${p.numero}-${Math.random().toString(36).slice(2, 8)}`;
+  for (const arquivo of arquivos) {
+    if (!fs.existsSync(arquivo)) throw new Error(`Anexo nao encontrado: ${arquivo}`);
+    const nome = path.basename(arquivo);
+    const caminho = `${pasta}/${nomeSeguro(nome)}`;
+    const conteudo = fs.readFileSync(arquivo);
+    // eslint-disable-next-line no-await-in-loop
+    const { error } = await db.storage.from(BUCKET).upload(caminho, conteudo, { upsert: false, contentType: MIME[path.extname(nome).toLowerCase()] || 'application/octet-stream' });
+    if (error) throw new Error(`Upload de ${nome}: ${error.message}`);
+    const { data } = db.storage.from(BUCKET).getPublicUrl(caminho);
+    anexos.push({ nome, tamanho: conteudo.length, path: caminho, url: data?.publicUrl || '' });
+  }
+  return anexos;
+}
+
+const totalAnexos = (mensagens) => mensagens.reduce((t, m) => t + ((m.anexos || []).length), 0);
+
+async function postarAndamento(p, texto, anexos = []) {
+  const mensagens = [...conversaDe(p), { autor: 'ia', tipo: 'andamento', nome: NOME_IA, texto, em: agora(), anexos }];
+  const { error } = await db.from('ia_perguntas').update({
+    mensagens, qtd_anexos: totalAnexos(mensagens), status: 'EM_ANDAMENTO', em_analise_desde: p.em_analise_desde || agora(), atendido_por: NOME_IA, atualizado_em: agora(),
+  }).eq('id', p.id);
+  if (error) throw new Error(error.message);
+  return mensagens;
+}
+
 async function pegar(numero) {
-  const p = await buscar(numero);
-  await db.from('ia_perguntas').update({ status: 'EM_ANALISE', em_analise_desde: agora(), atualizado_em: agora() }).eq('id', p.id);
+  let p = await buscar(numero);
+  const aviso = op.aviso && op.aviso !== true ? String(op.aviso) : '';
+  if (aviso || p.status !== 'EM_ANDAMENTO') {
+    const texto = aviso || AVISO_PADRAO[p.categoria] || 'Recebi sua solicitação e já comecei a trabalhar nela. Respondo aqui assim que concluir.';
+    p = { ...p, mensagens: await postarAndamento(p, texto) };
+    console.log('>> Usuario avisado: EM ANDAMENTO.');
+  }
   const pasta = path.join(PASTA_BASE, String(p.numero), 'entrada');
   fs.mkdirSync(pasta, { recursive: true });
   const conversa = conversaDe(p);
@@ -107,21 +150,9 @@ async function responder(numero) {
   const p = await buscar(numero);
   const texto = op['texto-arquivo'] ? fs.readFileSync(op['texto-arquivo'], 'utf8').trim() : String(op.texto || '').trim();
   if (!texto) throw new Error('Informe --texto ou --texto-arquivo.');
-  const anexos = [];
-  const pasta = `${agora().slice(0, 10)}/resp-${p.numero}-${Math.random().toString(36).slice(2, 8)}`;
-  for (const arquivo of op.anexo) {
-    if (!fs.existsSync(arquivo)) throw new Error(`Anexo nao encontrado: ${arquivo}`);
-    const nome = path.basename(arquivo);
-    const caminho = `${pasta}/${nomeSeguro(nome)}`;
-    const conteudo = fs.readFileSync(arquivo);
-    // eslint-disable-next-line no-await-in-loop
-    const { error } = await db.storage.from(BUCKET).upload(caminho, conteudo, { upsert: false, contentType: MIME[path.extname(nome).toLowerCase()] || 'application/octet-stream' });
-    if (error) throw new Error(`Upload de ${nome}: ${error.message}`);
-    const { data } = db.storage.from(BUCKET).getPublicUrl(caminho);
-    anexos.push({ nome, tamanho: conteudo.length, path: caminho, url: data?.publicUrl || '' });
-  }
   const status = String(op.status || 'RESPONDIDA').toUpperCase();
   if (!['RESPONDIDA', 'AGUARDANDO_HUMANO', 'ENCERRADA'].includes(status)) throw new Error('--status deve ser RESPONDIDA, AGUARDANDO_HUMANO ou ENCERRADA.');
+  const anexos = await subirAnexos(p, op.anexo);
   const mensagens = [...conversaDe(p), { autor: 'ia', nome: NOME_IA, texto, em: agora(), anexos }];
   const { error } = await db.from('ia_perguntas').update({
     mensagens,
@@ -136,7 +167,7 @@ async function responder(numero) {
     },
     atendido_por: NOME_IA,
     modelo: 'claude',
-    qtd_anexos: mensagens.reduce((t, m) => t + ((m.anexos || []).length), 0),
+    qtd_anexos: totalAnexos(mensagens),
     erro: null,
     respondido_em: agora(),
     atualizado_em: agora(),
@@ -144,6 +175,15 @@ async function responder(numero) {
   }).eq('id', p.id);
   if (error) throw new Error(error.message);
   console.log(`#${p.numero} respondida (${status})${anexos.length ? ` com ${anexos.length} anexo(s)` : ''}.`);
+}
+
+async function andamento(numero) {
+  const p = await buscar(numero);
+  const texto = op['texto-arquivo'] ? fs.readFileSync(op['texto-arquivo'], 'utf8').trim() : String(op.texto || '').trim();
+  if (!texto) throw new Error('Informe --texto com a atualizacao.');
+  const anexos = await subirAnexos(p, op.anexo);
+  await postarAndamento(p, texto, anexos);
+  console.log(`#${p.numero}: andamento postado${anexos.length ? ` com ${anexos.length} anexo(s)` : ''}.`);
 }
 
 async function devolver(numero) {
@@ -156,8 +196,9 @@ try {
   if (comando === 'listar') await listar();
   else if (comando === 'pegar') await pegar(op._[0]);
   else if (comando === 'responder') await responder(op._[0]);
+  else if (comando === 'andamento') await andamento(op._[0]);
   else if (comando === 'devolver') await devolver(op._[0]);
-  else console.log('Uso: listar [--todas] | pegar <n> | responder <n> --texto-arquivo f.md [--anexo f.xlsx]... [--status ...] | devolver <n>');
+  else console.log('Uso: listar [--todas] | pegar <n> [--aviso "..."] | andamento <n> --texto "..." | responder <n> --texto-arquivo f.md [--anexo f.xlsx]... [--status ...] | devolver <n>');
 } catch (e) {
   console.error(`Erro: ${e.message}`);
   process.exit(1);

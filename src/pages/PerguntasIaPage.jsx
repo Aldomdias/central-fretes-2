@@ -5,6 +5,7 @@ import {
   criarPergunta,
   encerrarPergunta,
   listarPerguntas,
+  marcarEmAndamento,
   processarAgora,
   reenviarParaIa,
   replicarPergunta,
@@ -200,7 +201,8 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             <div style={estilos.meta}>
               {m.autor === 'ia' ? (m.nome || 'IA') : m.autor === 'humano' ? `Equipe · ${m.nome || ''}` : (m.nome || 'Usuário')} · {dataHora(m.em)}
             </div>
-            <div style={estilos.bolha(m.autor)}>
+            <div style={m.tipo === 'andamento' ? { ...estilos.bolha(m.autor), borderLeft: '4px solid #6b46c1' } : estilos.bolha(m.autor)}>
+              {m.tipo === 'andamento' && <strong style={{ color: '#6b46c1' }}>⏳ Em andamento · </strong>}
               {m.texto}
               <ListaAnexos anexos={m.anexos} />
             </div>
@@ -209,6 +211,11 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
         {['PENDENTE', 'EM_ANALISE'].includes(pergunta.status) && (
           <div style={{ fontSize: 12, color: 'var(--muted)' }}>
             {pergunta.status === 'EM_ANALISE' ? 'A IA está trabalhando nesta solicitação.' : `Na fila da IA — próxima passagem por volta de ${proximaPassagem()}.`}
+          </div>
+        )}
+        {pergunta.status === 'EM_ANDAMENTO' && (
+          <div style={{ fontSize: 12, color: '#6b46c1' }}>
+            Em andamento desde {dataHora(pergunta.em_analise_desde)}{pergunta.atendido_por ? ` · ${pergunta.atendido_por}` : ''}. A resposta aparece aqui quando concluir.
           </div>
         )}
         {pergunta.status === 'ERRO' && <div style={{ fontSize: 12, color: '#c53030' }}>A IA não conseguiu responder: {pergunta.erro}</div>}
@@ -256,6 +263,11 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             {equipe && (
               <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto, arquivos }))}>
                 Responder como equipe e encerrar
+              </button>
+            )}
+            {equipe && pergunta.status !== 'EM_ANDAMENTO' && (
+              <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => marcarEmAndamento({ pergunta, sessao, texto }))} title="Avisa o solicitante que já começou (usa o texto digitado, se houver)">
+                Marcar em andamento
               </button>
             )}
             {equipe && ['ERRO', 'AGUARDANDO_HUMANO', 'RESPONDIDA'].includes(pergunta.status) && (

@@ -14,7 +14,11 @@ node scripts/ia-perguntas-atender.mjs pegar 12
 node scripts/ia-perguntas-atender.mjs responder 12 --texto-arquivo _saida/ia-perguntas/12/resposta.md --anexo _saida/ia-perguntas/12/saida/tabela-rotas-verum.xlsx --anexo _saida/ia-perguntas/12/saida/tabela-fretes-verum.xlsx
 ```
 
-- `pegar` marca a pergunta como **IA analisando** (o usuário vê isso) e baixa os anexos e a conversa.
+- `pegar` marca a pergunta como **Em andamento** e já avisa o solicitante na conversa que o trabalho começou. O texto é um
+  padrão por tipo de pedido, ou o seu com `--aviso "..."`. Depois baixa os anexos e a conversa. Pergunta em andamento continua
+  no `listar` como "EM ANDAMENTO (ja comecei)": retome por ela antes de pegar novas.
+- `andamento <n> --texto "..." [--anexo parcial.xlsx]` posta uma atualização parcial, com arquivos se quiser (ex.: "rotas prontas, faltam os fretes"), sem encerrar.
+- **Toda entrega em arquivo vai anexada**: tabela formatada, relatório, planilha de análise, PDF. Use `--anexo` uma vez por arquivo, no `responder` ou no `andamento`. O usuário baixa direto na conversa.
 - `responder` sobe os arquivos de resposta e grava a mensagem como "IA (Claude)". Opções:
   - `--status AGUARDANDO_HUMANO` quando depende de alguém da equipe, como uma decisão, um dado que falta ou uma correção no sistema;
   - `--tipo DUVIDA|PROBLEMA_DADOS|BUG_SISTEMA|MELHORIA|TAREFA|OUTRO`, `--prioridade BAIXA|MEDIA|ALTA`;
