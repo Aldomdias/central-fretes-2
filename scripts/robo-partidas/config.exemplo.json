@@ -27,5 +27,10 @@
   "compensadasHorarios": [
     "07:00",
     "13:00"
-  ]
+  ],
+  "filaXml": {
+    "lote": 10,
+    "maxPorRodada": 100,
+    "horasMaximo": 24
+  }
 }

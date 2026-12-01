@@ -17,10 +17,12 @@ Dim sh, fso
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
-Dim application, connection, session, sessaoCriada, comoConectou
+Dim application, connection, session, sessaoCriada, comoConectou, abriuLogon
+abriuLogon = "nao"
 sessaoCriada = False
 comoConectou = ""
 ConectarSap
+If Not connection Is Nothing Then FaxinaJanelas
 
 ' ---------------------------------------------------------------- ZMMCTE_PED_LOG (fila de chaves)
 ' Modo REPROCESSAR: <variante> = arquivo .txt com uma chave por linha; <de>/<ate> = periodo do log.
@@ -69,8 +71,15 @@ End If
 FecharPlanilhaNoExcel arquivo, 0
 If fso.FileExists(arquivo) Then fso.DeleteFile arquivo, True
 ' Ainda preso (Excel que nao deu para fechar): exporta com outro nome em vez de parar a rodada
+' Usa o nome RESERVA fixo (todas_2.xlsx): o "Memorizar minha decisao" do SAP vale por nome de arquivo,
+' entao um nome novo a cada vez faria o SAP perguntar em toda rodada.
 If fso.FileExists(arquivo) Then
-  arquivo = fso.BuildPath(fso.GetParentFolderName(arquivo), fso.GetBaseName(arquivo) & "_" & Dois(Hour(Now)) & Dois(Minute(Now)) & Dois(Second(Now)) & ".xlsx")
+  Dim reserva
+  reserva = fso.BuildPath(fso.GetParentFolderName(arquivo), fso.GetBaseName(arquivo) & "_2.xlsx")
+  FecharPlanilhaNoExcel reserva, 0
+  If fso.FileExists(reserva) Then fso.DeleteFile reserva, True
+  If fso.FileExists(reserva) Then Fechar 6, "as duas planilhas da exportacao estao presas no Excel (" & fso.GetFileName(arquivo) & " e " & fso.GetFileName(reserva) & "); feche o Excel"
+  arquivo = reserva
 End If
 Err.Clear
 session.findById("wnd[0]").sendVKey 16
@@ -109,6 +118,7 @@ Sub ConectarSap()
   Set sapGui = GetObject("SAPGUI")
   If Err.Number <> 0 Or Not IsObject(sapGui) Then
     Err.Clear
+    abriuLogon = "sim"
     If sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "%SAP_LOGON_EXE%" And sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") <> "" Then
       sh.Run """" & sh.ExpandEnvironmentStrings("%SAP_LOGON_EXE%") & """", 1, False
     Else
@@ -137,12 +147,18 @@ Sub ConectarSap()
   Set porPrd = Nothing
   Set unica = Nothing
   For i = 0 To application.Children.Count - 1
-    Set c = application.Children(i)
+    Set c = application.Children(CInt(i))
     usuario = ""
     transacao = ""
     For j = 0 To c.Children.Count - 1
-      If c.Children(j).Info.User <> "" Then usuario = c.Children(j).Info.User
-      transacao = transacao & c.Children(j).Info.Transaction & " "
+      Err.Clear
+      Set s = c.Children(CInt(j))
+      If Err.Number <> 0 Then transacao = transacao & "(erro janela " & j & ": " & Err.Description & ") "
+      Err.Clear
+      If s.Info.User <> "" Then usuario = s.Info.User
+      transacao = transacao & s.Info.Transaction & " "
+      If Err.Number <> 0 Then transacao = transacao & "(erro info: " & Err.Description & ") "
+      Err.Clear
     Next
     vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] "
     If usuario <> "" Then
@@ -163,7 +179,7 @@ Sub ConectarSap()
   If Not connection Is Nothing Then
     ' 1) janela parada na tela inicial (SAP Easy Access) -> reaproveita, sem abrir nem fechar nada
     For i = connection.Children.Count - 1 To 0 Step -1
-      Set s = connection.Children(i)
+      Set s = connection.Children(CInt(i))
       transacao = UCase(s.Info.Transaction)
       If Not s.Busy And s.Info.User <> "" And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
         Set session = s
@@ -181,7 +197,7 @@ Sub ConectarSap()
         If connection.Children.Count > antes Then Exit For
       Next
       If connection.Children.Count > antes Then
-        Set session = connection.Children(connection.Children.Count - 1)
+        Set session = connection.Children(CInt(connection.Children.Count - 1))
         sessaoCriada = True
         comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim); " & vistas
         Exit Sub
@@ -200,6 +216,17 @@ End Sub
 
 Sub Fazerlogin()
   Dim senha, i
+  ' Trava: o robo ja fez login ha pouco e mesmo assim nao enxerga o SAP aberto (contexto diferente do Windows):
+  ' logar de novo so abriria mais janelas. Para e avisa.
+  ' Trava: ha janela do SAP na tela mas o robo nao enxerga a conexao -> logar so abriria mais janelas.
+  ' Sem janela do SAP na tela, pode logar. Se nao der para contar as janelas, vale a trava de 1 hora.
+  Dim telas
+  telas = JanelasSapNaTela()
+  If telas = "" Then
+    If Env("SAP_PODE_LOGAR") = "0" Then Sair 3, "nao enxerga o SAP aberto e ja fez login ha menos de 1 hora; nao vai logar de novo (" & Diagnostico() & "; " & comoConectou & ")"
+  ElseIf CLng(Split(telas, "|")(0)) > 0 Then
+    Sair 3, "ha " & Split(telas, "|")(0) & " janela(s) do SAP na tela que o robo nao consegue usar (" & Split(telas, "|")(1) & "); nao vai logar de novo. " & Diagnostico()
+  End If
   senha = Env("SAP_SENHA")
   If senha = "" Then Sair 2, "SAP deslogado e sem senha guardada (rode guardar-senha-sap.cmd)"
   On Error Resume Next
@@ -239,7 +266,7 @@ Sub Fazerlogin()
     connection.CloseConnection
     Sair 2, "login recusado: " & msg
   End If
-  comoConectou = comoConectou & "fez o login"
+  comoConectou = comoConectou & "fez o login; " & Diagnostico()
   ' Outras janelas informativas apos o login (ex.: mensagem do sistema): fecha com Enter
   For i = 1 To 3
     If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
@@ -260,15 +287,13 @@ Sub FecharPlanilhaNoExcel(caminho, segundos)
       If Err.Number = 0 And IsObject(wb) Then
         Set app = wb.Application
         wb.Close False
+        ' So fecha o Excel se ele ficou sem nenhuma planilha (nunca fecha planilha de outra pessoa)
         If app.Workbooks.Count = 0 Then app.Quit
       End If
       Err.Clear
       WScript.Sleep 1500
-      ' Ainda preso (Modo de Exibicao Protegida ou Excel que a automacao nao enxerga): fecha a janela pelo titulo
-      If ArquivoPreso(caminho) Then
-        sh.Run "powershell -NoProfile -ExecutionPolicy Bypass -File """ & fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "fechar-janela-excel.ps1") & """ -Nome """ & fso.GetFileName(caminho) & """", 0, True
-        WScript.Sleep 2000
-      End If
+      ' Se continuar preso, NAO mexe em janela do Excel (fechar a janela pode fechar o Excel inteiro, com as
+      ' planilhas do usuario): a exportacao usa o nome reserva e segue.
       Exit For
     End If
     If segundos > 0 Then WScript.Sleep 1000
@@ -344,6 +369,76 @@ Sub ReprocessarChaves(arqChaves, de, ate)
   If msgFim <> "" Then msgFim = " (" & msgFim & ")"
   Fechar 0, "reprocessado" & msgFim & " - " & comoConectou
 End Sub
+
+' Faxina: fecha janelas do SAP paradas na tela inicial (Easy Access) que estao sobrando, mantendo so a que o robo
+' usa. Janela em outra transacao (alguem trabalhando) nunca e tocada. Conexao extra em que TODAS as janelas estao
+' paradas na tela inicial tambem e fechada (era um login a mais). Nada em andamento e perdido.
+Function NaTelaInicial(s)
+  Dim tr
+  On Error Resume Next
+  tr = UCase(s.Info.Transaction)
+  NaTelaInicial = (Not s.Busy) And (tr = "SESSION_MANAGER" Or tr = "S000" Or tr = "SMEN")
+  Err.Clear
+End Function
+
+Sub FaxinaJanelas()
+  Dim i, j, c, s, todasParadas, fechadas
+  On Error Resume Next
+  fechadas = 0
+  ' conexoes extras inteiras paradas na tela inicial
+  For i = application.Children.Count - 1 To 0 Step -1
+    Set c = application.Children(CInt(i))
+    If c.Id <> connection.Id Then
+      If c.Children.Count > 0 Then
+        todasParadas = True
+        For j = 0 To c.Children.Count - 1
+          If Not NaTelaInicial(c.Children(CInt(j))) Then todasParadas = False
+        Next
+        If todasParadas And InStr(1, c.Description, Env("SAP_CONEXAO"), vbTextCompare) > 0 Then
+          fechadas = fechadas + c.Children.Count
+          c.CloseConnection
+          WScript.Sleep 1000
+        End If
+      End If
+    End If
+  Next
+  ' janelas a mais na conexao do robo
+  For j = connection.Children.Count - 1 To 0 Step -1
+    Set s = connection.Children(CInt(j))
+    If s.Id <> session.Id Then
+      If NaTelaInicial(s) Then
+        s.findById("wnd[0]/tbar[0]/okcd").text = "/i"
+        s.findById("wnd[0]").sendVKey 0
+        fechadas = fechadas + 1
+        WScript.Sleep 500
+      End If
+    End If
+  Next
+  If fechadas > 0 Then comoConectou = comoConectou & " (faxina: " & fechadas & " janela(s) parada(s) fechada(s))"
+  Err.Clear
+End Sub
+
+' Janelas do SAP abertas na tela (contar-janelas-sap.ps1): "N|titulos", ou "" se nao deu para contar.
+Function JanelasSapNaTela()
+  Dim ex, saida
+  On Error Resume Next
+  JanelasSapNaTela = ""
+  Set ex = sh.Exec("powershell -NoProfile -ExecutionPolicy Bypass -File """ & fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "contar-janelas-sap.ps1") & """")
+  If Err.Number <> 0 Then Err.Clear : Exit Function
+  saida = Trim(ex.StdOut.ReadAll())
+  If InStr(saida, "|") > 0 And IsNumeric(Split(saida, "|")(0)) Then JanelasSapNaTela = saida
+  Err.Clear
+End Function
+
+' Para o log: quantas conexoes o robo enxerga e se ele mesmo teve de abrir o SAP Logon.
+Function Diagnostico()
+  On Error Resume Next
+  Dim n
+  n = -1
+  n = application.Children.Count
+  Diagnostico = "conexoes visiveis ao robo: " & n & "; SAP Logon aberto pelo robo: " & abriuLogon
+  Err.Clear
+End Function
 
 Sub PreencherCampo(id, valor)
   On Error Resume Next

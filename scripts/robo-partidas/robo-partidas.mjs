@@ -59,6 +59,10 @@ const ARQ_ENVIADOS = path.join(ESTADO_DIR, 'enviados.json');
 const ARQ_LOGIN_BLOQUEADO = path.join(ESTADO_DIR, 'login-bloqueado.txt');
 const ARQ_SENHA = path.join(ESTADO_DIR, 'senha-sap.dat');
 const ARQ_TRAVA = path.join(ESTADO_DIR, 'rodando.lock');
+const ARQ_ULTIMO_LOGIN = path.join(ESTADO_DIR, 'ultimo-login.txt');
+const podeLogar = () => {
+  try { return Date.now() - new Date(fs.readFileSync(ARQ_ULTIMO_LOGIN, 'utf8').trim()).getTime() > 60 * 60 * 1000; } catch { return true; }
+};
 
 // ---------------------------------------------------------------- trava (uma rodada por vez)
 function pegarTrava() {
@@ -143,12 +147,15 @@ function rodarSap(argumentos) {
       SAP_IDIOMA: sap.idioma || 'PT',
       SAP_LOGON_EXE: sap.saplogon || '',
       SAP_SENHA: senhaSap(),
+      // Trava contra logins em serie: se o robo logou ha menos de 1 hora, nao loga de novo.
+      SAP_PODE_LOGAR: podeLogar() ? '1' : '0',
     },
   });
   const saida = `${r.stdout || ''}${r.stderr || ''}`.trim();
   const linha = saida.split(/\r?\n/).find((l) => l.startsWith('RESULTADO')) || saida.split(/\r?\n/).pop() || '';
   const codigo = r.status ?? -1;
   if (r.error) return { codigo: -1, mensagem: r.error.message };
+  if (/fez o login/.test(linha)) fs.writeFileSync(ARQ_ULTIMO_LOGIN, new Date().toISOString());
   const arquivoExportado = (saida.split(/\r?\n/).find((l) => l.startsWith('ARQUIVO ')) || '').slice(8).trim();
   return { codigo, mensagem: linha.replace(/^RESULTADO \d+ /, ''), arquivo: arquivoExportado || null };
 }
@@ -163,7 +170,8 @@ const tabelaAusente = (m = '') => /does not exist|could not find the table|schem
 async function pendentesDaFila() {
   const n = await carregarNucleo();
   const { data, error } = await n.getSupabaseClient().from(TABELA_FILA)
-    .select('chave_cte,cnpj_emitente,numero_cte,serie_cte,tentativas,criado_em,atualizado_em').eq('status', 'PENDENTE').limit(500);
+    .select('chave_cte,cnpj_emitente,numero_cte,serie_cte,tentativas,criado_em,atualizado_em').eq('status', 'PENDENTE')
+    .order('tentativas', { ascending: true }).order('criado_em', { ascending: true }).limit(1000);
   if (error) { if (!tabelaAusente(error.message)) log(`fila de chaves: ${error.message}`); return []; }
   return data || [];
 }
@@ -176,26 +184,37 @@ async function atualizarFila(chave, campos) {
 
 async function reprocessarFila() {
   if (SIMULAR) return;
-  const pendentes = await pendentesDaFila();
-  if (!pendentes.length) return;
-  const arq = path.join(ESTADO_DIR, 'chaves-reprocessar.txt');
-  fs.writeFileSync(arq, `${pendentes.map((p) => p.chave_cte).join('\r\n')}\r\n`);
+  const validas = (await pendentesDaFila()).filter((p) => /^\d{44}$/.test(p.chave_cte) && !/^0+$/.test(p.chave_cte));
+  if (!validas.length) return;
+  // O SAP so aguenta reprocessar poucas chaves por vez: lotes de 10, ate 100 por rodada (o resto vai na seguinte).
+  const LOTE = Number(CONFIG.filaXml?.lote || 10);
+  const MAX = Number(CONFIG.filaXml?.maxPorRodada || 100);
+  const pendentes = validas.slice(0, MAX);
+  if (validas.length > MAX) log(`FILA XML: ${validas.length} pendente(s); nesta rodada vao ${MAX}, o resto nas proximas`);
   const de = new Date(); de.setDate(de.getDate() - Number(CONFIG.filaXml?.diasLog || 60));
-  log(`FILA XML: reprocessando ${pendentes.length} chave(s) na ZMMCTE_PED_LOG`);
-  const r = rodarSap([arq, 'REPROCESSAR', br(de), br(hoje()), arq]);
-  log(`FILA XML: SAP (codigo ${r.codigo}) ${r.mensagem}`);
-  if (r.codigo === 2) {
-    fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${r.mensagem}`);
-    throw new Error(`login do SAP falhou (${r.mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
+  const arq = path.join(ESTADO_DIR, 'chaves-reprocessar.txt');
+  log(`FILA XML: reprocessando ${pendentes.length} chave(s) na ZMMCTE_PED_LOG em lote(s) de ${LOTE}`);
+  for (let i = 0; i < pendentes.length; i += LOTE) {
+    const lote = pendentes.slice(i, i + LOTE);
+    fs.writeFileSync(arq, `${lote.map((p) => p.chave_cte).join('\r\n')}\r\n`);
+    const r = rodarSap([arq, 'REPROCESSAR', br(de), br(hoje()), arq]);
+    log(`FILA XML: lote ${i / LOTE + 1} (${lote.length}): SAP (codigo ${r.codigo}) ${r.mensagem}`);
+    if (r.codigo === 2) {
+      fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${r.mensagem}`);
+      throw new Error(`login do SAP falhou (${r.mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
+    }
+    const agora = new Date().toISOString();
+    const motivo = r.codigo === 0 ? null : r.mensagem.slice(0, 300);
+    for (const p of lote) await atualizarFila(p.chave_cte, { tentativas: (p.tentativas || 0) + 1, ultima_tentativa: agora, motivo });
+    // SAP fora / tela diferente: os proximos lotes falhariam igual
+    if (r.codigo !== 0 && r.codigo !== 4) break;
   }
-  const agora = new Date().toISOString();
-  const motivo = r.codigo === 0 ? null : r.mensagem.slice(0, 300);
-  for (const p of pendentes) await atualizarFila(p.chave_cte, { tentativas: (p.tentativas || 0) + 1, ultima_tentativa: agora, motivo });
 }
 
 async function conferirFila() {
   if (SIMULAR) return;
-  const pendentes = await pendentesDaFila();
+  // So as ja tentadas (ou com mais de 1 hora na fila): com fila grande, nao consulta tudo a cada rodada.
+  const pendentes = (await pendentesDaFila()).filter((p) => (p.tentativas || 0) > 0 || Date.now() - new Date(p.criado_em).getTime() > 3600000);
   if (!pendentes.length) return;
   const n = await carregarNucleo();
   const db = n.getSupabaseClient();
@@ -319,9 +338,9 @@ async function rodarTarefa(modo) {
   if (sap.codigo !== 0) throw new Error(`SAP (codigo ${sap.codigo}): ${sap.mensagem}`);
   log(`${modo}: SAP ${sap.mensagem}`);
   const resultado = await processarPlanilha(sap.arquivo, modo);
-  // Exportacoes com nome alternativo (todas_085612.xlsx) de rodadas anteriores: apaga as que ja estao livres.
+  // Exportacoes com nome reserva (todas_2.xlsx, ou todas_085612.xlsx das versoes antigas): apaga as que ja estao livres.
   for (const f of fs.readdirSync(EXPORT_DIR)) {
-    if (new RegExp(`^${modo.toLowerCase()}_\\d{6}\\.xlsx$`, 'i').test(f) && path.join(EXPORT_DIR, f) !== sap.arquivo) {
+    if (new RegExp(`^${modo.toLowerCase()}_(\\d{6}|2)\\.xlsx$`, 'i').test(f) && path.join(EXPORT_DIR, f) !== sap.arquivo) {
       try { fs.unlinkSync(path.join(EXPORT_DIR, f)); } catch { /* ainda aberta */ }
     }
   }
