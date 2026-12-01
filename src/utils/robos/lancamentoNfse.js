@@ -17,9 +17,9 @@ import {
   normalizarCnpj,
   numeroPlanilha,
   valorParaSap,
-} from './lancamentoComum';
-import { nfComSufixoF } from './nfsePdf';
-import { fornecedorParaSap } from './fornecedoresSap';
+} from './lancamentoComum.js';
+import { nfComSufixoF } from './nfsePdf.js';
+import { fornecedorParaSap } from './fornecedoresSap.js';
 
 export const ALIASES_ENTRADA_NFSE = {
   nf: ['NF', 'NF Servico', 'NF Serviço', 'Nota'],

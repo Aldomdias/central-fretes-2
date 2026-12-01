@@ -3,7 +3,7 @@
 // Imports com extensão: roda na função serverless.
 import { obterRaizCnpj } from './cnpj.js';
 import { partesDaChave } from './chaveCteXml.js';
-import { aptaAntecipacao, enviadaAntecipacao, faturaAntecipada, tipoDocumentoFatura } from './diagnosticoFaturas.js';
+import { aptaAntecipacao, enviadaAntecipacao, faturaAntecipada, situacaoPagamento, tipoDocumentoFatura } from './diagnosticoFaturas.js';
 import { omsInvoiceIdValido } from './omsEnvioPuro.js';
 
 export const ACAO_HISTORICO_XML_PORTAL = 'XML_PORTAL_ANTECIPACAO';
@@ -85,21 +85,24 @@ export function contarResultados(resultados = []) {
   return c;
 }
 
-// Separa as faturas da transportadora nos três blocos do painel (mesmas regras dos cards do Diagnóstico).
+// Separa as faturas da transportadora nos blocos do painel (mesmas regras dos cards do Diagnóstico).
+// nfse: faturas em aberto com nota fiscal de serviço (só NFS-e ou mista), onde a transportadora envia o PDF das notas.
 export function classificarFaturasPortal(faturas = [], resumos = new Map(), referencia = new Date()) {
-  const aptas = []; const enviadas = []; const antecipadas = [];
+  const aptas = []; const enviadas = []; const antecipadas = []; const nfse = [];
   faturas.forEach((f) => {
     if (['CANCELADA', 'SUBSTITUIDA'].includes(f.status)) return;
-    if (aptaAntecipacao(f, referencia) && tipoDocumentoFatura(resumos.get(String(f.id))) === 'CTE') aptas.push(f);
+    const resumo = resumos.get(String(f.id));
+    if (situacaoPagamento(f) === 'ABERTA' && Number(resumo?.nfse || 0) > 0) nfse.push(f);
+    if (aptaAntecipacao(f, referencia) && tipoDocumentoFatura(resumo) === 'CTE') aptas.push(f);
     else if (enviadaAntecipacao(f)) enviadas.push(f);
     else if (faturaAntecipada(f)) antecipadas.push(f);
   });
   const porVencimento = (a, b) => String(a.data_vencimento || '').localeCompare(String(b.data_vencimento || ''));
-  return { aptas: aptas.sort(porVencimento), enviadas: enviadas.sort(porVencimento), antecipadas: antecipadas.sort(porVencimento) };
+  return { aptas: aptas.sort(porVencimento), enviadas: enviadas.sort(porVencimento), antecipadas: antecipadas.sort(porVencimento), nfse: nfse.sort(porVencimento) };
 }
 
-// Pré-filtro (sem resumo de CT-es): só estas precisam do resumo para entrar em algum bloco.
-export const candidataPortal = (f, referencia = new Date()) => aptaAntecipacao(f, referencia) || enviadaAntecipacao(f) || faturaAntecipada(f);
+// Pré-filtro (sem resumo de CT-es): só as faturas em aberto entram em algum bloco.
+export const candidataPortal = (f) => Boolean(f) && situacaoPagamento(f) === 'ABERTA';
 
 export const ROTULO_PARTIDA = { COM_PARTIDA: 'Lançado ✓', SEM_PARTIDA: 'Falta lançar', ESTORNADO: 'Falta lançar (estornado)', NFSE: 'NFS-e' };
 export const ROTULO_FILA_ROBO = { PENDENTE: 'na fila do robô de partidas', ESCRITURADO: 'escriturado no SAP', SEM_PARTIDA: 'robô não achou a partida' };

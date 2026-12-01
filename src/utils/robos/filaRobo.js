@@ -1,8 +1,8 @@
 // Fila dos robos de lancamento: o que vai para a tabela robos_fila (tudo o que o robo precisa para
 // lancar a nota de novo) e o caminho de volta, da fila para o lote salvo da tela do robo.
-import { hojeIso } from './lancamentoComum';
-import { motivoCurto } from './lancamentoNfse';
-import { linhaParaRegistro } from './historicoLancamentos';
+import { hojeIso } from './lancamentoComum.js';
+import { motivoCurto } from './lancamentoNfse.js';
+import { linhaParaRegistro } from './historicoLancamentos.js';
 
 export const CHAVE_LOTE_NFSE = 'central_fretes_robo_nfse_lote_v2';
 export const CHAVE_LOTE_CTE = 'central_fretes_robo_cte_lote_v1';
