@@ -177,6 +177,36 @@ export async function reenviarParaIa({ pergunta }) {
   return data;
 }
 
+// Consumo das IAs no mes (YYYY-MM): tokens gravados por pergunta, agrupados por atendente/modelo e por usuario.
+// Os tokens acumulam na pergunta (reaberturas somam); o mes e o da ultima resposta.
+export async function consumoIaMes(mes) {
+  const [ano, m] = String(mes).split('-').map(Number);
+  const inicio = new Date(Date.UTC(ano, m - 1, 1, 3)).toISOString(); // 00h de Brasilia
+  const fim = new Date(Date.UTC(ano, m, 1, 3)).toISOString();
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('numero,atendente,modelo,tokens,usuario_nome,categoria,respondido_em,atualizado_em')
+    .not('respondido_em', 'is', null).gte('respondido_em', inicio).lt('respondido_em', fim).limit(5000);
+  if (error) throw erroAmigavel(error);
+  const porAtendente = new Map();
+  const porUsuario = new Map();
+  (data || []).forEach((p) => {
+    const atendente = p.atendente || 'CLAUDE';
+    const tokens = Number(p.tokens || 0);
+    const a = porAtendente.get(atendente) || { atendente, modelos: new Set(), perguntas: 0, tokens: 0 };
+    a.perguntas += 1; a.tokens += tokens; if (p.modelo && p.modelo !== 'claude') a.modelos.add(p.modelo);
+    porAtendente.set(atendente, a);
+    const nome = p.usuario_nome || '-';
+    const u = porUsuario.get(nome) || { usuario: nome, perguntas: 0, tokens: 0, porAtendente: {} };
+    u.perguntas += 1; u.tokens += tokens; u.porAtendente[atendente] = (u.porAtendente[atendente] || 0) + tokens;
+    porUsuario.set(nome, u);
+  });
+  return {
+    perguntas: (data || []).length,
+    atendentes: [...porAtendente.values()].map((a) => ({ ...a, modelos: [...a.modelos] })).sort((x, y) => y.tokens - x.tokens),
+    usuarios: [...porUsuario.values()].sort((x, y) => y.tokens - x.tokens || y.perguntas - x.perguntas),
+  };
+}
+
 // Ultima resposta dada por uma IA (Claude pelo script ou o agente automatico).
 export async function ultimaRodadaIa() {
   const { data, error } = await cliente().from('ia_perguntas').select('respondido_em,atendido_por')

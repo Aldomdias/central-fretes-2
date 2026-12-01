@@ -3,6 +3,7 @@ import {
   avaliarResposta,
   atendentesDaCategoria,
   CATEGORIAS_PERGUNTA,
+  consumoIaMes,
   rotuloAtendente,
   criarPergunta,
   encerrarPergunta,
@@ -98,6 +99,136 @@ function SeletorAtendente({ categoria, valor, onChange, rotulo = 'Quem atende' }
       </select>
       <span style={{ color: 'var(--muted)' }}>{opcoes.find((o) => o.chave === atual)?.descricao}</span>
     </label>
+  );
+}
+
+// Paineis de uso/saldo de cada provedor (o valor real cobrado fica la).
+const PAINEIS_PROVEDOR = {
+  OPENAI: { rotulo: 'Painel de uso da OpenAI', url: 'https://platform.openai.com/usage' },
+  KIMI: { rotulo: 'Console da Kimi (Moonshot)', url: 'https://platform.moonshot.ai/console' },
+  CLAUDE: { rotulo: 'Uso do plano Claude', url: 'https://claude.ai/settings/usage' },
+};
+const CHAVE_PRECOS = 'ia_perguntas_preco_mtok';
+const lerPrecos = () => { try { return JSON.parse(window.localStorage.getItem(CHAVE_PRECOS) || '{}'); } catch { return {}; } };
+const mesAtual = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 7);
+const fmtTokens = (n) => Number(n || 0).toLocaleString('pt-BR');
+const fmtReais = (n) => Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+// Consumo do mes (so Gestao): tokens por atendente e por usuario, com valor estimado pelo preco informado
+// (R$ por 1 milhao de tokens, guardado neste navegador). O Claude consome o plano, sem tokens gravados aqui.
+function CardConsumoIa() {
+  const [mes, setMes] = useState(mesAtual);
+  const [dados, setDados] = useState(null);
+  const [erro, setErro] = useState('');
+  const [precos, setPrecos] = useState(lerPrecos);
+  const [aberto, setAberto] = useState(false);
+
+  useEffect(() => {
+    let ativo = true;
+    setErro('');
+    consumoIaMes(mes).then((d) => { if (ativo) setDados(d); }).catch((e) => { if (ativo) setErro(e.message); });
+    return () => { ativo = false; };
+  }, [mes]);
+
+  const definirPreco = (atendente, valor) => {
+    const novo = { ...precos, [atendente]: valor };
+    setPrecos(novo);
+    try { window.localStorage.setItem(CHAVE_PRECOS, JSON.stringify(novo)); } catch { /* sem storage */ }
+  };
+  const custo = (atendente, tokens) => {
+    const preco = Number(String(precos[atendente] ?? '').replace(',', '.'));
+    return Number.isFinite(preco) && preco > 0 ? (tokens / 1e6) * preco : null;
+  };
+  const nuvem = (dados?.atendentes || []).filter((a) => a.atendente !== 'CLAUDE');
+  const totalTokens = nuvem.reduce((t, a) => t + a.tokens, 0);
+  const custos = nuvem.map((a) => custo(a.atendente, a.tokens));
+  const totalCusto = custos.some((c) => c != null) ? custos.reduce((t, c) => t + (c || 0), 0) : null;
+  const claude = (dados?.atendentes || []).find((a) => a.atendente === 'CLAUDE');
+  const th = { textAlign: 'left', padding: '4px 8px', borderBottom: '1px solid var(--border)', fontWeight: 600 };
+  const td = { padding: '4px 8px', borderBottom: '1px solid var(--border)' };
+
+  return (
+    <div className="panel-card" style={{ display: 'grid', gap: 10 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div className="panel-title" style={{ margin: 0 }}>Consumo das IAs</div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+          <input type="month" value={mes} onChange={(e) => e.target.value && setMes(e.target.value)} />
+          <button type="button" className="btn-secondary" onClick={() => setAberto((v) => !v)}>{aberto ? 'Ocultar detalhes' : 'Ver detalhes'}</button>
+        </div>
+      </div>
+      {erro && <div style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
+      {!dados && !erro && <div style={{ fontSize: 13 }}>Carregando...</div>}
+      {dados && (
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          {[
+            { titulo: 'Respondidas no mês', valor: dados.perguntas },
+            { titulo: 'Tokens OpenAI + Kimi', valor: fmtTokens(totalTokens) },
+            { titulo: 'Valor estimado', valor: totalCusto == null ? 'defina o preço' : fmtReais(totalCusto), nota: totalCusto == null ? 'em Ver detalhes' : '' },
+            { titulo: 'Atendidas pelo Claude', valor: claude?.perguntas || 0, nota: 'consumo no plano Claude' },
+          ].map((k) => (
+            <div key={k.titulo} style={{ flex: '1 1 150px', border: '1px solid var(--border)', borderRadius: 8, padding: '8px 10px' }}>
+              <div style={{ fontSize: 11, color: 'var(--muted)' }}>{k.titulo}</div>
+              <div style={{ fontSize: 20, fontWeight: 700 }}>{k.valor}</div>
+              {k.nota && <div style={{ fontSize: 11, color: 'var(--muted)' }}>{k.nota}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
+        {Object.values(PAINEIS_PROVEDOR).map((p) => (
+          <a key={p.url} href={p.url} target="_blank" rel="noreferrer">{p.rotulo} ↗</a>
+        ))}
+      </div>
+      {dados && aberto && (
+        <div style={{ display: 'grid', gap: 12, fontSize: 12 }}>
+          <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+            <thead><tr><th style={th}>Atendente</th><th style={th}>Modelo</th><th style={th}>Respondidas</th><th style={th}>Tokens</th><th style={th}>R$ por 1 milhão de tokens</th><th style={th}>Estimado</th></tr></thead>
+            <tbody>
+              {['OPENAI', 'KIMI', 'CLAUDE'].map((chave) => {
+                const a = dados.atendentes.find((x) => x.atendente === chave) || { perguntas: 0, tokens: 0, modelos: [] };
+                const c = chave === 'CLAUDE' ? null : custo(chave, a.tokens);
+                return (
+                  <tr key={chave}>
+                    <td style={td}>{rotuloAtendente(chave)}</td>
+                    <td style={td}>{a.modelos.join(', ') || '-'}</td>
+                    <td style={td}>{a.perguntas}</td>
+                    <td style={td}>{chave === 'CLAUDE' ? 'no plano' : fmtTokens(a.tokens)}</td>
+                    <td style={td}>
+                      {chave === 'CLAUDE' ? '-' : (
+                        <input style={{ width: 90 }} inputMode="decimal" placeholder="ex.: 15" value={precos[chave] ?? ''} onChange={(e) => definirPreco(chave, e.target.value)} />
+                      )}
+                    </td>
+                    <td style={td}>{c == null ? '-' : fmtReais(c)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+            <thead><tr><th style={th}>Usuário</th><th style={th}>Perguntas</th><th style={th}>Tokens OpenAI</th><th style={th}>Tokens Kimi</th><th style={th}>Estimado</th></tr></thead>
+            <tbody>
+              {dados.usuarios.map((u) => {
+                const cs = ['OPENAI', 'KIMI'].map((k) => custo(k, u.porAtendente[k] || 0));
+                return (
+                  <tr key={u.usuario}>
+                    <td style={td}>{u.usuario}</td>
+                    <td style={td}>{u.perguntas}</td>
+                    <td style={td}>{fmtTokens(u.porAtendente.OPENAI)}</td>
+                    <td style={td}>{fmtTokens(u.porAtendente.KIMI)}</td>
+                    <td style={td}>{cs.some((c) => c != null) ? fmtReais(cs.reduce((t, c) => t + (c || 0), 0)) : '-'}</td>
+                  </tr>
+                );
+              })}
+              {!dados.usuarios.length && <tr><td style={td} colSpan={5}>Nenhuma resposta neste mês.</td></tr>}
+            </tbody>
+          </table>
+          <div style={{ color: 'var(--muted)' }}>
+            Estimativa pelos tokens gravados em cada pergunta (entrada + saída somadas), com o preço que você informar (fica salvo neste navegador).
+            O valor cobrado de verdade, que inclui também a Importação IA de tabelas, está no painel de cada provedor.
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -389,6 +520,8 @@ export default function PerguntasIaPage({ sessao }) {
         </div>
       </div>
       {aviso && <div className="panel-card" style={{ fontSize: 13 }}>{aviso}</div>}
+
+      {equipe && <CardConsumoIa />}
 
       <NovaPergunta sessao={sessao} onCriada={atualizarLocal} />
 
