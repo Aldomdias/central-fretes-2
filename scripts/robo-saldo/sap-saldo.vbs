@@ -106,7 +106,7 @@ End Sub
 ' Na primeira vez imprime no log o estado de cada caixa (STATUS ...), para conferir.
 Dim statusImpresso
 Sub AjustarStatus()
-  Dim usr, i, c, modoSt, txt, ids(), nIds, nIds2, alvo, variante
+  Dim usr, i, c, modoSt, txt, ids, nIds, nIds2, alvo, variante
   On Error Resume Next
   modoSt = LCase(Env("SAP_STATUS"))
   If modoSt = "" Then modoSt = "todos"
@@ -134,23 +134,25 @@ Sub AjustarStatus()
   End If
   ' 1) anota o nome de cada caixa ANTES de mexer: ao mudar uma caixa o SAP redesenha a tela e a lista antiga
   '    deixa de valer (por isso so a primeira mudava e o resto falhava)
+  ' procura em TODA a tela, inclusive dentro dos quadros/subtelas (as caixas de status ficam no quadro "Opcoes de STATUS")
   Set usr = session.findById("wnd[0]/usr")
+  listaCaixas = ""
+  ColetarCaixas usr, 0
   nIds = 0
-  ReDim ids(0)
-  For i = 0 To usr.Children.Count - 1
-    Set c = usr.Children(i)
-    If c.Type = "GuiCheckBox" Then
-      ReDim Preserve ids(nIds)
-      ids(nIds) = "wnd[0]/usr/chk" & c.Name
-      nIds = nIds + 1
-    End If
-  Next
+  If listaCaixas <> "" Then
+    ids = Split(Mid(listaCaixas, 2), "|")
+    nIds = UBound(ids) + 1
+  End If
+  If nIds = 0 Then
+    ids = Split("wnd[0]/usr/chkP_ERRO|wnd[0]/usr/chkP_TODE", "|")
+    nIds = 2
+  End If
   Err.Clear
   ' 2) muda uma por uma, buscando a caixa de novo e esperando o SAP a cada mudanca (sem variante)
   If variante <> "" Then nIds2 = 0 Else nIds2 = nIds
   For i = 0 To nIds2 - 1
     alvo = (modoSt = "todos")
-    If modoSt = "planilha" Then alvo = (ids(i) = "wnd[0]/usr/chkP_TODE")
+    If modoSt = "planilha" Then alvo = (Right(ids(i), 9) = "chkP_TODE")
     Err.Clear
     Set c = session.findById(ids(i))
     If Err.Number = 0 Then
@@ -167,10 +169,35 @@ Sub AjustarStatus()
     For i = 0 To nIds - 1
       Err.Clear
       Set c = session.findById(ids(i))
-      If Err.Number = 0 Then txt = txt & Mid(ids(i), 15) & "=" & IIfTxt(c.Selected, "marcado", "desmarcado") & "; "
+      If Err.Number = 0 Then txt = txt & Mid(ids(i), InStrRev(ids(i), "/") + 1) & "=" & IIfTxt(c.Selected, "marcado", "desmarcado") & "; "
     Next
     WScript.StdOut.WriteLine "STATUS (" & modoSt & "): " & nIds & " caixa(s): " & txt
   End If
+  Err.Clear
+End Sub
+
+' Junta em listaCaixas ("|caminho1|caminho2...") o caminho de todas as caixas de marcar, descendo nos quadros e subtelas.
+Dim listaCaixas
+Sub ColetarCaixas(obj, nivel)
+  Dim i, c, idRel, temFilhos
+  On Error Resume Next
+  If nivel > 6 Then Exit Sub
+  For i = 0 To obj.Children.Count - 1
+    Err.Clear
+    Set c = obj.Children(i)
+    If Err.Number = 0 Then
+      If c.Type = "GuiCheckBox" Then
+        idRel = c.Id
+        If InStr(idRel, "wnd[") > 0 Then idRel = Mid(idRel, InStr(idRel, "wnd["))
+        listaCaixas = listaCaixas & "|" & idRel
+      Else
+        temFilhos = False
+        Err.Clear
+        temFilhos = c.ContainerType
+        If Err.Number = 0 And temFilhos Then ColetarCaixas c, nivel + 1
+      End If
+    End If
+  Next
   Err.Clear
 End Sub
 
