@@ -92,15 +92,14 @@ Sub InformarPeriodo(ini, fim)
 End Sub
 
 ' Caixas de status da ZMMCTE_PED_LOG. SAP_STATUS (config.json "status"):
-'   nenhum (padrao) = todas desmarcadas, so a chave filtra   planilha = como a planilha da equipe: so "Erro" desmarcado (P_ERRO), P_TODE marcado, o resto como o SAP abre
-'   todos = todas marcadas
+'   todos (padrao) = todas marcadas   nenhum = todas desmarcadas   planilha = como a planilha da equipe: so "Erro" desmarcado (P_ERRO), P_TODE marcado, o resto como o SAP abre
 ' Na primeira vez imprime no log o estado de cada caixa (STATUS ...), para conferir.
 Dim statusImpresso
 Sub AjustarStatus()
   Dim usr, i, c, modoSt, txt, ids(), nIds, alvo
   On Error Resume Next
   modoSt = LCase(Env("SAP_STATUS"))
-  If modoSt = "" Then modoSt = "nenhum"
+  If modoSt = "" Then modoSt = "todos"
   ' 1) anota o nome de cada caixa ANTES de mexer: ao mudar uma caixa o SAP redesenha a tela e a lista antiga
   '    deixa de valer (por isso so a primeira mudava e o resto falhava)
   Set usr = session.findById("wnd[0]/usr")

@@ -189,7 +189,7 @@ function rodarSap(argumentos, aoLinha = null) {
         SAP_LOGON_EXE: sap.saplogon || '',
         SAP_SENHA: senhaCache,
         SAP_SESSAO_ARQ: ARQ_SESSAO,
-        SAP_STATUS: String(CONFIG.status || 'nenhum'), // caixas de status: nenhum (padrao, so a chave) | planilha | todos
+        SAP_STATUS: String(CONFIG.status || 'todos'), // caixas de status: todos (padrao) | nenhum | planilha
         SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
       },
     });

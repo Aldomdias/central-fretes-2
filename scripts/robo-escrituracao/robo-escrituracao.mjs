@@ -165,7 +165,7 @@ function rodarSap(argumentos, aoLinha = null) {
         SAP_LOGON_EXE: sap.saplogon || '',
         SAP_SENHA: senhaCache,
         SAP_SESSAO_ARQ: ARQ_SESSAO,
-        SAP_STATUS: String(CONFIG.status || 'nenhum'), // caixas de status: nenhum (padrao, so a chave) | planilha | todos
+        SAP_STATUS: String(CONFIG.status || 'todos'), // caixas de status: todos (padrao) | nenhum | planilha
         SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
       },
     });
@@ -415,7 +415,7 @@ async function main() {
     if (!chaves.length) { log('nenhum CT-e com erro no periodo (depois de tirar as ignoradas)'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
   } else {
     // Chaves da provisao = CT-e sem partida (nao escriturados, com erro ou parados): reprocessa TODAS, sem conferencia antes.
-    log(`${chaves.length} chave(s) vieram da Central: reprocessando todas, de ${lote} em ${lote}, so pela chave (sem data e sem status)`);
+    log(`${chaves.length} chave(s) vieram da Central: reprocessando todas, de ${lote} em ${lote}, so pela chave (sem data, todos os status marcados)`);
   }
 
   if (maxRodada && chaves.length > maxRodada) {
