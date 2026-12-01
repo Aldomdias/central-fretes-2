@@ -1,56 +1,11 @@
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
-import { identificacaoSapDoCte, resumirCtesFatura } from '../utils/diagnosticoFaturas';
-import { casarLancamentoPeloGrupo, chaveCasamentoCte, situacaoLancamentoCte } from '../utils/lancamentosCteSap';
 import { carregarGruposRaizTransportadora } from './transportadoraCnpjsService';
-import { ehLinhaNfse } from '../utils/nfseFatura';
 import { mapaFornecedoresCompras } from './fornecedoresComprasService';
+import { buscarEmLotes, carregarPartidasCtesCore, carregarResumoCtesFaturasCore } from './resumoCtesFaturasCore';
+import { ACAO_HISTORICO_XML_PORTAL } from '../utils/portalAntecipacao';
 
-const PAGINA = 1000;
-const LOTE_FATURAS = 40;
-const LOTE_NUMEROS = 200;
-const COLUNAS_DETALHE = 'id,fatura_id,chave_cte,numero_cte,serie_cte,cnpj_emissor,cnpj_transportadora,valor_frete,excluido_da_versao';
-
-async function paginarPorId(montar) {
-  const todos = [];
-  let ultimo = null;
-  for (;;) {
-    let q = montar().order('id').limit(PAGINA);
-    if (ultimo) q = q.gt('id', ultimo);
-    // eslint-disable-next-line no-await-in-loop
-    const { data, error } = await q;
-    if (error) throw error;
-    todos.push(...(data || []));
-    if ((data || []).length < PAGINA) return todos;
-    ultimo = data[data.length - 1].id;
-  }
-}
-
-// Roda fn em todos os itens, ate "limite" ao mesmo tempo, devolvendo os resultados na ordem. A espera
-// destas telas e quase toda de rede: consultas uma apos a outra deixavam os cards lentos.
-const LIMITE_PARALELO = 4;
-async function emParalelo(itens, fn, limite = LIMITE_PARALELO) {
-  const resultados = new Array(itens.length);
-  let proximo = 0;
-  const trabalhador = async () => {
-    while (proximo < itens.length) {
-      const i = proximo;
-      proximo += 1;
-      // eslint-disable-next-line no-await-in-loop
-      resultados[i] = await fn(itens[i], i);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limite, itens.length) }, trabalhador));
-  return resultados;
-}
-
-async function carregarDetalhes(client, faturaIds) {
-  const lotes = [];
-  for (let i = 0; i < faturaIds.length; i += LOTE_FATURAS) lotes.push(faturaIds.slice(i, i + LOTE_FATURAS));
-  const partes = await emParalelo(lotes, (lote) => paginarPorId(() => client.from('fatura_detalhes').select(COLUNAS_DETALHE).in('fatura_id', lote)));
-  return partes.flat();
-}
-
-const COLUNAS_LANCAMENTO = 'id,cnpj_emitente,numero_cte,serie_cte,lancamento_contabil,data_lancamento,montante,documento_compensacao,data_compensacao,empresa,codigo_fornecedor,fornecedor,arquivo_origem';
+// O calculo "CT-es da fatura x partida no SAP" fica em resumoCtesFaturasCore.js (sem dependencia do navegador),
+// compartilhado com o portal de antecipacao (api/portal-antecipacao). Aqui so injeta o client do app.
 
 // Raiz -> raizes da mesma transportadora (principal, origens, CNPJs adicionais). Cache curto: a tela
 // verifica as faturas em lotes e nao precisa recarregar o cadastro a cada lote.
@@ -66,62 +21,6 @@ async function gruposRaiz() {
   return cacheGrupos.grupos;
 }
 export function limparCacheGruposCnpj() { cacheGrupos = null; }
-
-async function buscarEmLotes(numeros, montar) {
-  const lista = [...numeros];
-  const lotes = [];
-  for (let i = 0; i < lista.length; i += LOTE_NUMEROS) lotes.push(lista.slice(i, i + LOTE_NUMEROS));
-  return (await emParalelo(lotes, (lote) => paginarPorId(() => montar(lote)))).flat();
-}
-
-async function carregarLancamentos(client, detalhes) {
-  const ctes = [];
-  const numerosPorCnpj = new Map();
-  detalhes.forEach((item) => {
-    if (item.excluido_da_versao === true || ehLinhaNfse(item)) return;
-    const id = identificacaoSapDoCte(item);
-    if (!id.cnpj || id.numero === '0') return;
-    ctes.push({ ...id, valor: Number(item.valor_frete || 0) });
-    if (!numerosPorCnpj.has(id.cnpj)) numerosPorCnpj.set(id.cnpj, new Set());
-    numerosPorCnpj.get(id.cnpj).add(id.numero);
-  });
-  const porChave = new Map();
-  const porCnpj = await emParalelo([...numerosPorCnpj], ([cnpj, numeros]) => buscarEmLotes(numeros, (lote) => client.from('ctes_lancamentos_sap').select(COLUNAS_LANCAMENTO).eq('cnpj_emitente', cnpj).in('numero_cte', lote)));
-  porCnpj.flat().forEach((l) => {
-    const k = chaveCasamentoCte({ cnpj: l.cnpj_emitente, numero: l.numero_cte, serie: l.serie_cte });
-    porChave.set(k, [...(porChave.get(k) || []), l]);
-  });
-
-  // Sem lancamento no CNPJ do CT-e: procura nas outras empresas/filiais do grupo da transportadora.
-  const faltam = ctes.filter((c) => !porChave.has(chaveCasamentoCte(c)));
-  if (!faltam.length) return porChave;
-  const grupos = await gruposRaiz();
-  const numerosPorRaiz = new Map();
-  faltam.forEach((c) => {
-    const raiz = c.cnpj.slice(0, 8);
-    new Set([raiz, ...(grupos.get(raiz) || [])]).forEach((r) => {
-      if (!numerosPorRaiz.has(r)) numerosPorRaiz.set(r, new Set());
-      numerosPorRaiz.get(r).add(c.numero);
-    });
-  });
-  const porRaizNumero = new Map();
-  const entradasRaiz = [...numerosPorRaiz];
-  const porRaiz = await emParalelo(entradasRaiz, ([raiz, numeros]) => buscarEmLotes(numeros, (lote) => client.from('ctes_lancamentos_sap').select(COLUNAS_LANCAMENTO).like('cnpj_emitente', `${raiz}%`).in('numero_cte', lote)));
-  porRaiz.forEach((linhas, idx) => {
-    const raiz = entradasRaiz[idx][0];
-    linhas.forEach((l) => {
-      const k = `${raiz}|${Number(l.numero_cte)}`;
-      porRaizNumero.set(k, [...(porRaizNumero.get(k) || []), l]);
-    });
-  });
-  faltam.forEach((c) => {
-    const raiz = c.cnpj.slice(0, 8);
-    const candidatas = [...new Set([raiz, ...(grupos.get(raiz) || [])])].flatMap((r) => porRaizNumero.get(`${r}|${Number(c.numero)}`) || []);
-    const casadas = casarLancamentoPeloGrupo(c, candidatas);
-    if (casadas.length) porChave.set(chaveCasamentoCte(c), casadas);
-  });
-  return porChave;
-}
 
 // Compras: remetente (expedidor) de cada CT-e da fatura, lido da base de CT-es, casado com o cadastro de
 // fornecedores de compras. Devolve Map(chave_cte -> fornecedor) so dos CT-es de fornecedor; null quando o
@@ -146,12 +45,29 @@ async function carregarRemetentesCompras(client, detalhes) {
 // Resumo de CT-es x partida no SAP de um lote de faturas: Map(faturaId -> resumo).
 export async function carregarResumoCtesFaturas(faturaIds = []) {
   if (!isSupabaseConfigured() || !faturaIds.length) return new Map();
+  return carregarResumoCtesFaturasCore({ client: getSupabaseClient(), faturaIds, gruposRaiz, carregarCompras: carregarRemetentesCompras });
+}
+
+// Faturas com XML de CT-e enviado pela transportadora no Painel de antecipacao: Map(faturaId -> { envios, ultimoEm, por }).
+// Pelo historico da fatura (acao XML_PORTAL_ANTECIPACAO); sem registro a fatura nao entra no mapa.
+export async function carregarXmlViaPortal(faturaIds = []) {
+  const mapa = new Map();
+  if (!isSupabaseConfigured() || !faturaIds.length) return mapa;
   const client = getSupabaseClient();
-  const detalhes = await carregarDetalhes(client, faturaIds);
-  const [lancamentos, compras] = await Promise.all([carregarLancamentos(client, detalhes), carregarRemetentesCompras(client, detalhes)]);
-  const porFatura = new Map(faturaIds.map((id) => [String(id), []]));
-  detalhes.forEach((d) => porFatura.get(String(d.fatura_id))?.push(d));
-  return new Map([...porFatura].map(([id, lista]) => [id, resumirCtesFatura(lista, lancamentos, compras)]));
+  const ids = [...new Set(faturaIds.map(String))];
+  for (let i = 0; i < ids.length; i += 200) {
+    // eslint-disable-next-line no-await-in-loop
+    const { data, error } = await client.from('auditoria_fatura_historico').select('fatura_id,created_at,usuario_nome')
+      .eq('acao', ACAO_HISTORICO_XML_PORTAL).in('fatura_id', ids.slice(i, i + 200)).order('created_at', { ascending: false });
+    if (error) { console.warn('[Diagnostico] XML via portal nao carregado', error.message); return mapa; }
+    (data || []).forEach((r) => {
+      const k = String(r.fatura_id);
+      const atual = mapa.get(k);
+      if (atual) atual.envios += 1;
+      else mapa.set(k, { envios: 1, ultimoEm: r.created_at, por: r.usuario_nome || '' });
+    });
+  }
+  return mapa;
 }
 
 // Pendencias fora da auditoria por fatura (o que a fatura esta esperando): autorizacoes de CT-e na fila de
@@ -199,13 +115,7 @@ export async function carregarPendenciasExternas(faturaIds = []) {
 // situacao: { situacao: 'COM_PARTIDA' | 'SEM_PARTIDA' | 'ESTORNADO' | 'NFSE', lancamento_contabil, data_lancamento }
 export async function carregarPartidasCtes(detalhes = []) {
   if (!isSupabaseConfigured() || !detalhes.length) return new Map();
-  const lancamentos = await carregarLancamentos(getSupabaseClient(), detalhes);
-  return new Map(detalhes.map((item) => {
-    if (ehLinhaNfse(item)) return [item.id, { situacao: 'NFSE' }];
-    const sit = situacaoLancamentoCte(lancamentos.get(chaveCasamentoCte(identificacaoSapDoCte(item))) || []);
-    if (sit.lancado) return [item.id, { situacao: 'COM_PARTIDA', lancamento_contabil: sit.lancamento_contabil, data_lancamento: sit.data_lancamento }];
-    return [item.id, { situacao: sit.estornado ? 'ESTORNADO' : 'SEM_PARTIDA' }];
-  }));
+  return carregarPartidasCtesCore({ client: getSupabaseClient(), detalhes, gruposRaiz });
 }
 
 // Contingencia: marca/desmarca faturas que vao para protocolo por agrupamento manual (fora do AMD).

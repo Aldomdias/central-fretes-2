@@ -3,7 +3,7 @@ import { carregarPlataformaAuditoria, reauditarFatura, vincularChavesDetalhesPor
 import { carregarDetalhesFaturaSupabase } from '../services/lotacaoSupabaseService';
 import { carregarEnviosOmsPorFatura, liberarFaturaNoOms } from '../services/omsFaturasEnvioService';
 import AlertaBloqueioOms from './AlertaBloqueioOms';
-import { carregarPendenciasExternas, carregarResumoCtesFaturas, carregarUltimaImportacaoSap, marcarAgrupamentoManual, limparCacheGruposCnpj, marcarAjusteFenix, marcarBaixadas, marcarCanceladas, marcarEncaminhamentoFinanceiro, marcarEnviadaAntecipacao, marcarPrevisaoPagamento, TIPOS_ENCAMINHAMENTO, marcarSubstituidasDuplicadas } from '../services/diagnosticoFaturasService';
+import { carregarPendenciasExternas, carregarResumoCtesFaturas, carregarXmlViaPortal, carregarUltimaImportacaoSap, marcarAgrupamentoManual, limparCacheGruposCnpj, marcarAjusteFenix, marcarBaixadas, marcarCanceladas, marcarEncaminhamentoFinanceiro, marcarEnviadaAntecipacao, marcarPrevisaoPagamento, TIPOS_ENCAMINHAMENTO, marcarSubstituidasDuplicadas } from '../services/diagnosticoFaturasService';
 import { carregarCadastroPorRaiz } from '../services/transportadoraCnpjsService';
 import { aoMudarFornecedoresCompras, formatarCnpj } from '../services/fornecedoresComprasService';
 import FornecedoresComprasCadastro from './FornecedoresComprasCadastro';
@@ -105,6 +105,8 @@ const cacheCtes = new Map();
 const cacheOms = new Map();
 // Pendencias fora da auditoria (fila de Suprimentos/Transporte, respostas do fornecedor sem validar) por fatura.
 const cachePend = new Map();
+// Faturas com XML enviado pela transportadora no Painel de antecipação (historico XML_PORTAL_ANTECIPACAO).
+const cacheXmlPortal = new Map();
 // Contagem exata de CT-es calculados (mesma da tela da fatura), so das faturas que dizem estar 100% auditadas.
 const cacheAuditoria = new Map();
 const STATUS_SEM_CONFERENCIA = new Set(['PRONTA_PARA_PAGAMENTO', 'LIBERADA_COM_DESCONTO', 'ENVIADA_AO_FINANCEIRO', 'TRATADA', 'AGUARDANDO_APROVACAO_GESTAO', 'AGUARDANDO_TRANSPORTADORA', 'AGUARDANDO_NOVA_FATURA', 'CANCELADA', 'SUBSTITUIDA']);
@@ -470,9 +472,22 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
     return () => { ativo = false; };
   }, [faturasBase, recarga]);
 
+  const [versaoXmlPortal, setVersaoXmlPortal] = useState(0);
+  useEffect(() => {
+    if (cacheXmlPortal.recarga !== recarga) { cacheXmlPortal.clear(); cacheXmlPortal.recarga = recarga; }
+    const faltam = faturasBase.filter((f) => !cacheXmlPortal.has(String(f.id))).map((f) => f.id);
+    if (!faltam.length) return undefined;
+    let ativo = true;
+    carregarXmlViaPortal(faltam).catch(() => new Map()).then((mapa) => {
+      faltam.forEach((id) => cacheXmlPortal.set(String(id), mapa.get(String(id)) || null));
+      if (ativo) setVersaoXmlPortal((v) => v + 1);
+    });
+    return () => { ativo = false; };
+  }, [faturasBase, recarga]);
+
   const linhas = useMemo(
-    () => linhasBase.map((l) => (l.fatura ? { ...l, fatura: auditoriaDaLinha(l.fatura), ctes: cacheCtes.get(String(l.fatura.id))?.resumo, oms: cacheOms.get(String(l.fatura.id)) || null, pend: cachePend.get(String(l.fatura.id)) || null, duplicada: duplicadas.get(l.fatura.id), auditor: unificador.nome(l.fatura) } : l)),
-    [linhasBase, versaoCtes, versaoOms, versaoAud, versaoPend, duplicadas, unificador],
+    () => linhasBase.map((l) => (l.fatura ? { ...l, fatura: auditoriaDaLinha(l.fatura), ctes: cacheCtes.get(String(l.fatura.id))?.resumo, oms: cacheOms.get(String(l.fatura.id)) || null, pend: cachePend.get(String(l.fatura.id)) || null, xmlPortal: cacheXmlPortal.get(String(l.fatura.id)) || null, duplicada: duplicadas.get(l.fatura.id), auditor: unificador.nome(l.fatura) } : l)),
+    [linhasBase, versaoCtes, versaoOms, versaoAud, versaoPend, versaoXmlPortal, duplicadas, unificador],
   );
 
   const opcoes = useMemo(() => {
@@ -1643,6 +1658,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
                           {f ? <button type="button" className="link-button" onClick={(e) => { e.stopPropagation(); abrir(l); }}>{l.numero}</button> : <strong>{l.numero}</strong>}
                           {l.repetida > 1 && <div style={{ fontSize: 11, color: '#b78700' }}>{l.repetida} faturas</div>}
                           {f && <EvidenciasFinanceiras fatura={f} />}
+                          {l.xmlPortal && <div title={`A transportadora enviou XML de CT-e pelo Painel de antecipação: ${l.xmlPortal.envios} envio(s), último em ${new Date(l.xmlPortal.ultimoEm).toLocaleString('pt-BR')}${l.xmlPortal.por ? ` por ${l.xmlPortal.por}` : ''}. Detalhes no histórico da fatura.`} style={{ display: 'inline-block', marginTop: 2, marginRight: 4, padding: '1px 6px', borderRadius: 999, background: '#0f766e', color: '#fff', fontSize: 11, fontWeight: 700 }}>XML via portal</div>}
                           {faturaSemIdOms(f) && <div title="Fatura sem o Id do OMS: nao consegue ser enviada ao SAP. Use 'Importar so o Id do OMS' na lista de faturas." style={{ display: 'inline-block', marginTop: 2, padding: '1px 6px', borderRadius: 999, background: '#b91c1c', color: '#fff', fontSize: 11, fontWeight: 700 }}>SEM ID OMS</div>}
                           {agrupamentoManual(f) && (
                             <div

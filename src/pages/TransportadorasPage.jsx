@@ -8,6 +8,7 @@ import { carregarVinculosTransportadoras, criarMapaVinculosTransportadoras, apli
 import { normalizarChave } from '../services/vinculosTransportadorasPuro';
 import { listarCarteirasAuditoria, salvarCarteiraAuditoria, propagarAuditorParaFaturas, analisarImpactoAuditor } from '../services/auditoriaFretesService';
 import { carregarSessao } from '../utils/authLocal';
+import { buscarTokenAtivo, gerarTokenAntecipacao, revogarTokens, urlPortalAntecipacao } from '../services/portalAntecipacaoService';
 import { listarHistoricoAlteracoesTransportadoras } from '../services/auditoriaTransportadorasService';
 import { cnpjPreenchidoValido, formatarCnpj, normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
 import { atualizarCnpjsOrigensDb, listarLinhasOrigemPaginadoDb } from '../services/freteDatabaseService';
@@ -591,6 +592,75 @@ function AntecipacaoSection({ transportadora, store }) {
         faturas não pagas de R$ 100 ou mais, com 7 dias ou mais da emissão e 6 dias ou mais para o vencimento.
       </p>
       {feedback ? <div className={`mini-feedback ${feedback.tipo} top-space`} style={{ marginTop: 8 }}>{feedback.texto}</div> : null}
+      {ativo ? <PainelAntecipacaoLink transportadora={transportadora} podeEditar={store.podeEditarTransportadoras} /> : null}
+    </div>
+  );
+}
+
+// Link externo do Painel de antecipação (portal da transportadora, renderizado no servidor por token).
+function PainelAntecipacaoLink({ transportadora, podeEditar }) {
+  const [token, setToken] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [ocupado, setOcupado] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const url = token ? urlPortalAntecipacao(token.token) : '';
+
+  useEffect(() => {
+    let vivo = true;
+    setCarregando(true);
+    buscarTokenAtivo(transportadora.id)
+      .then((t) => { if (vivo) setToken(t); })
+      .catch((e) => { if (vivo) setMsg({ tipo: 'error', texto: e.message }); })
+      .finally(() => { if (vivo) setCarregando(false); });
+    return () => { vivo = false; };
+  }, [transportadora.id]);
+
+  const usuario = () => { const s = carregarSessao(); return s?.nome || s?.email || ''; };
+
+  async function gerar() {
+    if (token && !window.confirm('Gerar um link novo cancela o link atual. Continuar?')) return;
+    setOcupado(true); setMsg(null);
+    try {
+      const novo = await gerarTokenAntecipacao(transportadora, usuario());
+      setToken(novo);
+      setMsg({ tipo: 'info', texto: 'Link gerado. Copie e envie à transportadora.' });
+    } catch (e) { setMsg({ tipo: 'error', texto: e.message }); } finally { setOcupado(false); }
+  }
+
+  async function copiar() {
+    try { await navigator.clipboard.writeText(url); setMsg({ tipo: 'info', texto: 'Link copiado.' }); } catch { window.prompt('Copie o link:', url); }
+  }
+
+  async function revogar() {
+    if (!window.confirm('Revogar o link? A transportadora perde o acesso ao painel na hora.')) return;
+    setOcupado(true); setMsg(null);
+    try { await revogarTokens(transportadora.id, usuario()); setToken(null); setMsg({ tipo: 'info', texto: 'Link revogado.' }); } catch (e) { setMsg({ tipo: 'error', texto: e.message }); } finally { setOcupado(false); }
+  }
+
+  return (
+    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #e2e8f0' }}>
+      <strong style={{ fontSize: '0.85rem' }}>Painel de antecipação da transportadora</strong>
+      <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 8px' }}>
+        Link externo: a transportadora vê só as faturas dela aptas à antecipação, a situação da auditoria e importa os XMLs dos CT-es
+        que faltam lançar (os não lançados vão ao OMS e entram na fila do robô de partidas).
+      </p>
+      {carregando ? <span style={{ fontSize: 12 }}>carregando...</span> : (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {podeEditar ? <button type="button" className="btn-primary" disabled={ocupado} onClick={gerar}>{token ? 'Gerar novo link' : 'Gerar link do painel de antecipação'}</button> : null}
+          {token ? <button type="button" className="btn-secondary" disabled={ocupado} onClick={copiar}>Copiar link</button> : null}
+          {token && podeEditar ? <button type="button" className="btn-secondary" disabled={ocupado} onClick={revogar}>Revogar</button> : null}
+          {!token && !podeEditar ? <span style={{ fontSize: 12 }}>Nenhum link ativo.</span> : null}
+        </div>
+      )}
+      {token ? (
+        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6, wordBreak: 'break-all' }}>
+          {url}<br />
+          Gerado {token.criado_em ? new Date(token.criado_em).toLocaleString('pt-BR') : ''}{token.criado_por ? ` por ${token.criado_por}` : ''}
+          {token.expira_em ? ` · expira ${new Date(token.expira_em).toLocaleDateString('pt-BR')}` : ' · sem prazo'}
+          {` · ${token.acessos || 0} acesso(s)`}{token.ultimo_acesso_em ? `, último ${new Date(token.ultimo_acesso_em).toLocaleString('pt-BR')}` : ''}
+        </div>
+      ) : null}
+      {msg ? <div className={`mini-feedback ${msg.tipo} top-space`} style={{ marginTop: 6 }}>{msg.texto}</div> : null}
     </div>
   );
 }
