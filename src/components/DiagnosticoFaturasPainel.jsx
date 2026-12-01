@@ -43,6 +43,7 @@ import {
   previsaoPagamento,
   proximaAcao,
   situacaoCtes,
+  tipoDocumentoFatura,
   situacaoEnvioErp,
   situacaoPagamento,
   situacaoPagamentoLinha,
@@ -66,7 +67,7 @@ const TAM_PAGINA = 100;
 const LOTE_VERIFICACAO = 120;
 const LOTE_PRIORITARIO = 20;
 const PARALELO_LOTES = 3;
-const FILTROS_VAZIOS = { busca: '', auditor: '', status: '', canal: '', vencimentoDe: '', vencimentoAte: '', pagamentoDe: '', pagamentoAte: '', grupoTransp: '', grupoAuditor: '', ocultarEnviadasSap: false, omsEnvioDe: '', omsEnvioAte: '', omsResultado: '' };
+const FILTROS_VAZIOS = { busca: '', auditor: '', status: '', canal: '', vencimentoDe: '', vencimentoAte: '', pagamentoDe: '', pagamentoAte: '', grupoTransp: '', grupoAuditor: '', ocultarEnviadasSap: false, omsEnvioDe: '', omsEnvioAte: '', omsResultado: '', tipoDoc: '' };
 const SEM_TRANSP = '__sem_fatura__';
 // Auditor "todos": visao geral do gestor (faturas em aberto de todos os auditores).
 const TODOS_AUDITORES = '__todos__';
@@ -94,6 +95,8 @@ const carimbo = (f) => f.updated_at || '';
 const VALIDADE_CACHE_CTES = 2 * 60 * 1000;
 const cteAtual = (entrada, f) => Boolean(entrada) && entrada.carimbo === carimbo(f) && Date.now() - (entrada.em || 0) < VALIDADE_CACHE_CTES;
 const COR_PAGAMENTO = { Paga: '#14733b', 'Paga c/ divergência': '#b78700', 'Lançada, não paga': '#315ee7', 'Lançada nos CT-es, não paga': '#b78700', 'Não lançada': '#9b1111' };
+// Filtro por tipo de documento da fatura (mesma regra dos cards de antecipacao).
+const ROTULO_TIPO_DOC = { CTE: 'Só CT-e', NFSE: 'Só nota fiscal de serviço (NFS-e)', MISTA: 'Mista (CT-e + NFS-e)', SEM_ITENS: 'Sem itens', VERIFICANDO: 'Ainda verificando' };
 const ROTULO_SITUACAO_CTE = { COM_PARTIDA: 'Com partida', SEM_PARTIDA: 'Sem partida', ESTORNADO: 'Estornado no SAP', NFSE: 'NFS-e (fora do SAP CT-e)' };
 const ROTULO_ETAPA_FENIX = { A_ENVIAR: 'A enviar ao financeiro', AGUARDANDO: 'Enviada, aguardando retorno', RETORNO: 'Retorno recebido: mandar protocolo', PROTOCOLO: 'Já no protocolo' };
 const COR_ETAPA_FENIX = { A_ENVIAR: '#b91c1c', AGUARDANDO: '#b78700', RETORNO: '#315ee7', PROTOCOLO: '#14733b' };
@@ -516,6 +519,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
     const pag = String(f?.data_pagamento || '').slice(0, 10);
     if (filtros.pagamentoDe && (!pag || pag < filtros.pagamentoDe)) return false;
     if (filtros.pagamentoAte && (!pag || pag > filtros.pagamentoAte)) return false;
+    if (filtros.tipoDoc && (!f || tipoDocumentoFatura(l.ctes) !== filtros.tipoDoc)) return false;
     if (ignorarEnvioOms) return true;
     // Data do envio ao OMS (ultimo envio da fatura, dia de Brasilia) e resultado desse envio.
     if (filtros.omsEnvioDe || filtros.omsEnvioAte) {
@@ -1068,7 +1072,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
 
   const descricaoFiltros = () => {
     const cards = GRUPOS_DIAGNOSTICO.filter((g) => escolhidos[g.id]).map((g) => [g.titulo, g.cards.find((c) => c.id === escolhidos[g.id])?.rotulo || '']);
-    const campos = [['Busca', filtros.busca], ['Auditor', filtroAuditor], ['Status', nomeStatus(filtros.status)], ['Canal', filtros.canal], ['Vencimento de', dataBr(filtros.vencimentoDe)], ['Vencimento até', dataBr(filtros.vencimentoAte)], ['Pagamento (compensação) de', dataBr(filtros.pagamentoDe)], ['Pagamento (compensação) até', dataBr(filtros.pagamentoAte)], ['Transportadora (ranking)', filtros.grupoTransp ? rotuloTransp(filtros.grupoTransp) : ''], ['Auditor (ranking)', filtros.grupoAuditor === SEM_TRANSP ? 'Não localizadas' : filtros.grupoAuditor], ['Ocultando já enviadas ao SAP', filtros.ocultarEnviadasSap ? 'Sim' : ''], ['Enviada ao OMS de', filtros.omsEnvioDe ? dataBr(filtros.omsEnvioDe) : ''], ['Enviada ao OMS até', filtros.omsEnvioAte ? dataBr(filtros.omsEnvioAte) : ''], ['Resultado do envio ao OMS', ROTULO_RESULTADO_ENVIO_OMS[filtros.omsResultado] || '']]
+    const campos = [['Busca', filtros.busca], ['Auditor', filtroAuditor], ['Status', nomeStatus(filtros.status)], ['Canal', filtros.canal], ['Vencimento de', dataBr(filtros.vencimentoDe)], ['Vencimento até', dataBr(filtros.vencimentoAte)], ['Pagamento (compensação) de', dataBr(filtros.pagamentoDe)], ['Pagamento (compensação) até', dataBr(filtros.pagamentoAte)], ['Transportadora (ranking)', filtros.grupoTransp ? rotuloTransp(filtros.grupoTransp) : ''], ['Auditor (ranking)', filtros.grupoAuditor === SEM_TRANSP ? 'Não localizadas' : filtros.grupoAuditor], ['Ocultando já enviadas ao SAP', filtros.ocultarEnviadasSap ? 'Sim' : ''], ['Enviada ao OMS de', filtros.omsEnvioDe ? dataBr(filtros.omsEnvioDe) : ''], ['Enviada ao OMS até', filtros.omsEnvioAte ? dataBr(filtros.omsEnvioAte) : ''], ['Resultado do envio ao OMS', ROTULO_RESULTADO_ENVIO_OMS[filtros.omsResultado] || ''], ['Tipo de documento', ROTULO_TIPO_DOC[filtros.tipoDoc] || '']]
       .filter(([, v]) => v && v !== '-');
     return [['Transportadora', transportadora || 'Todas'], ['Auditor', auditorEscolhido || 'Todos'], ['Números colados', temLista ? String(lista.itens.length) : 'Nenhum'], ...cards, ...campos];
   };
@@ -1464,6 +1468,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
               <label className="field">Auditor<select value={filtroAuditor} onChange={mudarFiltro('auditor')}><option value="">Todos</option>{opcoes.auditores.map((a) => <option key={a} value={a}>{a}</option>)}</select></label>
               <label className="field">Status<select value={filtros.status} onChange={mudarFiltro('status')}><option value="">Todos</option>{opcoes.status.map((s) => <option key={s} value={s}>{nomeStatus(s)}</option>)}</select></label>
               <label className="field">Canal<select value={filtros.canal} onChange={mudarFiltro('canal')}><option value="">Todos</option>{opcoes.canais.map((c) => <option key={c} value={c}>{c}</option>)}</select></label>
+              <label className="field" title="Pelo conteúdo da fatura: só CT-e, só nota fiscal de serviço (NFS-e) ou as duas. Depende da conferência dos itens: enquanto ela roda, parte das faturas fica em 'Ainda verificando'.">Tipo de documento<select value={filtros.tipoDoc} onChange={mudarFiltro('tipoDoc')}><option value="">Todos</option>{Object.entries(ROTULO_TIPO_DOC).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
               <label className="field">Vencimento de<input type="date" value={filtros.vencimentoDe} onChange={mudarFiltro('vencimentoDe')} /></label>
               <label className="field">Vencimento até<input type="date" value={filtros.vencimentoAte} onChange={mudarFiltro('vencimentoAte')} /></label>
               <label className="field" title="Data de compensação (pagamento) da fatura no SAP">Pago de<input type="date" value={filtros.pagamentoDe} onChange={mudarFiltro('pagamentoDe')} /></label>
