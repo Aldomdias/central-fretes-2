@@ -56,3 +56,14 @@ Arquivos
   robo-core.mjs ............. leitor de planilha + linha de partida da Central (gerado: npm run build:robo-escrituracao)
   sap-escrituracao.vbs ...... a parte do SAP (login, ZMMCTE_PED_LOG, exportacao, reprocessamento)
   config.json ............... configuracao
+
+Quantas chaves por vez (config.json, opcional)
+----------------------------------------------
+  "lote": 15 ............... chaves coladas no SAP por vez (sobrepoe o "Chaves por lote" do arquivo de dados)
+  "maxPorRodada": 100 ...... no maximo N chaves por rodada; o resto fica para a proxima (0 ou ausente = sem limite)
+Se a rodada estiver demorando, diminua. O log mostra "pegando N nesta rodada" quando o limite entra.
+
+Janela do SAP
+-------------
+A rodada inteira usa UMA janela do SAP (a que ja estiver parada na tela inicial, ou uma so do robo, fechada no fim).
+Cada etapa mostra no log "SAP <etapa>: ..." dizendo como conectou (reaproveitou a janela, fez login etc.).

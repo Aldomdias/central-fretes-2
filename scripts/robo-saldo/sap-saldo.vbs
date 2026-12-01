@@ -33,6 +33,7 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Dim application, connection, session, sessaoCriada, comoConectou
 sessaoCriada = False
 comoConectou = ""
+If modo = "ENCERRAR" Then Encerrar
 ConectarSap
 
 Select Case modo
@@ -362,6 +363,26 @@ Sub ConectarSap()
   Set application = sapGui.GetScriptingEngine
   If Err.Number <> 0 Then Sair 5, "SAP GUI Scripting desabilitado"
 
+  ' Janela do robo aberta numa etapa anterior DESTA rodada (SAP_SESSAO_ARQ): reaproveita, sem logar nem abrir outra.
+  Dim arqSes, idSes, s0
+  arqSes = Env("SAP_SESSAO_ARQ")
+  If arqSes <> "" And fso.FileExists(arqSes) Then
+    idSes = Trim(fso.OpenTextFile(arqSes, 1).ReadAll())
+    Err.Clear
+    Set s0 = Nothing
+    Set s0 = application.FindById(idSes)
+    If Err.Number = 0 And IsObject(s0) Then
+      If s0.Info.User <> "" And Not s0.Busy Then
+        Set session = s0
+        Set connection = s0.Parent
+        sessaoCriada = True
+        comoConectou = "janela do robo (etapa anterior) reaproveitada"
+        Exit Sub
+      End If
+    End If
+    Err.Clear
+  End If
+
   ' Conexao ja logada NESTE PC: usa uma janela parada na tela inicial; so abre janela nova se todas estiverem em uso.
   ' Escolha da conexao: a do config ("conexao"); senao uma com "PRD" no nome; senao a unica logada.
   Dim conexao, vistas, s, transacao, j, logadas, porNome, porPrd, unica, usuario
@@ -419,6 +440,7 @@ Sub ConectarSap()
       If connection.Children.Count > antes Then
         Set session = connection.Children(connection.Children.Count - 1)
         sessaoCriada = True
+        If arqSes <> "" Then GravarSessao session.ID
         comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim); " & vistas
         Exit Sub
       End If
@@ -430,7 +452,22 @@ Sub ConectarSap()
   If logadas > 0 Then Sair 3, "ha " & logadas & " conexao(oes) logada(s) e nenhuma com o nome do config.json ('" & conexao & "'): " & vistas
   If vistas <> "" Then comoConectou = "conexoes abertas sem login: " & vistas & "-> "
 
-  ' Ninguem logado: faz o login
+  ' Ninguem logado. Se sobrou uma conexao parada na TELA DE LOGIN (de uma tentativa anterior), usa ela em vez de abrir outra.
+  For i = 0 To application.Children.Count - 1
+    Set c = application.Children(i)
+    If c.Children.Count > 0 Then
+      Err.Clear
+      Set s = c.Children(0)
+      s.findById "wnd[0]/usr/pwdRSYST-BCODE"
+      If Err.Number = 0 Then
+        Set connection = c
+        Set session = s
+        comoConectou = comoConectou & "usou a conexao que estava na tela de login; "
+        Exit For
+      End If
+      Err.Clear
+    End If
+  Next
   Fazerlogin
 End Sub
 
@@ -440,9 +477,11 @@ Sub Fazerlogin()
   If senha = "" Then Sair 2, "SAP deslogado e sem senha guardada (rode guardar-senha-sap.cmd)"
   On Error Resume Next
   Err.Clear
-  Set connection = application.OpenConnection(Env("SAP_CONEXAO"), True)
-  If Err.Number <> 0 Then Sair 5, "nao abriu a conexao '" & Env("SAP_CONEXAO") & "': " & Err.Description
-  Set session = connection.Children(0)
+  If connection Is Nothing Then
+    Set connection = application.OpenConnection(Env("SAP_CONEXAO"), True)
+    If Err.Number <> 0 Then Sair 5, "nao abriu a conexao '" & Env("SAP_CONEXAO") & "': " & Err.Description
+    Set session = connection.Children(0)
+  End If
   If Env("SAP_MANDANTE") <> "" Then session.findById("wnd[0]/usr/txtRSYST-MANDT").text = Env("SAP_MANDANTE")
   session.findById("wnd[0]/usr/txtRSYST-BNAME").text = Env("SAP_USUARIO")
   session.findById("wnd[0]/usr/pwdRSYST-BCODE").text = senha
@@ -572,9 +611,14 @@ Sub Fechar(codigo, mensagem)
   For j = 1 To 3
     If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
   Next
-  If sessaoCriada Then
+  If sessaoCriada And Env("SAP_MANTER") = "1" Then
+    ' ainda ha etapas nesta rodada: volta a janela do robo para a tela inicial e deixa aberta
+    session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
+    session.findById("wnd[0]").sendVKey 0
+  ElseIf sessaoCriada Then
     session.findById("wnd[0]/tbar[0]/okcd").text = "/i"
     session.findById("wnd[0]").sendVKey 0
+    If Env("SAP_SESSAO_ARQ") <> "" Then If fso.FileExists(Env("SAP_SESSAO_ARQ")) Then fso.DeleteFile Env("SAP_SESSAO_ARQ"), True
   Else
     session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
     session.findById("wnd[0]").sendVKey 0
@@ -585,4 +629,35 @@ End Sub
 Sub Sair(codigo, mensagem)
   WScript.StdOut.WriteLine "RESULTADO " & codigo & " " & mensagem
   WScript.Quit codigo
+End Sub
+
+' Guarda o ID da janela que o robo abriu, para as proximas etapas da rodada reaproveitarem.
+Sub GravarSessao(id)
+  Dim f
+  On Error Resume Next
+  Set f = fso.CreateTextFile(Env("SAP_SESSAO_ARQ"), True)
+  f.Write id
+  f.Close
+  Err.Clear
+End Sub
+
+' Ultima etapa da rodada: fecha a janela que o robo abriu (se abriu) e apaga o registro. Nao conecta nem loga.
+Sub Encerrar()
+  Dim sapGui, app, idSes, s0, arq
+  On Error Resume Next
+  arq = Env("SAP_SESSAO_ARQ")
+  If arq = "" Or Not fso.FileExists(arq) Then Sair 0, "nada a encerrar"
+  idSes = Trim(fso.OpenTextFile(arq, 1).ReadAll())
+  Set sapGui = GetObject("SAPGUI")
+  If Err.Number = 0 Then
+    Set app = sapGui.GetScriptingEngine
+    Set s0 = app.FindById(idSes)
+    If Err.Number = 0 And IsObject(s0) Then
+      s0.findById("wnd[0]/tbar[0]/okcd").text = "/i"
+      s0.findById("wnd[0]").sendVKey 0
+    End If
+  End If
+  Err.Clear
+  fso.DeleteFile arq, True
+  Sair 0, "janela do robo encerrada"
 End Sub

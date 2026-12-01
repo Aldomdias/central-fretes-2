@@ -33,3 +33,14 @@ Onde ver
   exportacoes\resultado_correcao_saldo.csv ... resultado por CT-e (corrigido / falhou / sem calculo)
   exportacoes\partidas_gravadas.csv .......... partidas gravadas na Central
   estado\historico.jsonl ..................... resumo de cada rodada (o painel dos robos le este arquivo)
+
+Quantos CT-e por vez (config.json, opcional)
+--------------------------------------------
+  "maxPorRodada": 30 ....... no maximo N CT-e por rodada (cada um abre e salva um pedido na ME22N); o resto fica
+                             para a proxima rodada (0 ou ausente = sem limite)
+Se a rodada estiver demorando, diminua. O log mostra "pegando N nesta rodada" quando o limite entra.
+
+Janela do SAP
+-------------
+A rodada inteira usa UMA janela do SAP (a que ja estiver parada na tela inicial, ou uma so do robo, fechada no fim).
+Cada etapa mostra no log "SAP <etapa>: ..." dizendo como conectou (reaproveitou a janela, fez login etc.).

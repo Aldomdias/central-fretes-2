@@ -50,6 +50,7 @@ if (!CONFIG) {
 const ARQ_LOGIN_BLOQUEADO = path.join(ESTADO_DIR, 'login-bloqueado.txt');
 const ARQ_SENHA = path.join(ESTADO_DIR, 'senha-sap.dat');
 const ARQ_TRAVA = path.join(ESTADO_DIR, 'rodando.lock');
+const ARQ_SESSAO = path.join(ESTADO_DIR, 'sessao-sap.txt'); // janela do SAP que o robo abriu (reaproveitada entre as etapas)
 const ARQ_CHAVES = path.join(TRAB_DIR, 'chaves.txt');
 const ARQ_PEDIDOS = path.join(TRAB_DIR, 'pedidos.txt');
 const ARQ_ITENS = path.join(TRAB_DIR, 'itens.txt');
@@ -168,6 +169,8 @@ function rodarSap(argumentos, aoLinha = null) {
         SAP_IDIOMA: sap.idioma || 'PT',
         SAP_LOGON_EXE: sap.saplogon || '',
         SAP_SENHA: senhaCache,
+        SAP_SESSAO_ARQ: ARQ_SESSAO,
+        SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
       },
     });
     const linhas = [];
@@ -186,6 +189,7 @@ function rodarSap(argumentos, aoLinha = null) {
       const res = linhas.find((l) => l.startsWith('RESULTADO')) || linhas[linhas.length - 1] || '';
       const arquivo = (linhas.find((l) => l.startsWith('ARQUIVO ')) || '').slice(8).trim() || null;
       const mensagem = res.replace(/^RESULTADO \d+ /, '');
+      if (argumentos[0] !== 'ENCERRAR') log(`SAP ${argumentos[0]} (codigo ${codigo}): ${mensagem.slice(0, 400)}`);
       if (codigo === 2) {
         fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${mensagem}`);
         resolve({ codigo, mensagem: `login do SAP falhou (${mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`, arquivo, linhas, loginFalhou: true });
@@ -194,6 +198,12 @@ function rodarSap(argumentos, aoLinha = null) {
       resolve({ codigo: codigo ?? -1, mensagem, arquivo, linhas });
     });
   });
+}
+
+// Ultima etapa da rodada: fecha a janela do SAP que o robo abriu (se abriu). Roda sempre, mesmo com erro.
+async function encerrarSap() {
+  if (!fs.existsSync(ARQ_SESSAO)) return;
+  try { await rodarSap(['ENCERRAR']); } catch (e) { log(`aviso ao encerrar a janela do SAP: ${e.message}`); }
 }
 
 async function sapOuErro(argumentos, aoLinha) {
@@ -405,8 +415,14 @@ async function main() {
   await calcularValores(itens, dados, n);
   const semCalculo = itens.filter((i) => i.valor <= 0);
   semCalculo.forEach((i) => fs.appendFileSync(ARQ_RESULTADO, `${csvLinha(i, 'sem calculo (pedido sem preco liquido no ME2L)')}\r\n`));
-  const aCorrigir = itens.filter((i) => i.valor > 0);
+  let aCorrigir = itens.filter((i) => i.valor > 0);
+  // config.json pode limitar quantos CT-e entram por rodada ("maxPorRodada"): cada um abre e salva um pedido na ME22N.
+  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : 0;
   log(`${itens.length} CT-e com erro de saldo; ${aCorrigir.length} com o valor liquido calculado${semCalculo.length ? `; ${semCalculo.length} sem preco no pedido ficam de fora` : ''}`);
+  if (maxRodada && aCorrigir.length > maxRodada) {
+    log(`${aCorrigir.length} CT-e para corrigir; pegando ${maxRodada} nesta rodada (maxPorRodada). O resto fica para a proxima rodada.`);
+    aCorrigir = aCorrigir.slice(0, maxRodada);
+  }
   if (!aCorrigir.length) { log('nenhum CT-e com valor calculado: nada a corrigir'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, semCalculo: semCalculo.length, usuario: dados.usuario }); return; }
 
   if (SIMULAR) {
@@ -455,5 +471,5 @@ if (!pegarTrava()) {
 } else {
   main()
     .catch((e) => { log(`ERRO: ${e.message}`); registrarHistorico({ status: 'ERRO', erro: e.message.slice(0, 300) }); process.exitCode = 1; })
-    .finally(soltarTrava);
+    .finally(async () => { await encerrarSap(); soltarTrava(); });
 }

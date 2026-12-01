@@ -52,6 +52,7 @@ if (!CONFIG) {
 const ARQ_LOGIN_BLOQUEADO = path.join(ESTADO_DIR, 'login-bloqueado.txt');
 const ARQ_SENHA = path.join(ESTADO_DIR, 'senha-sap.dat');
 const ARQ_TRAVA = path.join(ESTADO_DIR, 'rodando.lock');
+const ARQ_SESSAO = path.join(ESTADO_DIR, 'sessao-sap.txt'); // janela do SAP que o robo abriu (reaproveitada entre as etapas)
 const ARQ_CHAVES = path.join(TRAB_DIR, 'chaves.txt');
 const ARQ_EXPORT = 'CT-esErro';
 const ARQ_SITUACAO = 'SituacaoCTe';
@@ -145,6 +146,8 @@ function rodarSap(argumentos) {
       SAP_IDIOMA: sap.idioma || 'PT',
       SAP_LOGON_EXE: sap.saplogon || '',
       SAP_SENHA: senhaCache,
+      SAP_SESSAO_ARQ: ARQ_SESSAO,
+      SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
     },
   });
   if (r.error) return { codigo: -1, mensagem: r.error.message, arquivo: null, linhas: [] };
@@ -153,6 +156,7 @@ function rodarSap(argumentos) {
   const res = linhas.find((l) => l.startsWith('RESULTADO')) || linhas[linhas.length - 1] || '';
   const arquivo = (linhas.find((l) => l.startsWith('ARQUIVO ')) || '').slice(8).trim() || null;
   const codigo = r.status ?? -1;
+  if (argumentos[0] !== 'ENCERRAR') log(`SAP ${argumentos[0]} (codigo ${codigo}): ${res.replace(/^RESULTADO \d+ /, '').slice(0, 400)}`);
   if (codigo === 2) {
     fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${res}`);
     throw new Error(`login do SAP falhou (${res.replace(/^RESULTADO \d+ /, '')}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
@@ -162,6 +166,12 @@ function rodarSap(argumentos) {
 
 const sapDe = (d) => d.dataIni;
 const sapAte = (d) => d.dataFim || '-';
+
+// Ultima etapa da rodada: fecha a janela do SAP que o robo abriu (se abriu). Roda sempre, mesmo com erro.
+function encerrarSap() {
+  if (!fs.existsSync(ARQ_SESSAO)) return;
+  try { rodarSap(['ENCERRAR']); } catch (e) { log(`aviso ao encerrar a janela do SAP: ${e.message}`); }
+}
 
 // ---------------------------------------------------------------- leitura dos arquivos exportados
 function lerExport(arq, n) {
@@ -344,7 +354,10 @@ async function main() {
   const dados = lerDados(arqDados, n);
   if (!dados.url || !dados.chaveCentral) throw new Error('o arquivo de dados nao traz o endereco da Central (baixe os dados de novo)');
   const central = criarCentral(dados);
-  log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}, lotes de ${dados.lote}, ignorar: ${dados.ignorar.join(', ') || '-'}`);
+  // config.json pode sobrepor o lote do arquivo de dados ("lote") e limitar quantas chaves entram por rodada ("maxPorRodada").
+  const lote = Number(CONFIG.lote) > 0 ? Math.floor(Number(CONFIG.lote)) : dados.lote;
+  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : 0;
+  log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}, lotes de ${lote}${Number(CONFIG.lote) > 0 ? ' (config.json)' : ''}${maxRodada ? `, no maximo ${maxRodada} chave(s) por rodada` : ''}, ignorar: ${dados.ignorar.join(', ') || '-'}`);
 
   let chaves = dados.chaves;
   if (!chaves.length) {
@@ -368,12 +381,16 @@ async function main() {
     if (!chaves.length) { log('todas as chaves da lista ja tem MIRO no SAP: nada a reprocessar'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
   }
 
-  if (SIMULAR) { log(`SIMULACAO: reprocessaria ${chaves.length} chave(s) em ${Math.ceil(chaves.length / dados.lote)} lote(s); nada foi enviado ao SAP nem gravado`); return; }
+  if (maxRodada && chaves.length > maxRodada) {
+    log(`${chaves.length} pendente(s); pegando ${maxRodada} nesta rodada (maxPorRodada). O resto fica para a proxima rodada.`);
+    chaves = chaves.slice(0, maxRodada);
+  }
+  if (SIMULAR) { log(`SIMULACAO: reprocessaria ${chaves.length} chave(s) em ${Math.ceil(chaves.length / lote)} lote(s); nada foi enviado ao SAP nem gravado`); return; }
   if (!(await perguntar(`${chaves.length} CT-e para reprocessar no SAP. Continuar?`))) { log('cancelado'); return; }
 
   gravarChaves(chaves);
-  log(`reprocessando ${chaves.length} chave(s) em ${Math.ceil(chaves.length / dados.lote)} lote(s)`);
-  const rp = rodarSap(['REPROCESSAR', sapDe(dados), sapAte(dados), ARQ_CHAVES, String(dados.lote)]);
+  log(`reprocessando ${chaves.length} chave(s) em ${Math.ceil(chaves.length / lote)} lote(s) de ate ${lote}`);
+  const rp = rodarSap(['REPROCESSAR', sapDe(dados), sapAte(dados), ARQ_CHAVES, String(lote)]);
   rp.linhas.filter((l) => l.startsWith('LOTE ')).forEach((l) => log(l));
   if (rp.codigo !== 0) throw new Error(`SAP (codigo ${rp.codigo}): ${rp.mensagem}`);
   log(`reprocessamento: ${rp.mensagem}`);
@@ -391,5 +408,5 @@ if (!pegarTrava()) {
 } else {
   main()
     .catch((e) => { log(`ERRO: ${e.message}`); registrarHistorico({ status: 'ERRO', erro: e.message.slice(0, 300) }); process.exitCode = 1; })
-    .finally(soltarTrava);
+      .finally(() => { encerrarSap(); soltarTrava(); });
 }

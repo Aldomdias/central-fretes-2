@@ -6,5 +6,7 @@
     "idioma": "PT",
     "saplogon": "C:\\Program Files (x86)\\SAP\\FrontEnd\\SAPgui\\saplogon.exe"
   },
-  "pastaDados": ""
+  "pastaDados": "",
+  "lote": 15,
+  "maxPorRodada": 0
 }
