@@ -76,7 +76,8 @@ async function listar() {
   if (!data.length) { console.log('Nenhuma pergunta na fila.'); return; }
   for (const p of data) {
     const ultima = conversaDe(p).at(-1);
-    console.log(`#${p.numero} [${p.status === 'EM_ANDAMENTO' ? 'EM ANDAMENTO (ja comecei)' : p.status}] ${p.categoria}${p.referencia ? ` · ${p.referencia}` : ''} · ${p.usuario_nome || '-'} · ${p.criado_em.slice(0, 16)} · anexos: ${p.qtd_anexos || 0}`);
+    const reaberta = p.status === 'PENDENTE' && conversaDe(p).some((m) => m.autor === 'ia' && m.tipo !== 'andamento');
+    console.log(`#${p.numero} [${p.status === 'EM_ANDAMENTO' ? 'EM ANDAMENTO (ja comecei)' : (reaberta ? 'REABERTA (novo questionamento)' : p.status)}] ${p.categoria}${p.referencia ? ` · ${p.referencia}` : ''} · ${p.usuario_nome || '-'} · ${p.criado_em.slice(0, 16)} · anexos: ${p.qtd_anexos || 0}`);
     console.log(`   ultima msg (${ultima.autor}): ${String(ultima.texto).replace(/\s+/g, ' ').slice(0, 220)}`);
   }
 }

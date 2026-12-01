@@ -168,6 +168,8 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
   const dono = String(pergunta.usuario_id || '') === String(sessao?.id || '');
   const mensagens = pergunta.mensagens?.length ? pergunta.mensagens : [{ autor: 'usuario', nome: pergunta.usuario_nome, texto: pergunta.pergunta, em: pergunta.criado_em }];
   const av = pergunta.avaliacao || {};
+  // Ja respondida/encerrada: escrever de novo reabre a solicitacao e devolve para a IA.
+  const reabrir = ['RESPONDIDA', 'ENCERRADA', 'AGUARDANDO_HUMANO', 'ERRO'].includes(pergunta.status);
 
   const executar = async (acao) => {
     setOcupado(true);
@@ -250,22 +252,25 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
       )}
       {pergunta.util != null && <div style={{ fontSize: 12, color: 'var(--muted)' }}>Avaliação do usuário: {pergunta.util ? 'ajudou' : 'não ajudou'}</div>}
 
-      {(dono || equipe) && pergunta.status !== 'ENCERRADA' && (
+      {(dono || equipe) && (
         <div style={{ display: 'grid', gap: 8 }}>
-          <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={equipe && !dono ? 'Resposta da equipe...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
+          {reabrir && (
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+              Quer questionar a resposta ou pedir mais alguma coisa? Escreva abaixo (pode anexar arquivos): a solicitação é reaberta e volta para a IA com toda a conversa.
+            </div>
+          )}
+          <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={reabrir ? 'Novo questionamento ou complemento...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
           <SeletorArquivos arquivos={arquivos} onChange={setArquivos} />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {dono && (
-              <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos }))}>
-                Enviar para a IA
-              </button>
-            )}
+            <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos }))}>
+              {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
+            </button>
             {equipe && (
-              <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto, arquivos }))}>
+              <button type="button" className="btn-secondary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto, arquivos }))}>
                 Responder como equipe e encerrar
               </button>
             )}
-            {equipe && pergunta.status !== 'EM_ANDAMENTO' && (
+            {equipe && !['EM_ANDAMENTO', 'ENCERRADA'].includes(pergunta.status) && (
               <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => marcarEmAndamento({ pergunta, sessao, texto }))} title="Avisa o solicitante que já começou (usa o texto digitado, se houver)">
                 Marcar em andamento
               </button>
@@ -273,7 +278,9 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             {equipe && ['ERRO', 'AGUARDANDO_HUMANO', 'RESPONDIDA'].includes(pergunta.status) && (
               <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => reenviarParaIa({ pergunta }))}>Reenviar para a IA</button>
             )}
-            <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => encerrarPergunta({ pergunta }))}>Encerrar</button>
+            {pergunta.status !== 'ENCERRADA' && (
+              <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => encerrarPergunta({ pergunta }))}>Encerrar</button>
+            )}
           </div>
         </div>
       )}

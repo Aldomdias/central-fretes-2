@@ -95,14 +95,15 @@ export async function criarPergunta({ sessao, categoria, referencia, pergunta, a
   return data;
 }
 
-// Usuario replica (ou pede mais detalhe): volta para a fila da IA.
+// Usuario (ou a equipe) replica, questiona a resposta ou pede mais: reabre (mesmo encerrada) e volta para a fila da IA
+// com a conversa inteira.
 export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [] }) {
   const conteudo = String(texto || '').trim();
   if (!conteudo) throw new Error('Escreva a mensagem.');
   const anexos = await enviarAnexos(arquivos);
   const mensagens = [...(pergunta.mensagens || []), { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos }];
   const { data, error } = await cliente().from('ia_perguntas').update({
-    mensagens, qtd_anexos: contarAnexos(mensagens), status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null,
+    mensagens, qtd_anexos: contarAnexos(mensagens), status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null, util: null,
   }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
   return data;
