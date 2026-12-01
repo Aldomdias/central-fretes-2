@@ -71,8 +71,15 @@ End If
 FecharPlanilhaNoExcel arquivo, 0
 If fso.FileExists(arquivo) Then fso.DeleteFile arquivo, True
 ' Ainda preso (Excel que nao deu para fechar): exporta com outro nome em vez de parar a rodada
+' Usa o nome RESERVA fixo (todas_2.xlsx): o "Memorizar minha decisao" do SAP vale por nome de arquivo,
+' entao um nome novo a cada vez faria o SAP perguntar em toda rodada.
 If fso.FileExists(arquivo) Then
-  arquivo = fso.BuildPath(fso.GetParentFolderName(arquivo), fso.GetBaseName(arquivo) & "_" & Dois(Hour(Now)) & Dois(Minute(Now)) & Dois(Second(Now)) & ".xlsx")
+  Dim reserva
+  reserva = fso.BuildPath(fso.GetParentFolderName(arquivo), fso.GetBaseName(arquivo) & "_2.xlsx")
+  FecharPlanilhaNoExcel reserva, 0
+  If fso.FileExists(reserva) Then fso.DeleteFile reserva, True
+  If fso.FileExists(reserva) Then Fechar 6, "as duas planilhas da exportacao estao presas no Excel (" & fso.GetFileName(arquivo) & " e " & fso.GetFileName(reserva) & "); feche o Excel"
+  arquivo = reserva
 End If
 Err.Clear
 session.findById("wnd[0]").sendVKey 16

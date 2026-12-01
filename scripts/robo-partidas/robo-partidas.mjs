@@ -338,9 +338,9 @@ async function rodarTarefa(modo) {
   if (sap.codigo !== 0) throw new Error(`SAP (codigo ${sap.codigo}): ${sap.mensagem}`);
   log(`${modo}: SAP ${sap.mensagem}`);
   const resultado = await processarPlanilha(sap.arquivo, modo);
-  // Exportacoes com nome alternativo (todas_085612.xlsx) de rodadas anteriores: apaga as que ja estao livres.
+  // Exportacoes com nome reserva (todas_2.xlsx, ou todas_085612.xlsx das versoes antigas): apaga as que ja estao livres.
   for (const f of fs.readdirSync(EXPORT_DIR)) {
-    if (new RegExp(`^${modo.toLowerCase()}_\\d{6}\\.xlsx$`, 'i').test(f) && path.join(EXPORT_DIR, f) !== sap.arquivo) {
+    if (new RegExp(`^${modo.toLowerCase()}_(\\d{6}|2)\\.xlsx$`, 'i').test(f) && path.join(EXPORT_DIR, f) !== sap.arquivo) {
       try { fs.unlinkSync(path.join(EXPORT_DIR, f)); } catch { /* ainda aberta */ }
     }
   }
