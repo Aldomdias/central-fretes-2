@@ -1,5 +1,6 @@
 // Leitura de XML de CT-e (modelo 57) para alimentar a base de CT-es (realizado_local_ctes).
-// Usa o DOMParser do navegador; ignora namespace (getElementsByTagNameNS('*')).
+// Usa o DOMParser do navegador; ignora namespace (getElementsByTagNameNS('*')). No servidor (Node, sem DOMParser
+// global) passe o de @xmldom/xmldom em opcoes.DOMParser: o parser e o mesmo, so muda quem le o texto.
 
 const soDigitos = (v) => String(v || '').replace(/\D/g, '');
 
@@ -17,8 +18,11 @@ function numero(v) {
   return Number.isFinite(n) ? n : 0;
 }
 
-export function lerCteXml(xmlTexto, nomeArquivo = '') {
-  const doc = new DOMParser().parseFromString(String(xmlTexto || ''), 'application/xml');
+export function lerCteXml(xmlTexto, nomeArquivo = '', opcoes = {}) {
+  const Parser = opcoes.DOMParser || globalThis.DOMParser;
+  if (!Parser) throw new Error('DOMParser indisponível: informe opcoes.DOMParser (ex.: @xmldom/xmldom no servidor).');
+  const doc = new Parser().parseFromString(String(xmlTexto || ''), 'application/xml');
+  if (!doc || !doc.documentElement) throw new Error(`${nomeArquivo || 'Arquivo'}: XML inválido.`);
   if (doc.getElementsByTagName('parsererror').length) throw new Error(`${nomeArquivo || 'Arquivo'}: XML inválido.`);
   const infCte = no(doc, 'infCte');
   if (!infCte) throw new Error(`${nomeArquivo || 'Arquivo'}: não é um XML de CT-e (tag infCte não encontrada).`);
