@@ -372,6 +372,9 @@ async function chamarModelo(ia, { messages, ferramentas = null, semFerramentas =
   const corpo = { model: ia.model, messages };
   if (ferramentas) { corpo.tools = ferramentas; corpo.tool_choice = semFerramentas ? 'none' : 'auto'; }
   if (json) corpo.response_format = { type: 'json_object' };
+  // Modelos de raciocinio da OpenAI (ex.: gpt-5.6-luna) recusam ferramentas no chat/completions com reasoning ligado:
+  // nesse caso manda reasoning_effort 'none' (ou o de IA_PERGUNTAS_REASONING_EFFORT) e lembra para as proximas chamadas.
+  if (ferramentas && ia.reasoningEffort) corpo.reasoning_effort = ia.reasoningEffort;
   const r = await fetch(`${ia.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${ia.apiKey}`, 'Content-Type': 'application/json' },
@@ -381,6 +384,10 @@ async function chamarModelo(ia, { messages, ferramentas = null, semFerramentas =
   const payload = await r.json().catch(() => ({}));
   if (!r.ok) {
     const msg = payload?.error?.message || payload?.message || `HTTP ${r.status}`;
+    if (ferramentas && !ia.reasoningEffort && /reasoning_effort/i.test(msg)) {
+      ia.reasoningEffort = process.env.IA_PERGUNTAS_REASONING_EFFORT || 'none';
+      return chamarModelo(ia, { messages, ferramentas, semFerramentas, json });
+    }
     if (/insufficient_quota|exceeded your current quota|billing|balance/i.test(msg)) throw new Error(`${ia.nome} sem saldo/quota: ${msg}`);
     throw new Error(`${ia.nome}: ${msg}`);
   }
