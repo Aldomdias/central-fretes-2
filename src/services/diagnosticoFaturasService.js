@@ -3,6 +3,7 @@ import { carregarGruposRaizTransportadora } from './transportadoraCnpjsService';
 import { mapaFornecedoresCompras } from './fornecedoresComprasService';
 import { buscarEmLotes, carregarPartidasCtesCore, carregarResumoCtesFaturasCore } from './resumoCtesFaturasCore';
 import { ACAO_HISTORICO_XML_PORTAL } from '../utils/portalAntecipacao';
+import { ACAO_HISTORICO_NFSE_PORTAL } from '../utils/nfsePortal';
 
 // O calculo "CT-es da fatura x partida no SAP" fica em resumoCtesFaturasCore.js (sem dependencia do navegador),
 // compartilhado com o portal de antecipacao (api/portal-antecipacao). Aqui so injeta o client do app.
@@ -48,7 +49,7 @@ export async function carregarResumoCtesFaturas(faturaIds = []) {
   return carregarResumoCtesFaturasCore({ client: getSupabaseClient(), faturaIds, gruposRaiz, carregarCompras: carregarRemetentesCompras });
 }
 
-// Faturas com XML de CT-e enviado pela transportadora no Painel de antecipacao: Map(faturaId -> { envios, ultimoEm, por }).
+// Faturas com XML de CT-e ou PDF de NFS-e enviado pela transportadora no Painel de antecipacao: Map(faturaId -> { envios, ultimoEm, por }).
 // Pelo historico da fatura (acao XML_PORTAL_ANTECIPACAO); sem registro a fatura nao entra no mapa.
 export async function carregarXmlViaPortal(faturaIds = []) {
   const mapa = new Map();
@@ -57,14 +58,14 @@ export async function carregarXmlViaPortal(faturaIds = []) {
   const ids = [...new Set(faturaIds.map(String))];
   for (let i = 0; i < ids.length; i += 200) {
     // eslint-disable-next-line no-await-in-loop
-    const { data, error } = await client.from('auditoria_fatura_historico').select('fatura_id,created_at,usuario_nome')
-      .eq('acao', ACAO_HISTORICO_XML_PORTAL).in('fatura_id', ids.slice(i, i + 200)).order('created_at', { ascending: false });
+    const { data, error } = await client.from('auditoria_fatura_historico').select('fatura_id,acao,created_at,usuario_nome')
+      .in('acao', [ACAO_HISTORICO_XML_PORTAL, ACAO_HISTORICO_NFSE_PORTAL]).in('fatura_id', ids.slice(i, i + 200)).order('created_at', { ascending: false });
     if (error) { console.warn('[Diagnostico] XML via portal nao carregado', error.message); return mapa; }
     (data || []).forEach((r) => {
       const k = String(r.fatura_id);
       const atual = mapa.get(k);
-      if (atual) atual.envios += 1;
-      else mapa.set(k, { envios: 1, ultimoEm: r.created_at, por: r.usuario_nome || '' });
+      const tipo = r.acao === ACAO_HISTORICO_NFSE_PORTAL ? 'NFS-e' : 'XML';
+      if (atual) { atual.envios += 1; atual.tipos.add(tipo); } else mapa.set(k, { envios: 1, ultimoEm: r.created_at, por: r.usuario_nome || '', tipos: new Set([tipo]) });
     });
   }
   return mapa;

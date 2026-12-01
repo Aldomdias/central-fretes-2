@@ -2,7 +2,7 @@
 // Escritorios BI, que nas planilhas vinham do "Parametros.xlsx" via Power Query), datas,
 // leitura do arquivo de resultado do SAP e utilitarios de planilha.
 
-import { parseNumeroPlanilha } from '../parseNumeroPlanilha';
+import { parseNumeroPlanilha } from '../parseNumeroPlanilha.js';
 
 const CHAVE_PARAMETROS = 'central_fretes_robo_lancamento_parametros_v1';
 

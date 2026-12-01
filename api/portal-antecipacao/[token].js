@@ -10,12 +10,16 @@
  * GET  /api/portal-antecipacao/<token>?laudo=<id>       -> abre o portal da fatura (/api/portal-fatura/<token>)
  * POST /api/portal-antecipacao/<token>  JSON { acao: 'xmls', faturaId, enviadoPor, arquivos: [{ nome, xml(Base64) }] }
  *      -> por XML: já lançado = OK; não lançado = OMS (mesmo cliente de api/oms-faturas.js) + fila do robô de partidas;
- *         raiz do emitente estranha = recusado. Toda chamada reconfere que a fatura é da transportadora do token.
+ *         raiz do emitente estranha = recusado.
+ * POST /api/portal-antecipacao/<token>  JSON { acao: 'nfse', faturaId, enviadoPor, arquivo: { nome, pdf(Base64) } }
+ *      -> PDF da NFS-e lido no servidor e descartado; cada nota vai para a fila do robô "Lançamento NFS-e" (api/_portalNfse.mjs).
+ * Toda chamada reconfere que a fatura é da transportadora do token.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { DOMParser as XmlDomParser } from '@xmldom/xmldom';
 import { criarClienteOms, dividirXmls, lerConfigOms, OmsError } from '../_omsFreteAudit.mjs';
+import { htmlNfse, processarNfsePdf, resumoNfseTexto, SCRIPT_NFSE, situacoesNfse } from '../_portalNfse.mjs';
 import { carregarGruposRaizComClient, carregarResumoCtesFaturasCore, raizesPorTransportadora } from '../../src/services/resumoCtesFaturasCore.js';
 import { situacaoAuditoria } from '../../src/utils/diagnosticoFaturas.js';
 import { chaveDoXml } from '../../src/utils/chaveCteXml.js';
@@ -218,8 +222,13 @@ function paginaErro(titulo, detalhe) {
 
 const tagCtes = (r) => {
   if (!r) return '<span class="tag">verificando</span>';
-  const falta = r.total - r.lancados;
-  return `<span class="tag ${falta > 0 ? 'falta' : 'ok'}">${r.lancados} de ${r.total} lançados</span>${falta > 0 ? `<div class="ch">faltam ${falta}</div>` : ''}`;
+  const partes = [];
+  if (r.total > 0) {
+    const falta = r.total - r.lancados;
+    partes.push(`<span class="tag ${falta > 0 ? 'falta' : 'ok'}">${r.lancados} de ${r.total} CT-es lançados</span>${falta > 0 ? `<div class="ch">faltam ${falta}</div>` : ''}`);
+  }
+  if (r.nfse > 0) partes.push(`<div><span class="tag info">${r.nfse} NFS-e</span></div>`);
+  return partes.join('') || '<span class="tag">sem documentos</span>';
 };
 
 function tagAuditoria(f, aud) {
@@ -252,11 +261,11 @@ function linhasFaturas(lista, resumos, aud, base, comAcoes) {
       <td>${tagCtes(r)}</td><td>${tagAuditoria(f, aud)}</td><td>${tagConfirmacao(f)}</td>
       <td>${comAcoes ? `<a class="btn" href="${base}?fatura=${encodeURIComponent(f.id)}">Abrir fatura</a>` : `<a class="btn cinza" href="${base}?fatura=${encodeURIComponent(f.id)}">Ver</a>`}</td></tr>`;
   }).join('');
-  return `<div class="tw"><table><thead><tr><th>Fatura</th><th>Emissão</th><th>Vencimento</th><th class="num">Valor</th><th>CT-es</th><th>Auditoria</th><th>Confirmação</th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>`;
+  return `<div class="tw"><table><thead><tr><th>Fatura</th><th>Emissão</th><th>Vencimento</th><th class="num">Valor</th><th>Documentos</th><th>Auditoria</th><th>Confirmação</th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>`;
 }
 
 function paginaLista({ transportadora, blocos, resumos, aud, base, aba }) {
-  const abas = [['aptas', 'Aptas à antecipação', blocos.aptas], ['enviadas', 'Enviadas p/ antecipação', blocos.enviadas], ['antecipadas', 'Já antecipadas', blocos.antecipadas]];
+  const abas = [['aptas', 'Aptas à antecipação (CT-e)', blocos.aptas], ['nfse', 'Faturas de NFS-e', blocos.nfse], ['enviadas', 'Enviadas p/ antecipação', blocos.enviadas], ['antecipadas', 'Já antecipadas', blocos.antecipadas]];
   const atual = abas.find((a) => a[0] === aba) || abas[0];
   const totalApto = blocos.aptas.reduce((s, f) => s + Number(f.valor_fatura || 0), 0);
   const faltam = blocos.aptas.reduce((s, f) => { const r = resumos.get(String(f.id)); return s + (r ? r.total - r.lancados : 0); }, 0);
@@ -269,8 +278,8 @@ function paginaLista({ transportadora, blocos, resumos, aud, base, aba }) {
   </div>
   <div class="abas">${abas.map(([id, rot, l]) => `<a href="${base}?aba=${id}" class="${id === atual[0] ? 'ativa' : ''}">${esc(rot)} (${l.length})</a>`).join('')}</div>
   <div class="sec">
-    ${atual[0] === 'aptas' ? '<div class="box info">Para antecipar, todos os CT-es da fatura precisam estar <b>lançados no SAP</b>. Abra a fatura, veja quais faltam e importe os XMLs originais: os já lançados ficam OK e os que faltam seguem para lançamento. Se houver divergência de auditoria, responda pelo botão <b>Ver laudo / responder auditoria</b> dentro da fatura.</div>' : '<div class="box info">Bloco só para acompanhamento.</div>'}
-    ${linhasFaturas(atual[2], resumos, aud, base, atual[0] === 'aptas')}
+    ${atual[0] === 'nfse' ? '<div class="box info">Faturas com <b>nota fiscal de serviço (NFS-e)</b>. Abra a fatura e envie o <b>PDF original</b> de cada nota: ela é lida na hora e entra direto na fila de lançamento no SAP. O PDF não fica guardado, só os dados da nota.</div>' : atual[0] === 'aptas' ? '<div class="box info">Para antecipar, todos os CT-es da fatura precisam estar <b>lançados no SAP</b>. Abra a fatura, veja quais faltam e importe os XMLs originais: os já lançados ficam OK e os que faltam seguem para lançamento. Se houver divergência de auditoria, responda pelo botão <b>Ver laudo / responder auditoria</b> dentro da fatura.</div>' : '<div class="box info">Bloco só para acompanhamento.</div>'}
+    ${linhasFaturas(atual[2], resumos, aud, base, atual[0] === 'aptas' || atual[0] === 'nfse')}
   </div>`;
   return layout(`Painel de antecipação — ${transportadora.nome}`, corpo, `<p>${esc(transportadora.nome)}</p><p>Atualizado em ${esc(dataHoraBr(new Date()))}</p>`);
 }
@@ -377,18 +386,43 @@ const SCRIPT_UPLOAD = `
   });
 })();`;
 
-function paginaFatura({ transportadora, fatura, resumo, aud, extras, base }) {
+function secaoNfse(fatura, nfse) {
+  return `<div class="sec"><h2>Notas fiscais de serviço (NFS-e) — <span id="nfseTxt">${esc(resumoNfseTexto(nfse))}</span> recebidas</h2>
+    <div class="tw"><table><thead><tr><th>NFS-e</th><th class="num">Valor</th><th>Situação</th></tr></thead><tbody id="corpoNfse">${htmlNfse(nfse)}</tbody></table></div>
+    <div class="upload" style="margin-top:12px">
+      <p style="margin:0 0 8px;font-size:13px;line-height:1.5">Envie o <b>PDF original</b> de cada NFS-e (o arquivo baixado da prefeitura, não uma foto ou impressão escaneada).
+      A nota é lida na hora e entra direto na <b>fila de lançamento</b>: código de imposto e CFOP saem da própria nota. Só são aceitas notas emitidas pelos CNPJs da sua transportadora,
+      com tomador do nosso grupo, que constam nesta fatura e com o mesmo valor. <b>O PDF não fica guardado</b>: depois de lido, só os dados da nota são registrados. Até 3 MB por arquivo; um PDF pode ter várias notas.</p>
+      <form id="frmNfse" data-fatura="${esc(fatura.id)}">
+        <label class="small" for="enviadoPorNfse">Quem está enviando (nome e e-mail) *</label>
+        <input type="text" id="enviadoPorNfse" placeholder="Nome — email@transportadora.com.br" maxlength="200" required>
+        <label class="small" for="pdfsNfse">PDFs das notas</label>
+        <input type="file" id="pdfsNfse" accept=".pdf,application/pdf" multiple>
+        <p><button type="submit" class="btn verde" id="btnNfse">Enviar notas</button></p>
+      </form>
+      <div id="msgNfse"></div><div id="resNfse"></div>
+    </div>
+  </div>
+  <script>${SCRIPT_NFSE}</script>`;
+}
+
+function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse }) {
   const total = resumo?.total || 0; const lancados = resumo?.lancados || 0;
+  const temNfse = Number(resumo?.nfse || 0) > 0;
+  const temCte = total > 0 || !temNfse;
   const corpo = `
   <div class="sec" style="padding-bottom:0"><a href="${base}">← Voltar para as faturas</a></div>
   <div class="resumo">
     <div class="card"><small>Fatura</small><strong>${esc(fatura.numero_fatura || '-')}</strong></div>
     <div class="card"><small>Emissão / vencimento</small><strong>${esc(dataBr(fatura.data_emissao))} · ${esc(dataBr(fatura.data_vencimento))}</strong></div>
     <div class="card"><small>Valor</small><strong>${esc(dinheiro(fatura.valor_fatura))}</strong></div>
-    <div class="card"><small>CT-es lançados no SAP</small><strong id="lancadosTxt" style="color:${total - lancados ? '#b91c1c' : '#065f46'}">${lancados} de ${total}</strong></div>
+    ${temCte
+    ? `<div class="card"><small>CT-es lançados no SAP</small><strong id="lancadosTxt" style="color:${total - lancados ? '#b91c1c' : '#065f46'}">${lancados} de ${total}</strong></div>`
+    : `<div class="card"><small>NFS-e na fatura</small><strong>${resumo.nfse}</strong></div>`}
   </div>
   ${blocoAuditoria(fatura, aud, base)}
-  <div class="sec"><h2>CT-es da fatura</h2>
+  ${temNfse ? secaoNfse(fatura, nfse) : ''}
+  ${temCte ? `<div class="sec"><h2>CT-es da fatura</h2>
     <div class="tw"><table><thead><tr><th>CT-e</th><th class="num">Valor</th><th>SAP</th><th>Andamento</th></tr></thead><tbody id="corpoCtes">${htmlCtes(resumo, extras)}</tbody></table></div>
   </div>
   <div class="sec"><h2>Importar XMLs dos CT-es</h2>
@@ -406,7 +440,7 @@ function paginaFatura({ transportadora, fatura, resumo, aud, extras, base }) {
       <div id="msgXml"></div><div id="resXml"></div>
     </div>
   </div>
-  <script>${SCRIPT_UPLOAD}</script>`;
+  <script>${SCRIPT_UPLOAD}</script>` : ''}`;
   return layout(`Fatura ${fatura.numero_fatura} — ${transportadora.nome}`, corpo, `<p>${esc(transportadora.nome)}</p><p>Fatura ${esc(fatura.numero_fatura || '-')}</p>`);
 }
 
@@ -625,7 +659,8 @@ export default async function handler(req, res) {
           carregarAuditoria(db, [String(fatura.id)]),
         ]);
         const resumo = resumos.get(String(fatura.id));
-        return enviarHtml(res, 200, paginaFatura({ transportadora, fatura, resumo, aud, extras: await extrasCtes(db, resumo), base }));
+        const [extras, nfse] = await Promise.all([extrasCtes(db, resumo), situacoesNfse(db, resumo, raizes)]);
+        return enviarHtml(res, 200, paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse }));
       }
 
       const faturas = (await carregarFaturasDoGrupo(db, raizes)).filter((f) => candidataPortal(f));
@@ -641,9 +676,16 @@ export default async function handler(req, res) {
     if (req.method === 'POST') {
       if (Number(req.headers?.['content-length'] || 0) > LIMITE_CORPO_BYTES) return enviarJson(res, 413, { ok: false, erro: 'Envio grande demais: mande menos arquivos por vez.' });
       const corpo = corpoJson(req);
-      if (corpo.acao !== 'xmls') return enviarJson(res, 400, { ok: false, erro: 'Ação desconhecida.' });
+      if (!['xmls', 'nfse'].includes(corpo.acao)) return enviarJson(res, 400, { ok: false, erro: 'Ação desconhecida.' });
       const enviadoPor = limpar(corpo.enviadoPor, 200);
       if (enviadoPor.length < 3) return enviarJson(res, 400, { ok: false, erro: 'Informe quem está enviando (nome e e-mail).' });
+      if (corpo.acao === 'nfse') {
+        // Reconfere a dona da fatura em TODO POST (o id vem do navegador).
+        const fatura = await carregarFaturaDoGrupo(db, String(corpo.faturaId || ''), raizes);
+        if (!fatura) return enviarJson(res, 403, { ok: false, erro: 'Esta fatura não pertence à sua transportadora.' });
+        const resumo = (await carregarResumoCtesFaturasCore({ client: db, faturaIds: [String(fatura.id)], gruposRaiz: gruposRaizDe(db) })).get(String(fatura.id));
+        return enviarJson(res, 200, await processarNfsePdf(db, { fatura, transportadora, raizes, resumo, arquivo: corpo.arquivo, enviadoPor }));
+      }
       const arquivos = Array.isArray(corpo.arquivos) ? corpo.arquivos : [];
       if (!arquivos.length) return enviarJson(res, 400, { ok: false, erro: 'Nenhum arquivo enviado.' });
       if (arquivos.length > LIMITE_ARQUIVOS_POR_CHAMADA) return enviarJson(res, 400, { ok: false, erro: `No máximo ${LIMITE_ARQUIVOS_POR_CHAMADA} arquivos por envio.` });
