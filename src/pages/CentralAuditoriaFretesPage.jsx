@@ -150,7 +150,9 @@ import { urlBaseApp } from '../utils/urlBaseApp';
 import { enviarLaudoPorEmail } from '../services/laudoEmailService';
 import { ctesSemNfDe, listarFilaAuditorRobo, listarRoboTransportadoras, normNome, ROBO_ENVIO_DIRETO_POR, ROBO_SEM_NF_POR, STATUS_ROBO_AUDITA } from '../services/auditorRoboService';
 import { parseDetalhesCalculoAuditoria, numeroFlexAuditoria, numeroValorNfAuditoria, numeroPesoAuditoria, montarCorrecoesCalculoFatura, escolherMaiorPeso } from '../utils/correcoesCalculoFatura';
-import { ehLinhaNfse } from '../utils/nfseFatura';
+import { conferirNfseLancada, ehLinhaNfse } from '../utils/nfseFatura';
+import { listarLancamentosComFatura } from '../services/robosLancamentosService';
+import { normalizarNumeroFatura } from '../utils/robos/historicoLancamentos';
 import { TIPOS_AJUSTE_TABELA } from '../components/ModalChamadoAmdTabela';
 
 // Abre o detalhe completo de uma fatura por cima da tela atual (sem navegar): carrega a plataforma
@@ -2298,6 +2300,39 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     && !dentroDaToleranciaAuditoria(Number(item.diferenca || 0), toleranciaFatura));
   const semCalculo = detalhes.filter((item) => !Number(item.calculado_frete || 0));
   const linhasNfse = detalhes.filter(ehLinhaNfse);
+  // Fatura so de NFS-e: nao ha CT-e para calcular; o "calculo" e o que foi lancado (NFS-e com MIRO) pelo robo de
+  // Lancamento NFS-e. Quando a soma lancada fecha com o valor cobrado, a fatura pode ser liberada.
+  const soNfse = linhasNfse.length > 0 && linhasNfse.length === detalhes.length;
+  const [confNfse, setConfNfse] = useState(null);
+  const [liberandoNfse, setLiberandoNfse] = useState(false);
+  const [avisoNfse, setAvisoNfse] = useState('');
+  useEffect(() => {
+    if (!soNfse) { setConfNfse(null); return undefined; }
+    let vivo = true;
+    const bruto = String(fatura.numero_fatura || '').trim();
+    const numeros = [...new Set([bruto, normalizarNumeroFatura(bruto)])].filter(Boolean);
+    listarLancamentosComFatura({ numeros })
+      .then(({ registros }) => { if (vivo) setConfNfse(conferirNfseLancada(fatura, linhasNfse.length, (registros || []).filter((r) => r.tipo === 'NFSE'))); })
+      .catch(() => { if (vivo) setConfNfse(null); });
+    return () => { vivo = false; };
+  }, [soNfse, fatura.id, fatura.numero_fatura, fatura.valor_fatura, linhasNfse.length]);
+  const podeLiberarNfse = Boolean(confNfse?.fechou) && STATUS_ROBO_AUDITA.includes(fatura.status);
+  const liberarNfse = async () => {
+    if (!window.confirm(`Liberar a fatura ${fatura.numero_fatura} para pagamento? ${confNfse.texto}`)) return;
+    setLiberandoNfse(true);
+    setAvisoNfse('');
+    try {
+      const core = await import('../utils/auditoriaRoboCore');
+      const r = await core.liberarFaturaNfseRobo(getSupabaseClient(), fatura, confNfse, { usuario: sessao?.nome || sessao?.email || 'auditor', origem: 'tela da fatura' });
+      if (!r.liberada) { setAvisoNfse(r.motivo || 'Nao liberada.'); return; }
+      onState({ ...state, faturas: state.faturas.map((item) => (item.id === fatura.id ? { ...item, status: 'PRONTA_PARA_PAGAMENTO', valor_calculado: confNfse.valor, diferenca: confNfse.diferenca } : item)) });
+      setAvisoNfse('Fatura liberada para pagamento (NFS-e lancada = valor cobrado).');
+    } catch (error) {
+      setAvisoNfse(error.message || String(error));
+    } finally {
+      setLiberandoNfse(false);
+    }
+  };
   const tratativas = state.tratativas.filter((item) => item.fatura_id === fatura.id || item.fatura === fatura.numero_fatura);
   const historico = state.historico.filter((item) => item.fatura_id === fatura.id);
   const faturaSubstituta = fatura.substituida_por_id
@@ -4126,7 +4161,20 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         <div className="hint-box compact" style={{ borderColor: '#5eead4', background: '#f0fdfa', color: '#115e59' }}>
           <strong>Nota fiscal de servico (NFS-e):</strong> {linhasNfse.length === detalhes.length ? 'todos os' : `${linhasNfse.length} de ${detalhes.length}`} documento(s) desta fatura sao NFS-e, nao CT-e
           {' '}(serie {[...new Set(linhasNfse.map((i) => String(i.serie_cte || '').trim().toUpperCase()))].join(', ')}).
-          {' '}NFS-e nao entra na base de CT-e e o robo nao audita: conferir manualmente.
+          {soNfse
+            ? (
+              <div style={{ marginTop: 6 }}>
+                <strong>Conferencia pelo lancamento:</strong> {confNfse ? confNfse.texto : 'carregando o que foi lancado...'}
+                {confNfse?.fechou && !STATUS_ROBO_AUDITA.includes(fatura.status) && <span> Fatura ja saiu da auditoria.</span>}
+                {podeLiberarNfse && (
+                  <button type="button" className="btn-primary audit-small-button" style={{ marginLeft: 10 }} disabled={liberandoNfse} onClick={liberarNfse}>
+                    {liberandoNfse ? 'Liberando...' : 'Liberar: lancado confere com a fatura'}
+                  </button>
+                )}
+                {avisoNfse && <div style={{ marginTop: 4, fontWeight: 600 }}>{avisoNfse}</div>}
+              </div>
+            )
+            : <>{' '}NFS-e nao entra na base de CT-e e o robo nao audita: conferir manualmente.</>}
         </div>
       )}
       {duplicadosRemovidos > 0 && (
@@ -4141,8 +4189,17 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         <>
           <div className="summary-strip">
             <Card label="Valor fatura" value={dinheiro(fatura.valor_fatura)} />
-            <Card label="Valor calculado" value={dinheiro(resumoAuditoriaFatura.calculoAmd)} color="#04a484" detail="CT-es atuais + saldo autorizado" />
-            <Card label="Diferenca" value={dinheiro(diferencaAtualFatura)} color={Number(diferencaAtualFatura) ? '#9b1111' : '#04a484'} detail="Valor da fatura - calculo atual" />
+            {soNfse && confNfse ? (
+              <>
+                <Card label="Valor lancado (NFS-e)" value={dinheiro(confNfse.valor)} color="#04a484" detail={`${confNfse.lancadas} de ${confNfse.esperadas} nota(s) com MIRO`} />
+                <Card label="Diferenca" value={dinheiro(confNfse.diferenca)} color={Math.abs(confNfse.diferenca) > 0.05 ? '#9b1111' : '#04a484'} detail="Valor da fatura - valor lancado" />
+              </>
+            ) : (
+              <>
+                <Card label="Valor calculado" value={dinheiro(resumoAuditoriaFatura.calculoAmd)} color="#04a484" detail="CT-es atuais + saldo autorizado" />
+                <Card label="Diferenca" value={dinheiro(diferencaAtualFatura)} color={Number(diferencaAtualFatura) ? '#9b1111' : '#04a484'} detail="Valor da fatura - calculo atual" />
+              </>
+            )}
             <Card label="Quantidade CT-es" value={fatura.ctes_totais || detalhes.length} />
             <Card
               label="Confirmacao do transportador"

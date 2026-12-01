@@ -24,6 +24,49 @@ const LIMITE_BLOCO_MS = Number(process.env.ROBO_LIMITE_BLOCO_MS) || 75000; // bl
 const MAX_ENCADEAMENTO = 40; // chamadas seguidas (cada uma continua de onde a outra parou)
 const MAX_FATURAS = 60;
 const MAX_REAVALIAR = 15;
+// Mesma regra de src/utils/nfseFatura.js (ehLinhaNfse): sem chave de 44 digitos e serie de NFS-e (SPN, CWN... ou OS).
+const ehLinhaNfse = (item = {}) => {
+  if (String(item.chave_cte || '').replace(/\D/g, '').length === 44) return false;
+  const serie = String(item.serie_cte || '').trim().toUpperCase();
+  return /^[A-Z]{2}N$/.test(serie) || serie === 'OS';
+};
+const MAX_NFSE_LIBERAR = 40;
+
+// Faturas so de NFS-e em auditoria, de QUALQUER transportadora (nao so as ativas no robo): quando as notas lancadas
+// (MIRO) somam o valor da fatura, libera para pagamento. O lancamento faz o papel do calculo. Devolve as liberadas.
+async function liberarNfseFechadas(core, db, porId, inicio) {
+  const { data: linhas, error } = await core.buscarTodasPaginas((de, ate) => db.from('fatura_detalhes')
+    .select('fatura_id,serie_cte,chave_cte,faturas!inner(status)')
+    .eq('excluido_da_versao', false).in('faturas.status', core.STATUS_ROBO_AUDITA)
+    .or('serie_cte.ilike.__n,serie_cte.ilike.os').order('fatura_id').range(de, ate));
+  if (error) throw new Error(`NFS-e em auditoria: ${error.message}`);
+  const ids = [...new Set((linhas || []).filter(ehLinhaNfse).map((l) => String(l.fatura_id)))].filter((id) => porId.has(id));
+  const liberadas = [];
+  for (let i = 0; i < ids.length && liberadas.length < MAX_NFSE_LIBERAR; i += 100) {
+    if (Date.now() - inicio > ORCAMENTO_MS / 4) break;
+    const lote = ids.slice(i, i + 100);
+    // eslint-disable-next-line no-await-in-loop
+    const { data: dets, error: erroDets } = await db.from('fatura_detalhes').select('fatura_id,serie_cte,chave_cte')
+      .eq('excluido_da_versao', false).in('fatura_id', lote).limit(20000);
+    if (erroDets) throw new Error(`Documentos das faturas de NFS-e: ${erroDets.message}`);
+    const porFatura = new Map();
+    (dets || []).forEach((d) => porFatura.set(String(d.fatura_id), [...(porFatura.get(String(d.fatura_id)) || []), d]));
+    for (const id of lote) {
+      const docs = porFatura.get(id) || [];
+      if (!docs.length || !docs.every(ehLinhaNfse)) continue; // fatura mista (CT-e + NFS-e) segue o fluxo normal
+      const f = porId.get(id);
+      // eslint-disable-next-line no-await-in-loop
+      const conf = await core.conferirNfseLancadaRobo(db, f, docs.length);
+      if (!conf.fechou) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const r = await core.liberarFaturaNfseRobo(db, f, conf, { usuario: 'Robo (automatico)', origem: 'automatico - NFS-e lancada' });
+      if (r.liberada) liberadas.push({ f, conf });
+      if (liberadas.length >= MAX_NFSE_LIBERAR) break;
+    }
+  }
+  return liberadas;
+}
+
 const norm = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 export const config = { maxDuration: 300 };
@@ -108,7 +151,13 @@ export default async function handler(req, res) {
         if (x?.tipo === 'nao_concluiu' && x.fatura_id) tentativas.set(String(x.fatura_id), (tentativas.get(String(x.fatura_id)) || 0) + 1);
       }));
     } catch { /* sem historico: ordem por data */ }
+    // Antes da fila normal: NFS-e lancada que fecha com a fatura e liberada direto (falha aqui nao para o robo).
+    let nfseLiberadas = [];
+    let erroNfse = '';
+    try { nfseLiberadas = await liberarNfseFechadas(core, db, porId, inicio); } catch (e) { erroNfse = `Liberacao de NFS-e: ${e.message || e}`; }
+    const idsNfseLiberadas = new Set(nfseLiberadas.map(({ f }) => String(f.id)));
     const novas = (faturas || [])
+      .filter((f) => !idsNfseLiberadas.has(String(f.id)))
       .filter((f) => ativas.has(norm(f.transportadora)))
       .filter((f) => core.dataEntradaFatura(f) >= core.dataInicioRobo(ativas.get(norm(f.transportadora))))
       .filter((f) => !jaFeitas.has(String(f.id)))
@@ -120,7 +169,7 @@ export default async function handler(req, res) {
     // (calculo concluido, entrega comprovada) vao sozinhos para a gestao. Os mais antigos primeiro.
     const reavaliar = (feitas || [])
       .filter((e) => !e.acao_executada && [core.DECISAO.REVISAO_AUDITOR, core.DECISAO.ENVIAR_LAUDO].includes(e.decisao))
-      .filter((e) => porId.has(String(e.fatura_id)) && ativas.has(norm(porId.get(String(e.fatura_id)).transportadora)))
+      .filter((e) => porId.has(String(e.fatura_id)) && !idsNfseLiberadas.has(String(e.fatura_id)) && ativas.has(norm(porId.get(String(e.fatura_id)).transportadora)))
       // Laudo ja lancado no ERP / pago por fora: nao reavalia (aparece em "Tratadas fora do robo").
       .filter((e) => !core.laudoResolvidoFora(e, porId.get(String(e.fatura_id))))
       .sort((a, b) => String(a.reavaliado_em || a.executado_em).localeCompare(String(b.reavaliado_em || b.executado_em)))
@@ -144,8 +193,11 @@ export default async function handler(req, res) {
     let estourouTempo = false;
     let progressou = false;
     let emperrada = false; // uma fatura nova nao coube no tempo (a proxima chamada pula para as outras)
-    const erros = [];
-    const resumoFaturas = []; // para o historico de execucoes
+    const erros = erroNfse ? [erroNfse] : [];
+    const resumoFaturas = nfseLiberadas.map(({ f, conf }) => ({
+      numero: f.numero_fatura, transportadora: f.transportadora, tipo: 'nfse_liberada',
+      decisao: 'NFSE_LANCADA', enviada: true, valor_descontar: 0, motivo: String(conf.texto || '').slice(0, 220),
+    })); // para o historico de execucoes
     let laudos = 0;
     let revisar = 0;
     const fila = [
