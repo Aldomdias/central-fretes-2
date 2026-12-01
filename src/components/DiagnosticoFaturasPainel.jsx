@@ -3,7 +3,7 @@ import { carregarPlataformaAuditoria, reauditarFatura, vincularChavesDetalhesPor
 import { carregarDetalhesFaturaSupabase } from '../services/lotacaoSupabaseService';
 import { carregarEnviosOmsPorFatura, liberarFaturaNoOms } from '../services/omsFaturasEnvioService';
 import AlertaBloqueioOms from './AlertaBloqueioOms';
-import { carregarResumoCtesFaturas, carregarUltimaImportacaoSap, marcarAgrupamentoManual, limparCacheGruposCnpj, marcarAjusteFenix, marcarBaixadas, marcarCanceladas, marcarEncaminhamentoFinanceiro, marcarEnviadaAntecipacao, marcarPrevisaoPagamento, TIPOS_ENCAMINHAMENTO, marcarSubstituidasDuplicadas } from '../services/diagnosticoFaturasService';
+import { carregarPendenciasExternas, carregarResumoCtesFaturas, carregarUltimaImportacaoSap, marcarAgrupamentoManual, limparCacheGruposCnpj, marcarAjusteFenix, marcarBaixadas, marcarCanceladas, marcarEncaminhamentoFinanceiro, marcarEnviadaAntecipacao, marcarPrevisaoPagamento, TIPOS_ENCAMINHAMENTO, marcarSubstituidasDuplicadas } from '../services/diagnosticoFaturasService';
 import { carregarCadastroPorRaiz } from '../services/transportadoraCnpjsService';
 import { aoMudarFornecedoresCompras, formatarCnpj } from '../services/fornecedoresComprasService';
 import FornecedoresComprasCadastro from './FornecedoresComprasCadastro';
@@ -18,6 +18,8 @@ import {
   criarUnificadorAuditores,
   detectarDuplicadas,
   etapaFenix,
+  etapaPendencia,
+  ROTULO_ETAPA_PENDENCIA,
   FAIXAS_A_VENCER,
   faixaDaLinha,
   aptaAntecipacao,
@@ -101,6 +103,8 @@ const ROTULO_ENVIO_ERP = { NAO_ENVIADA: 'Não enviada', COM_PARTIDA: 'Enviada co
 const cacheCtes = new Map();
 // Ultimo envio ao OMS por fatura (null = sem envio). Carregado de uma vez, sem esperar as partidas dos CT-es.
 const cacheOms = new Map();
+// Pendencias fora da auditoria (fila de Suprimentos/Transporte, respostas do fornecedor sem validar) por fatura.
+const cachePend = new Map();
 // Contagem exata de CT-es calculados (mesma da tela da fatura), so das faturas que dizem estar 100% auditadas.
 const cacheAuditoria = new Map();
 const STATUS_SEM_CONFERENCIA = new Set(['PRONTA_PARA_PAGAMENTO', 'LIBERADA_COM_DESCONTO', 'ENVIADA_AO_FINANCEIRO', 'TRATADA', 'AGUARDANDO_APROVACAO_GESTAO', 'AGUARDANDO_TRANSPORTADORA', 'AGUARDANDO_NOVA_FATURA', 'CANCELADA', 'SUBSTITUIDA']);
@@ -150,6 +154,7 @@ const COLUNAS = [
   { id: 'oms', titulo: 'OMS/SAP', valor: (l) => ROTULO_OMS[situacaoOms(l)] || '' },
   { id: 'pagamento', titulo: 'Pagamento', valor: textoPagamentoLinha },
   { id: 'auditor', titulo: 'Auditor', valor: (l) => l.auditor || '' },
+  { id: 'etapa', titulo: 'Parada em', valor: (l) => ROTULO_ETAPA_PENDENCIA[etapaPendencia(l)] || '' },
   { id: 'acao', titulo: 'Próxima ação', valor: proximaAcao },
 ];
 
@@ -452,9 +457,22 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
     return () => { ativo = false; };
   }, [faturasBase, recarga]);
 
+  const [versaoPend, setVersaoPend] = useState(0);
+  useEffect(() => {
+    if (cachePend.recarga !== recarga) { cachePend.clear(); cachePend.recarga = recarga; }
+    const faltam = faturasBase.filter((f) => !cachePend.has(String(f.id))).map((f) => f.id);
+    if (!faltam.length) return undefined;
+    let ativo = true;
+    carregarPendenciasExternas(faltam).catch(() => new Map()).then((mapa) => {
+      faltam.forEach((id) => cachePend.set(String(id), mapa.get(String(id)) || null));
+      if (ativo) setVersaoPend((v) => v + 1);
+    });
+    return () => { ativo = false; };
+  }, [faturasBase, recarga]);
+
   const linhas = useMemo(
-    () => linhasBase.map((l) => (l.fatura ? { ...l, fatura: auditoriaDaLinha(l.fatura), ctes: cacheCtes.get(String(l.fatura.id))?.resumo, oms: cacheOms.get(String(l.fatura.id)) || null, duplicada: duplicadas.get(l.fatura.id), auditor: unificador.nome(l.fatura) } : l)),
-    [linhasBase, versaoCtes, versaoOms, versaoAud, duplicadas, unificador],
+    () => linhasBase.map((l) => (l.fatura ? { ...l, fatura: auditoriaDaLinha(l.fatura), ctes: cacheCtes.get(String(l.fatura.id))?.resumo, oms: cacheOms.get(String(l.fatura.id)) || null, pend: cachePend.get(String(l.fatura.id)) || null, duplicada: duplicadas.get(l.fatura.id), auditor: unificador.nome(l.fatura) } : l)),
+    [linhasBase, versaoCtes, versaoOms, versaoAud, versaoPend, duplicadas, unificador],
   );
 
   const opcoes = useMemo(() => {
@@ -1057,7 +1075,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
           { titulo: 'Fatura lançada', largura: 10, tipo: 'centro' }, { titulo: 'Partida', largura: 14 }, { titulo: 'Lançamento financeiro', largura: 14 }, { titulo: 'Enviado ERP', largura: 12, tipo: 'data' }, { titulo: 'Situação envio ERP', largura: 22 },
           { titulo: 'CT-es com partida', largura: 10, tipo: 'inteiro' }, { titulo: 'CT-es sem partida', largura: 10, tipo: 'inteiro' }, { titulo: 'Valor sem partida', largura: 16, tipo: 'moeda' },
           { titulo: 'Id do OMS', largura: 26 }, { titulo: 'Situação OMS/SAP', largura: 26 }, { titulo: 'Enviada ao OMS em', largura: 18 }, { titulo: 'Enviada ao OMS por', largura: 22 }, { titulo: 'Resultado do envio OMS', largura: 22 }, { titulo: 'Pendência para o SAP', largura: 50 },
-          { titulo: 'Pagamento', largura: 18 }, { titulo: 'Data pagamento', largura: 12, tipo: 'data' }, { titulo: 'Valor pago', largura: 16, tipo: 'moeda' }, { titulo: 'Auditor', largura: 26 }, { titulo: 'Próxima ação', largura: 28 }, { titulo: 'Agrupamento manual', largura: 20 }, { titulo: 'Marcado por', largura: 22 },
+          { titulo: 'Pagamento', largura: 18 }, { titulo: 'Data pagamento', largura: 12, tipo: 'data' }, { titulo: 'Valor pago', largura: 16, tipo: 'moeda' }, { titulo: 'Auditor', largura: 26 }, { titulo: 'Parada em', largura: 30 }, { titulo: 'Próxima ação', largura: 28 }, { titulo: 'Agrupamento manual', largura: 20 }, { titulo: 'Marcado por', largura: 22 },
           { titulo: 'Ajuste Fênix', largura: 30 }, { titulo: 'Enviado Fênix em', largura: 12, tipo: 'data' }, { titulo: 'Enviado Fênix por', largura: 22 }, { titulo: 'Retorno Fênix em', largura: 12, tipo: 'data' }, { titulo: 'Observação', largura: 34 },
         ],
         linhas: resultado.map((l) => {
@@ -1070,7 +1088,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
             resultadoAuditoria(f)?.rotulo || '', f ? resultadoAuditoria(f).diferenca : '', resultadoAuditoria(f)?.motivo || '',
             f ? (faturaLancada(f) ? 'Sim' : 'Não') : '', f?.partida || '', f?.lancamento_financeiro || '', f?.data_envio_erp || '', f ? ROTULO_ENVIO_ERP[situacaoEnvioErp(l)] : '', l.ctes ? l.ctes.lancados : '', l.ctes ? l.ctes.semPartida.length : '', l.ctes ? l.ctes.valorSemPartida : '',
             f?.oms_invoice_id || '', ROTULO_OMS[situacaoOms(l)] || '', dataHoraBr(l.oms?.created_at), l.oms?.enviado_por || '', ROTULO_RESULTADO_ENVIO_OMS[resultadoEnvioOms(l.oms, l.fatura)] || '', situacaoOms(l) === 'BLOQUEADA_PARTIDA' ? aptidaoEnvioSap(l.ctes).mensagem : '',
-            textoPagamentoLinha(l), f?.data_pagamento || '', f?.valor_pago != null ? Number(f.valor_pago) : '', f ? l.auditor : '', proximaAcao(l),
+            textoPagamentoLinha(l), f?.data_pagamento || '', f?.valor_pago != null ? Number(f.valor_pago) : '', f ? l.auditor : '', ROTULO_ETAPA_PENDENCIA[etapaPendencia(l)] || '', proximaAcao(l),
             agrupamentoManual(f) ? (faturaLancada(f) ? 'Já agrupada' : 'A enviar') : '', agrupamentoManual(f) ? (f.agrupamento_manual_por || '') : '',
             ROTULO_ETAPA_FENIX[etapaFenix(l)] || '', f?.fenix_enviado_em ? String(f.fenix_enviado_em).slice(0, 10) : '', f?.fenix_enviado_por || '', f?.fenix_retorno_em ? String(f.fenix_retorno_em).slice(0, 10) : '',
             observacao,
@@ -1684,6 +1702,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
                         })()}</td>
                         <td style={{ color: COR_PAGAMENTO[textoPagamentoLinha(l)], fontWeight: 600 }}>{textoPagamentoLinha(l)}</td>
                         <td title={f && f.auditor_nome && f.auditor_nome.trim() !== l.auditor ? `Gravado como: ${f.auditor_nome}` : undefined}>{f ? l.auditor : '-'}</td>
+                        <td style={{ fontSize: 12, fontWeight: 600, color: { RESPOSTA_FORNECEDOR: '#c2410c', FORNECEDOR: '#b78700', SUPRIMENTOS: '#7c3aed', TRANSPORTE: '#315ee7', GESTAO: '#9153F0', AUDITORIA: '#9b1111', LANCAMENTO: '#0f766e', PAGAMENTO: '#14733b' }[etapaPendencia(l)] || '#64748b' }}>{ROTULO_ETAPA_PENDENCIA[etapaPendencia(l)] || '-'}</td>
                         <td>{proximaAcao(l)}</td>
                       </tr>
                     );

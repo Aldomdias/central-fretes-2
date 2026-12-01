@@ -3735,3 +3735,137 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
 .menu-rapido-estrela.on { color: #d4a106; }
 .menu-rapido-vazio { padding: 16px 10px; color: var(--muted); font-size: 13px; }
 .menu-rapido-rodape { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--border-soft, var(--border)); color: var(--muted); font-size: 11px; }
+
+/* ===== TEMA ESCURO: revisao de contraste ===== */
+  /* Contraste global: nada pode ficar apagado no tema escuro */
+  :root[data-theme="escuro"] { color-scheme: dark; --text: #f1f5ff; --muted: #b8c4dc; --panel-soft: #1e2840; --border: #3d4b6b; --border-soft: #32405d; }
+  :root[data-theme="escuro"] body, :root[data-theme="escuro"] .app-content, :root[data-theme="escuro"] .page-shell { color: var(--text); }
+  :root[data-theme="escuro"] .app-content :is(.panel-card,.table-card,.summary-card,.hint-box,.audit-card,.workspace-card,.modal,[class*="modal-content"],[class*="modal-card"],.menu-rapido) { background-color: var(--panel); color: var(--text); border-color: var(--border); }
+  :root[data-theme="escuro"] .hint-box, :root[data-theme="escuro"] .summary-card, :root[data-theme="escuro"] .table-card thead th, :root[data-theme="escuro"] .sim-analise-tabela th { background: var(--panel-soft); color: var(--text); }
+  :root[data-theme="escuro"] .table-card td, :root[data-theme="escuro"] .table-card th, :root[data-theme="escuro"] .sim-analise-tabela td, :root[data-theme="escuro"] .sim-analise-tabela th { color: var(--text); border-color: var(--border-soft); }
+  :root[data-theme="escuro"] .table-card tbody tr:hover td, :root[data-theme="escuro"] .sim-analise-tabela tbody tr:hover td { background: rgba(148,163,184,.10); }
+  :root[data-theme="escuro"] :is(input,select,textarea,.input-busca,.search-input,.field input,.field select,.field textarea) { background: #0f1729; color: #f1f5ff; border-color: var(--border); }
+  :root[data-theme="escuro"] :is(input,textarea)::placeholder { color: #8d9bb8; opacity: 1; }
+  :root[data-theme="escuro"] select option { background: #0f1729; color: #f1f5ff; }
+  :root[data-theme="escuro"] .btn-secondary { background: var(--panel-soft); color: var(--text); border-color: var(--border); }
+  :root[data-theme="escuro"] .link-button, :root[data-theme="escuro"] .app-content a:not(.btn-primary) { color: #8fb4ff; }
+  :root[data-theme="escuro"] .error-text { color: #ff9b9b; }
+  /* Textos com cor escura fixa (inline) viram claros, exceto quando ha fundo proprio */
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(15, 23, 42)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(51, 65, 85)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(71, 85, 105)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(7, 29, 73)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(7, 27, 73)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(6, 24, 61)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(15, 35, 71)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(102, 102, 102)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(102, 112, 133)"]:not([style*="background"]) { color: #e2e8f5 !important; }
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(100, 116, 139)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(148, 163, 184)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(136, 136, 136)"]:not([style*="background"]) { color: #b8c4dc !important; }
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(185, 28, 28)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(220, 38, 38)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(155, 17, 17)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(153, 27, 27)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(193, 18, 31)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(192, 57, 43)"]:not([style*="background"]) { color: #ff8f8f !important; }
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(22, 101, 52)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(21, 128, 61)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(20, 115, 59)"]:not([style*="background"]) { color: #6ee7a0 !important; }
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(180, 83, 9)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(146, 64, 14)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(154, 52, 18)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(194, 65, 12)"]:not([style*="background"]) { color: #fbbf5a !important; }
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(29, 78, 216)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(30, 58, 138)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(49, 94, 231)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(37, 99, 235)"]:not([style*="background"]),
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(55, 48, 163)"]:not([style*="background"]) { color: #8fb4ff !important; }
+  :root[data-theme="escuro"] .app-content [style*="color: rgb(124, 58, 237)"]:not([style*="background"]) { color: #c4a5ff !important; }
+  /* Elementos com fundo claro proprio mantem texto escuro legivel */
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(255, 255, 255)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(248, 250, 252)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(241, 245, 249)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(226, 232, 240)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(239, 246, 255)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(254, 243, 199)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(220, 252, 231)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(254, 226, 226)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(255, 247, 237)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(240, 253, 244)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(255, 251, 235)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(254, 242, 242)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(219, 234, 254)"],
+  :root[data-theme="escuro"] .app-content [style*="background: rgb(238, 242, 255)"] { color: #0f172a; }
+  /* Icones: sempre visiveis */
+  :root[data-theme="escuro"] .sidebar-app .nav-icon, :root[data-theme="escuro"] .sidebar-app .nav-icon-svg { color: rgba(255,255,255,.85); stroke: currentColor; opacity: 1; }
+  :root[data-theme="escuro"] .sidebar-app .nav-item { color: rgba(255,255,255,.78); }
+  :root[data-theme="escuro"] .sidebar-app .nav-item:hover, :root[data-theme="escuro"] .sidebar-app .nav-item.active { color: #fff; }
+  :root[data-theme="escuro"] .app-content svg:not([fill]):not([class*="chart"]) { color: inherit; }
+@media (prefers-color-scheme: dark) {
+  /* Contraste global: nada pode ficar apagado no tema escuro */
+  :root[data-theme="automatico"] { color-scheme: dark; --text: #f1f5ff; --muted: #b8c4dc; --panel-soft: #1e2840; --border: #3d4b6b; --border-soft: #32405d; }
+  :root[data-theme="automatico"] body, :root[data-theme="automatico"] .app-content, :root[data-theme="automatico"] .page-shell { color: var(--text); }
+  :root[data-theme="automatico"] .app-content :is(.panel-card,.table-card,.summary-card,.hint-box,.audit-card,.workspace-card,.modal,[class*="modal-content"],[class*="modal-card"],.menu-rapido) { background-color: var(--panel); color: var(--text); border-color: var(--border); }
+  :root[data-theme="automatico"] .hint-box, :root[data-theme="automatico"] .summary-card, :root[data-theme="automatico"] .table-card thead th, :root[data-theme="automatico"] .sim-analise-tabela th { background: var(--panel-soft); color: var(--text); }
+  :root[data-theme="automatico"] .table-card td, :root[data-theme="automatico"] .table-card th, :root[data-theme="automatico"] .sim-analise-tabela td, :root[data-theme="automatico"] .sim-analise-tabela th { color: var(--text); border-color: var(--border-soft); }
+  :root[data-theme="automatico"] .table-card tbody tr:hover td, :root[data-theme="automatico"] .sim-analise-tabela tbody tr:hover td { background: rgba(148,163,184,.10); }
+  :root[data-theme="automatico"] :is(input,select,textarea,.input-busca,.search-input,.field input,.field select,.field textarea) { background: #0f1729; color: #f1f5ff; border-color: var(--border); }
+  :root[data-theme="automatico"] :is(input,textarea)::placeholder { color: #8d9bb8; opacity: 1; }
+  :root[data-theme="automatico"] select option { background: #0f1729; color: #f1f5ff; }
+  :root[data-theme="automatico"] .btn-secondary { background: var(--panel-soft); color: var(--text); border-color: var(--border); }
+  :root[data-theme="automatico"] .link-button, :root[data-theme="automatico"] .app-content a:not(.btn-primary) { color: #8fb4ff; }
+  :root[data-theme="automatico"] .error-text { color: #ff9b9b; }
+  /* Textos com cor escura fixa (inline) viram claros, exceto quando ha fundo proprio */
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(15, 23, 42)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(51, 65, 85)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(71, 85, 105)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(7, 29, 73)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(7, 27, 73)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(6, 24, 61)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(15, 35, 71)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(102, 102, 102)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(102, 112, 133)"]:not([style*="background"]) { color: #e2e8f5 !important; }
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(100, 116, 139)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(148, 163, 184)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(136, 136, 136)"]:not([style*="background"]) { color: #b8c4dc !important; }
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(185, 28, 28)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(220, 38, 38)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(155, 17, 17)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(153, 27, 27)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(193, 18, 31)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(192, 57, 43)"]:not([style*="background"]) { color: #ff8f8f !important; }
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(22, 101, 52)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(21, 128, 61)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(20, 115, 59)"]:not([style*="background"]) { color: #6ee7a0 !important; }
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(180, 83, 9)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(146, 64, 14)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(154, 52, 18)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(194, 65, 12)"]:not([style*="background"]) { color: #fbbf5a !important; }
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(29, 78, 216)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(30, 58, 138)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(49, 94, 231)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(37, 99, 235)"]:not([style*="background"]),
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(55, 48, 163)"]:not([style*="background"]) { color: #8fb4ff !important; }
+  :root[data-theme="automatico"] .app-content [style*="color: rgb(124, 58, 237)"]:not([style*="background"]) { color: #c4a5ff !important; }
+  /* Elementos com fundo claro proprio mantem texto escuro legivel */
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(255, 255, 255)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(248, 250, 252)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(241, 245, 249)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(226, 232, 240)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(239, 246, 255)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(254, 243, 199)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(220, 252, 231)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(254, 226, 226)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(255, 247, 237)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(240, 253, 244)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(255, 251, 235)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(254, 242, 242)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(219, 234, 254)"],
+  :root[data-theme="automatico"] .app-content [style*="background: rgb(238, 242, 255)"] { color: #0f172a; }
+  /* Icones: sempre visiveis */
+  :root[data-theme="automatico"] .sidebar-app .nav-icon, :root[data-theme="automatico"] .sidebar-app .nav-icon-svg { color: rgba(255,255,255,.85); stroke: currentColor; opacity: 1; }
+  :root[data-theme="automatico"] .sidebar-app .nav-item { color: rgba(255,255,255,.78); }
+  :root[data-theme="automatico"] .sidebar-app .nav-item:hover, :root[data-theme="automatico"] .sidebar-app .nav-item.active { color: #fff; }
+  :root[data-theme="automatico"] .app-content svg:not([fill]):not([class*="chart"]) { color: inherit; }
+}

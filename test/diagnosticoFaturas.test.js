@@ -536,3 +536,22 @@ test('baixada no saneamento sai de em aberto/vencidas e fica so no card Baixados
   const linhas = montarLinhasDiagnostico({ faturas: [antiga], todos: true });
   assert.equal(linhas.length, 1);
 });
+
+test('etapaPendencia: diz onde a fatura em aberto esta parada', async () => {
+  const { etapaPendencia, proximaAcao } = await import('../src/utils/diagnosticoFaturas.js');
+  const base = { id: 'f1', status: 'PENDENTE', ctes_totais: 10, ctes_auditados: 10 };
+  const linha = (fatura, pend = null) => ({ fatura: { ...base, ...fatura }, pend });
+  assert.equal(etapaPendencia(linha({}, null)), 'AUDITORIA');
+  assert.equal(etapaPendencia(linha({ confirmacao_transportador_status: 'ENVIADO' })), 'FORNECEDOR');
+  assert.equal(etapaPendencia(linha({ confirmacao_transportador_status: 'CONTESTADO' })), 'RESPOSTA_FORNECEDOR');
+  assert.equal(etapaPendencia(linha({ confirmacao_transportador_status: 'ENVIADO' }, { respostasPendentes: 3 })), 'RESPOSTA_FORNECEDOR');
+  assert.match(proximaAcao(linha({ confirmacao_transportador_status: 'ENVIADO' }, { respostasPendentes: 3 })), /Validar resposta do fornecedor \(3 resposta/);
+  assert.equal(etapaPendencia(linha({}, { suprimentos: 2 })), 'SUPRIMENTOS');
+  assert.equal(etapaPendencia(linha({}, { transporte: 1 })), 'TRANSPORTE');
+  assert.equal(etapaPendencia(linha({ status: 'AGUARDANDO_APROVACAO_GESTAO' })), 'GESTAO');
+  assert.equal(etapaPendencia(linha({ status: 'AGUARDANDO_NOVA_FATURA' })), 'NOVA_FATURA');
+  assert.equal(etapaPendencia(linha({ status: 'PRONTA_PARA_PAGAMENTO' }, { suprimentos: 2 })), 'LANCAMENTO');
+  assert.equal(etapaPendencia(linha({ status: 'PRONTA_PARA_PAGAMENTO', partida: '5100001' })), 'PAGAMENTO');
+  assert.equal(etapaPendencia(linha({ status: 'PAGA' })), '');
+  assert.equal(etapaPendencia(linha({ status: 'CANCELADA' })), '');
+});

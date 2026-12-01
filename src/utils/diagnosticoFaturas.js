@@ -195,6 +195,14 @@ export function montarLinhasDiagnostico({ itens = [], faturas = [], transportado
   return linhas;
 }
 
+// Nome sem sufixo societario nem pontuacao: "Transportadora Fabris Ltda." -> "TRANSPORTADORA FABRIS".
+const SUFIXOS_SOCIETARIOS = new Set(['LTDA', 'LTD', 'SA', 'S', 'A', 'ME', 'EPP', 'EIRELI', 'MEI', 'CIA', 'E', 'FILIAL', 'MATRIZ']);
+export function nucleoNomeTransportadora(nome) {
+  const palavras = norm(nome).replace(/[^A-Z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  while (palavras.length > 1 && SUFIXOS_SOCIETARIOS.has(palavras[palavras.length - 1])) palavras.pop();
+  return palavras.join(' ');
+}
+
 // ---- Uma transportadora so, mesmo com nomes e CNPJs diferentes nas faturas ----
 // cadastroPorRaiz: Map(raiz -> { id, nome }) do cadastro (CNPJ principal, origens e CNPJs adicionais).
 // Chave da fatura: transportadora do cadastro dona da raiz; sem cadastro, a propria raiz; sem CNPJ, o nome.
@@ -207,26 +215,36 @@ export function criarAgrupadorTransportadoras(faturas = [], cadastroPorRaiz = ne
   // Fatura sem CNPJ vai para o grupo de quem usa o mesmo nome.
   const chavePorNome = new Map();
   faturas.forEach((f) => { const c = chaveBruta(f); const n = norm(f.transportadora); if (c && n && !chavePorNome.has(n)) chavePorNome.set(n, c); });
-  const chaveDaFatura = (f) => chaveBruta(f) || chavePorNome.get(norm(f.transportadora)) || `N:${norm(f.transportadora)}`;
-  const nomesPorChave = new Map();
+  const chaveInicial = (f) => chaveBruta(f) || chavePorNome.get(norm(f.transportadora)) || `N:${norm(f.transportadora)}`;
   const nomeCadastro = new Map([...cadastroPorRaiz.values()].map((t) => [`T:${t.id}`, String(t.nome || '').trim()]));
-  faturas.forEach((f) => {
-    const nome = String(f.transportadora || '').trim();
-    if (!nome) return;
-    const c = chaveDaFatura(f);
-    if (!nomesPorChave.has(c)) nomesPorChave.set(c, new Map());
-    nomesPorChave.get(c).set(nome, (nomesPorChave.get(c).get(nome) || 0) + 1);
-  });
+  const contarNomes = (chaveFn) => {
+    const mapa = new Map();
+    faturas.forEach((f) => {
+      const nome = String(f.transportadora || '').trim();
+      if (!nome) return;
+      const c = chaveFn(f);
+      if (!mapa.has(c)) mapa.set(c, new Map());
+      mapa.get(c).set(nome, (mapa.get(c).get(nome) || 0) + 1);
+    });
+    return mapa;
+  };
+  const rotuloDoGrupo = (c, nomes) => nomeCadastro.get(c) || [...nomes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+  // Grupos (CNPJs/cadastros diferentes) com o mesmo nome a menos de LTDA, S/A, ME, EIRELI... viram um so,
+  // senao "TRANSPORTADORA FABRIS" e "TRANSPORTADORA FABRIS LTDA" dividem as informacoes.
+  const iniciais = contarNomes(chaveInicial);
+  const totalDe = (nomes) => [...nomes.values()].reduce((s, n) => s + n, 0);
+  const grupoPorNucleo = new Map();
+  [...iniciais].sort((a, b) => (b[0].startsWith('T:') - a[0].startsWith('T:')) || totalDe(b[1]) - totalDe(a[1]))
+    .forEach(([c, nomes]) => {
+      const nucleo = nucleoNomeTransportadora(rotuloDoGrupo(c, nomes));
+      if (nucleo && !grupoPorNucleo.has(nucleo)) grupoPorNucleo.set(nucleo, c);
+    });
+  const chaveFinal = new Map();
+  iniciais.forEach((nomes, c) => { chaveFinal.set(c, grupoPorNucleo.get(nucleoNomeTransportadora(rotuloDoGrupo(c, nomes))) || c); });
+  const chaveDaFatura = (f) => { const c = chaveInicial(f); return chaveFinal.get(c) || c; };
+  const nomesPorChave = contarNomes(chaveDaFatura);
   const rotulos = new Map();
-  const usados = new Map();
-  nomesPorChave.forEach((nomes, c) => {
-    const maisUsado = [...nomes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
-    const rotulo = nomeCadastro.get(c) || maisUsado;
-    rotulos.set(c, rotulo);
-    usados.set(norm(rotulo), [...(usados.get(norm(rotulo)) || []), c]);
-  });
-  // Dois grupos com o mesmo nome (raizes sem cadastro): diferencia pela raiz.
-  usados.forEach((chaves) => { if (chaves.length > 1) chaves.forEach((c) => { if (c.startsWith('R:')) rotulos.set(c, `${rotulos.get(c)} (${c.slice(2)})`); }); });
+  nomesPorChave.forEach((nomes, c) => { rotulos.set(c, rotuloDoGrupo(c, nomes)); });
   const opcoes = [...rotulos].map(([chave, rotulo]) => ({ chave, rotulo, nomes: [...nomesPorChave.get(chave).keys()] }))
     .sort((a, b) => a.rotulo.localeCompare(b.rotulo, 'pt-BR'));
   const chavePorRotulo = new Map(opcoes.map((o) => [norm(o.rotulo), o.chave]));
@@ -300,7 +318,8 @@ export function situacaoAuditoria(f) {
   if (inativa(f)) return 'CANCELADA';
   if (String(f.status || '').startsWith('PAGA') || STATUS_LIBERADAS.has(f.status)) return 'LIBERADA';
   if (f.status === 'AGUARDANDO_APROVACAO_GESTAO') return 'GESTAO';
-  if (['AGUARDANDO_TRANSPORTADORA', 'AGUARDANDO_NOVA_FATURA'].includes(f.status) || f.confirmacao_transportador_status === 'ENVIADO') return 'FORNECEDOR';
+  // Contestada = o fornecedor ja respondeu ao laudo: segue no ciclo do fornecedor (nao volta a "Auditar").
+  if (['AGUARDANDO_TRANSPORTADORA', 'AGUARDANDO_NOVA_FATURA'].includes(f.status) || ['ENVIADO', 'CONTESTADO'].includes(f.confirmacao_transportador_status)) return 'FORNECEDOR';
   const total = Number(f.ctes_totais || 0);
   const auditados = Number(f.ctes_auditados || 0);
   // Marcada como conferida pela contagem exata? Se a fatura diz "completa" mas ainda nao foi conferida, nao afirma.
@@ -611,6 +630,39 @@ export function textoPagamentoLinha(linha) {
   return situacaoCtes(linha.ctes) === 'TODOS' ? 'Lançada nos CT-es, não paga' : 'Não lançada';
 }
 
+// Onde a fatura em aberto esta parada (aguardando o que / quem). l.pend vem de carregarPendenciasExternas:
+// autorizacoes de CT-e na fila (Suprimentos/Transporte) e respostas do fornecedor no portal sem validacao.
+// Antes da liberacao manda a fila mais especifica; depois da liberacao, lancamento e pagamento.
+export const ROTULO_ETAPA_PENDENCIA = {
+  AUDITORIA: 'Na auditoria (auditar/tratar)',
+  RESPOSTA_FORNECEDOR: 'Fornecedor respondeu: validar',
+  FORNECEDOR: 'Aguardando resposta do fornecedor',
+  NOVA_FATURA: 'Aguardando nova fatura',
+  SUPRIMENTOS: 'Aguardando aprovação de Suprimentos',
+  TRANSPORTE: 'Aguardando autorização do Transporte',
+  GESTAO: 'Aguardando aprovação da gestão',
+  LANCAMENTO: 'Liberada: aguardando lançamento',
+  PAGAMENTO: 'Lançada: aguardando pagamento',
+};
+export const fornecedorRespondeu = (l) => {
+  const p = l?.pend || {};
+  return Number(p.respostasPendentes || 0) > 0 || Number(p.semNfPendentes || 0) > 0 || l?.fatura?.confirmacao_transportador_status === 'CONTESTADO';
+};
+export function etapaPendencia(l) {
+  const f = l?.fatura;
+  if (!f || inativa(f) || faturaBaixada(f) || situacaoPagamento(f) !== 'ABERTA') return '';
+  const auditoriaAtual = situacaoAuditoria(f);
+  if (auditoriaAtual === 'LIBERADA') return faturaLancada(f) || agrupamentoManual(f) ? 'PAGAMENTO' : 'LANCAMENTO';
+  const p = l.pend || {};
+  if (fornecedorRespondeu(l)) return 'RESPOSTA_FORNECEDOR';
+  if (Number(p.suprimentos || 0) > 0) return 'SUPRIMENTOS';
+  if (Number(p.transporte || 0) > 0) return 'TRANSPORTE';
+  if (auditoriaAtual === 'GESTAO') return 'GESTAO';
+  if (f.status === 'AGUARDANDO_NOVA_FATURA') return 'NOVA_FATURA';
+  if (auditoriaAtual === 'FORNECEDOR') return 'FORNECEDOR';
+  return 'AUDITORIA';
+}
+
 // O que falta fazer com a fatura, na ordem do fluxo.
 export function proximaAcao(linha) {
   const f = linha.fatura;
@@ -634,6 +686,15 @@ export function proximaAcao(linha) {
   if (situacaoEnvioErp(linha) === 'SEM_PARTIDA') return 'Verificar envio ao ERP (sem partida)';
   if (auditoria === 'NAO_AUDITADA' || auditoria === 'PARCIAL') return 'Auditar';
   if (auditoria === 'AUDITADA') return 'Tratar e liberar';
+  const etapa = etapaPendencia(linha);
+  const p = linha.pend || {};
+  if (etapa === 'RESPOSTA_FORNECEDOR') {
+    const partes = [p.respostasPendentes && `${p.respostasPendentes} resposta(s) de CT-e`, p.semNfPendentes && `${p.semNfPendentes} justificativa(s) de CT-e sem NF`].filter(Boolean);
+    return `Validar resposta do fornecedor${partes.length ? ` (${partes.join(' + ')})` : ' (fatura contestada)'}`;
+  }
+  if (etapa === 'SUPRIMENTOS') return `Aguardar Suprimentos (${p.suprimentos} CT-e na fila)`;
+  if (etapa === 'TRANSPORTE') return `Aguardar autorização do Transporte (${p.transporte} CT-e na fila)`;
+  if (etapa === 'NOVA_FATURA') return 'Aguardar nova fatura do fornecedor';
   if (auditoria === 'FORNECEDOR') return 'Cobrar retorno do fornecedor';
   if (auditoria === 'GESTAO') return 'Aprovar na gestão';
   if (['PARCIAL', 'NENHUM'].includes(situacaoCtes(linha.ctes))) return 'Lançar CT-es sem partida';
@@ -729,11 +790,23 @@ export const GRUPOS_DIAGNOSTICO = [
     { id: 'enviadas_antecipacao', rotulo: 'Enviadas p/ antecipação', cor: '#b78700', teste: comFatura((l) => ativa(l) && enviadaAntecipacao(l.fatura)), dica: 'Marcadas por você como enviadas para antecipação, aguardando a Cessão no SAP. Quando a Cessão chegar, vão para "Já antecipadas".' },
     { id: 'ja_antecipadas', rotulo: 'Já antecipadas (cessão)', cor: '#6d28d9', teste: comFatura((l) => ativa(l) && faturaAntecipada(l.fatura)), dica: 'Atribuição "Cessão" no SAP: fatura já antecipada, ainda não paga. Sai daqui sozinha quando o pagamento entrar.' },
   ] },
+  // Onde a fatura em aberto esta parada: um card por "aguardando o que", na ordem do fluxo.
+  { id: 'etapa', titulo: 'Onde está parada (aguardando o quê)', cards: [
+    { id: 'etapa_auditoria', rotulo: ROTULO_ETAPA_PENDENCIA.AUDITORIA, cor: '#9b1111', teste: (l) => etapaPendencia(l) === 'AUDITORIA', dica: 'Ainda com a auditoria: falta auditar, tratar ou liberar. Nada pendente com fornecedor, Suprimentos, Transporte ou gestão.' },
+    { id: 'etapa_resposta_fornecedor', rotulo: ROTULO_ETAPA_PENDENCIA.RESPOSTA_FORNECEDOR, cor: '#c2410c', teste: (l) => etapaPendencia(l) === 'RESPOSTA_FORNECEDOR', dica: 'O fornecedor já respondeu o laudo pelo portal (contestou, respondeu CT-e a CT-e ou justificou CT-e sem NF) e a auditoria ainda não validou. Abra a fatura: as respostas aparecem no Resumo.' },
+    { id: 'etapa_fornecedor', rotulo: ROTULO_ETAPA_PENDENCIA.FORNECEDOR, cor: '#b78700', teste: (l) => etapaPendencia(l) === 'FORNECEDOR', dica: 'Laudo enviado, o fornecedor ainda não respondeu.' },
+    { id: 'etapa_nova_fatura', rotulo: ROTULO_ETAPA_PENDENCIA.NOVA_FATURA, cor: '#a16207', teste: (l) => etapaPendencia(l) === 'NOVA_FATURA', dica: 'Aguardando o fornecedor emitir nova fatura.' },
+    { id: 'etapa_suprimentos', rotulo: ROTULO_ETAPA_PENDENCIA.SUPRIMENTOS, cor: '#7c3aed', teste: (l) => etapaPendencia(l) === 'SUPRIMENTOS', dica: 'Com CT-e na fila de Suprimentos (autorização pendente).' },
+    { id: 'etapa_transporte', rotulo: ROTULO_ETAPA_PENDENCIA.TRANSPORTE, cor: '#315ee7', teste: (l) => etapaPendencia(l) === 'TRANSPORTE', dica: 'Com CT-e na fila de autorização do Transporte (Atacado/B2C/Lotação).' },
+    { id: 'etapa_gestao', rotulo: ROTULO_ETAPA_PENDENCIA.GESTAO, cor: '#9153F0', teste: (l) => etapaPendencia(l) === 'GESTAO', dica: 'Na aprovação da gestão.' },
+    { id: 'etapa_lancamento', rotulo: ROTULO_ETAPA_PENDENCIA.LANCAMENTO, cor: '#0f766e', teste: (l) => etapaPendencia(l) === 'LANCAMENTO', dica: 'Passou da auditoria (liberada) e ainda sem partida/lançamento no SAP.' },
+    { id: 'etapa_pagamento', rotulo: ROTULO_ETAPA_PENDENCIA.PAGAMENTO, cor: '#14733b', teste: (l) => etapaPendencia(l) === 'PAGAMENTO', dica: 'Lançada (ou no protocolo manual), aguardando o pagamento.' },
+  ] },
   { id: 'auditoria', titulo: 'Auditoria', cards: [
     { id: 'nao_auditadas', rotulo: 'Não auditadas', cor: '#9b1111', teste: auditoria('NAO_AUDITADA'), dica: 'Em aberto e nenhum CT-e auditado.' },
     { id: 'parciais', rotulo: 'Parcialmente auditadas', cor: '#e67e22', teste: auditoria('PARCIAL'), dica: 'Em aberto com parte dos CT-es auditados.' },
     { id: 'auditadas', rotulo: 'Auditadas, falta liberar', cor: '#315ee7', teste: auditoria('AUDITADA'), dica: 'Todos os CT-es auditados, ainda sem liberação.' },
-    { id: 'fornecedor', rotulo: 'Aguardando fornecedor', cor: '#b78700', teste: auditoria('FORNECEDOR'), dica: 'Laudo enviado ou aguardando nova fatura.' },
+    { id: 'fornecedor', rotulo: 'Ciclo com fornecedor', cor: '#b78700', teste: auditoria('FORNECEDOR'), dica: 'Laudo enviado (aguardando ou já respondido/contestado) ou aguardando nova fatura. O detalhe está no grupo "Onde está parada".' },
     { id: 'gestao', rotulo: 'Aguardando gestão', cor: '#9153F0', teste: auditoria('GESTAO'), dica: 'Na aprovacao da gestão.' },
     { id: 'liberadas', rotulo: 'Liberadas', cor: '#04a484', teste: auditoria('LIBERADA'), dica: 'Liberadas, no financeiro ou já pagas.' },
   ] },

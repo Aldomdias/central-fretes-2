@@ -61,16 +61,30 @@ export async function carregarDivergenciasFatura(faturaId) {
 
 // Auditor aceita ou rejeita a resposta de um CT-e. Rejeitar reabre a fatura pra
 // transportadora (status CONTESTADO => o portal mostra o formulario de novo).
-export async function validarRespostaDivergencia({ linha, aprovar, observacao = '', usuarioNome = '' }) {
+// Desconto que vale no CT-e: o acordado pela auditoria (aceite com ajuste) ou, sem ajuste, o que o fornecedor
+// reconheceu ao concordar (nao concordou = zero).
+export function descontoValidoDivergencia(linha = {}) {
+  if (linha.desconto_acordado != null && linha.desconto_acordado !== '') return Number(linha.desconto_acordado || 0);
+  return linha.resposta === 'CONCORDO' ? Number(linha.valor_desconto || 0) : 0;
+}
+
+// descontoAcordado (opcional, so com aprovar): aceite com ajuste — meio termo entre o cobrado e o calculado.
+export async function validarRespostaDivergencia({ linha, aprovar, observacao = '', usuarioNome = '', descontoAcordado = null }) {
   const client = getSupabaseClient();
   const agora = new Date().toISOString();
-  const { error } = await client.from('fatura_cte_divergencias').update({
+  const comAjuste = aprovar && descontoAcordado != null && Number.isFinite(Number(descontoAcordado));
+  const atualizacao = {
     status_validacao: aprovar ? 'ACEITO' : 'REJEITADO',
     validado_por: usuarioNome || null,
     validado_em: agora,
     observacao_validacao: observacao || null,
-  }).eq('id', linha.id);
-  if (error) throw error;
+  };
+  if (comAjuste) atualizacao.desconto_acordado = Number(Number(descontoAcordado).toFixed(2));
+  const { error } = await client.from('fatura_cte_divergencias').update(atualizacao).eq('id', linha.id);
+  if (error) {
+    if (comAjuste && /desconto_acordado/.test(error.message || '')) throw new Error('Aceite com ajuste precisa da migration 20261201_002_divergencia_desconto_acordado.sql aplicada no Supabase.');
+    throw error;
+  }
   if (!aprovar) {
     const { error: erroFatura } = await client.from('faturas').update({
       confirmacao_transportador_status: 'CONTESTADO',
@@ -82,8 +96,8 @@ export async function validarRespostaDivergencia({ linha, aprovar, observacao = 
   await client.from('auditoria_fatura_historico').insert({
     fatura_id: linha.fatura_id,
     created_at: agora,
-    acao: aprovar ? 'RESPOSTA_CTE_ACEITA' : 'RESPOSTA_CTE_REJEITADA',
-    descricao: `${aprovar ? 'Aceitou' : 'Rejeitou'} a resposta da transportadora no CT-e ${linha.numero_cte || linha.chave} (${linha.resposta === 'CONCORDO' ? `concorda, desconto R$ ${Number(linha.valor_desconto || 0).toFixed(2)}` : 'nao concorda'})${observacao ? `: ${observacao}` : ''}.`,
+    acao: aprovar ? (comAjuste ? 'RESPOSTA_CTE_ACEITA_COM_AJUSTE' : 'RESPOSTA_CTE_ACEITA') : 'RESPOSTA_CTE_REJEITADA',
+    descricao: `${aprovar ? (comAjuste ? 'Aceitou com ajuste' : 'Aceitou') : 'Rejeitou'} a resposta da transportadora no CT-e ${linha.numero_cte || linha.chave} (${linha.resposta === 'CONCORDO' ? `concorda, desconto R$ ${Number(linha.valor_desconto || 0).toFixed(2)}` : 'nao concorda'})${comAjuste ? ` — desconto acordado R$ ${Number(descontoAcordado).toFixed(2)}` : ''}${observacao ? `: ${observacao}` : ''}.`,
     usuario_nome: usuarioNome || 'Auditoria',
   });
   return aprovar ? fecharConfirmacaoSeResolvida(client, linha.fatura_id, usuarioNome) : null;
@@ -93,10 +107,12 @@ export async function validarRespostaDivergencia({ linha, aprovar, observacao = 
 // confirmacao da fatura sai de "Contestada"/"Aguardando" e passa a "Aprovada"
 // (mesmo efeito do OK simples do portal). Devolve o novo status, ou null.
 async function fecharConfirmacaoSeResolvida(client, faturaId, usuarioNome) {
-  const { data } = await client.from('fatura_cte_divergencias').select('resposta, status_validacao, valor_desconto').eq('fatura_id', faturaId);
+  let { data, error: erroLeitura } = await client.from('fatura_cte_divergencias').select('resposta, status_validacao, valor_desconto, desconto_acordado').eq('fatura_id', faturaId);
+  // Sem a migration 20261201_002 a coluna nao existe: le sem ela.
+  if (erroLeitura) ({ data } = await client.from('fatura_cte_divergencias').select('resposta, status_validacao, valor_desconto').eq('fatura_id', faturaId));
   const linhas = data || [];
   if (!linhas.length || linhas.some((l) => !l.resposta || (l.status_validacao || 'PENDENTE') !== 'ACEITO')) return null;
-  const desconto = linhas.filter((l) => l.resposta === 'CONCORDO').reduce((acc, l) => acc + Number(l.valor_desconto || 0), 0);
+  const desconto = linhas.reduce((acc, l) => acc + descontoValidoDivergencia(l), 0);
   const agora = new Date().toISOString();
   const { error } = await client.from('faturas').update({
     confirmacao_transportador_status: 'APROVADO',

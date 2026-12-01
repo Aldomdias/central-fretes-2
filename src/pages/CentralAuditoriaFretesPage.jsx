@@ -2,7 +2,7 @@ import { medirProcesso } from '../services/telemetriaService';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { carregarRespostasEntregaFatura, salvarPendenciasEntrega, urlAnexoEntrega, urlPortalEntrega, validarRespostaEntrega } from '../services/entregaPortalService';
-import { carregarDivergenciasFatura, ctesCobrancaAcima, salvarDivergenciasFatura, validarRespostaDivergencia } from '../services/divergenciaPortalService';
+import { carregarDivergenciasFatura, ctesCobrancaAcima, descontoValidoDivergencia, salvarDivergenciasFatura, validarRespostaDivergencia } from '../services/divergenciaPortalService';
 import { buscarPesosTrackingPorChaves } from '../services/realizadoTrackingEnrichment';
 import { buscarChavesNfeTracking, buscarStatusEntregaCtes, chaveEntregaRegistro, ROTULO_ENTREGA, STATUS_ENTREGA } from '../services/auditoriaEntregaCteService';
 import BaseCtesStatus from '../components/BaseCtesStatus';
@@ -47,7 +47,7 @@ import { carregarResumoCtesFaturas } from '../services/diagnosticoFaturasService
 import OmsCtesFaltantesPanel from '../components/OmsCtesFaltantesPanel';
 import { guardarXmlsOriginais, montarRegistroXml } from '../services/cteXmlOriginalService';
 import { importarIdsOmsDaPlanilha, resumirImportacaoIds } from '../services/omsIdFaturasService';
-import { ROTULO_ENVIO_OMS, atualizarEnvioOms, estadoEnvioOms, faturasComMesmoCte, listarEnviosOms, liberarFaturaNoOms, liberarNoOmsAposAprovacao } from '../services/omsFaturasEnvioService';
+import { ROTULO_ENVIO_OMS, STATUS_LIBERADOS_AMD, atualizarEnvioOms, estadoEnvioOms, faturasComMesmoCte, listarEnviosOms, liberarFaturaNoOms, liberarNoOmsAposAprovacao } from '../services/omsFaturasEnvioService';
 import AlertaBloqueioOms from '../components/AlertaBloqueioOms';
 import { explicarTravasOms } from '../utils/omsEnvioPuro';
 import { getSupabaseClient as getSupabaseOms } from '../lib/supabaseClient';
@@ -2254,7 +2254,25 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
   }, [detalhesOriginais.length, fatura.id, mensagemLiberacao, referenciaCtes]);
   const saldoTransporteDoCte = (item) => Number(item.saldo_autorizado || 0);
   const resumoAuditoriaFatura = useMemo(() => resumirDetalhesAuditoria(detalhes, toleranciaFatura), [detalhes, toleranciaFatura.acima, toleranciaFatura.abaixo]);
-  const totalDescontarFatura = descontoConformeEscolha(resumoAuditoriaFatura.cobrancaAcima, resumoAuditoriaFatura.cobrancaAbaixo, faturaConsideraMenor(fatura));
+  // Ao Verum/OMS vai SEMPRE o valor integral da fatura. O desconto so existe no protocolo do
+  // financeiro, e quando a fatura passou pela gestao ele e o que o aprovador CONFIRMOU:
+  // com desconto = valor confirmado (pode diferir do sugerido); sem desconto, sem diferenca
+  // ou auditoria futura = 0 (valor integral). Vale a decisao de liberacao mais recente.
+  const decisaoGestaoDesconto = useMemo(() => {
+    if (!STATUS_LIBERADOS_AMD.has(fatura.status)) return null;
+    const ultima = state.historico
+      .filter((item) => item.fatura_id === fatura.id && STATUS_LIBERADOS_AMD.has(item.status_novo))
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))[0];
+    if (!String(ultima?.acao || '').startsWith('APROVACAO_GESTAO_')) return null;
+    if (ultima.acao === 'APROVACAO_GESTAO_CONFIRMOU_DESCONTO') {
+      return { acao: ultima.acao, desconto: fatura.desconto_aplicado_confirmado ? Number(fatura.valor_recuperado || 0) : 0 };
+    }
+    return { acao: ultima.acao, desconto: 0 };
+  }, [state.historico, fatura.id, fatura.status, fatura.desconto_aplicado_confirmado, fatura.valor_recuperado]);
+  const liberadaAuditoriaFutura = decisaoGestaoDesconto?.acao === 'APROVACAO_GESTAO_LIBEROU_AUDITORIA_FUTURA';
+  const totalDescontarFatura = decisaoGestaoDesconto
+    ? decisaoGestaoDesconto.desconto
+    : descontoConformeEscolha(resumoAuditoriaFatura.cobrancaAcima, resumoAuditoriaFatura.cobrancaAbaixo, faturaConsideraMenor(fatura));
   const diferencaAtualFatura = Number((Number(fatura.valor_fatura || 0) - resumoAuditoriaFatura.calculoAmd).toFixed(2));
   // Marcar/desmarcar "Cobranca a menor" grava a escolha na fatura: a lista e a
   // liberacao (individual e em lote) passam a seguir a mesma regra.
@@ -4083,7 +4101,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         <Card label="Calculo AMD" value={dinheiro(resumoAuditoriaFatura.calculoAmd)} />
         <Card label="Cobranca acima" value={dinheiro(resumoAuditoriaFatura.cobrancaAcima)} color="#dc2626" onClick={() => cliqueCard('acima')} ativo={cardAtivo('acima')} />
         <Card label="Cobranca abaixo" value={dinheiro(resumoAuditoriaFatura.cobrancaAbaixo)} color="#d97706" onClick={() => cliqueCard('abaixo')} ativo={cardAtivo('abaixo')} />
-        <Card label="Total a descontar" value={dinheiro(totalDescontarFatura)} color={totalDescontarFatura ? '#d97706' : '#047857'} detail={faturaConsideraMenor(fatura) ? 'Considerando cobranca a menor' : 'So cobranca a maior'} />
+        <Card label="Total a descontar" value={dinheiro(totalDescontarFatura)} color={totalDescontarFatura ? '#d97706' : '#047857'} detail={liberadaAuditoriaFutura ? 'Auditoria futura: valor cheio, sem desconto' : decisaoGestaoDesconto ? 'Confirmado pela gestao' : faturaConsideraMenor(fatura) ? 'Considerando cobranca a menor' : 'So cobranca a maior'} />
         <Card
           label="CT-es com partida"
           value={resumoPartidasCtes ? resumoPartidasCtes.com : (erroPartidasCtes ? '—' : '...')}
@@ -4141,6 +4159,12 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                 : `Link enviado${fatura.confirmacao_transportador_enviado_em ? ` em ${dataBr(fatura.confirmacao_transportador_enviado_em)}` : ''}, aguardando o transportador confirmar (gere o "Laudo transportador" de novo pra reenviar o mesmo link).`}
             </p>
           )}
+          <RespostasDivergenciaFatura
+            destaque
+            faturaId={fatura.id}
+            usuarioNome={sessao?.nome || sessao?.email || ''}
+            aoMudarConfirmacao={(novoStatus) => novoStatus && onState({ ...state, faturas: state.faturas.map((item) => (item.id === fatura.id ? { ...item, confirmacao_transportador_status: novoStatus } : item)) })}
+          />
           <div className="hint-box compact" style={{ marginBottom: 14 }}>
             <strong style={{ display: 'block', marginBottom: 6 }}>Ocorrencia</strong>
             <p style={{ margin: '0 0 8px', fontSize: 12, color: '#64748b' }}>
@@ -4537,6 +4561,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
           detalhes={detalhes}
           tolerancia={toleranciaFatura}
           descontoAutomaticoExato={totalDescontarFatura}
+          semDescontoAutomatico={Boolean(decisaoGestaoDesconto)}
           sessao={sessao}
           onClose={() => setProtocoloAberto(false)}
           onState={onState}
@@ -9342,88 +9367,138 @@ function RespostasEntregaFatura({ faturaId, usuarioNome, aoValidar }) {
 }
 
 // Respostas da transportadora no portal "Confirmar fatura": por CT-e com cobranca acima,
-// concordo (com o desconto que ela reconhece) ou nao concordo (com motivo).
-function RespostasDivergenciaFatura({ faturaId, usuarioNome, aoMudarConfirmacao }) {
+// concordo (com o desconto que ela reconhece) ou nao concordo (com motivo). A auditoria decide CT-e a CT-e:
+// aceitar, aceitar com ajuste (meio termo: desconto acordado) ou rejeitar; tambem em lote pelos selecionados.
+function RespostasDivergenciaFatura({ faturaId, usuarioNome, aoMudarConfirmacao, destaque = false }) {
   const [linhas, setLinhas] = useState(null);
   const [erro, setErro] = useState('');
   const [processando, setProcessando] = useState('');
-  const carregar = async () => setLinhas(await carregarDivergenciasFatura(faturaId));
+  const [selecionados, setSelecionados] = useState(() => new Set());
+  const carregar = async () => { setLinhas(await carregarDivergenciasFatura(faturaId)); setSelecionados(new Set()); };
   useEffect(() => { carregar(); }, [faturaId]);
-  const validar = async (linha, aprovar) => {
-    let observacao = '';
-    if (!aprovar) {
-      observacao = window.prompt('Motivo da rejeicao (a transportadora vera ao responder de novo):') || '';
-      if (!observacao.trim()) return;
-    }
-    setProcessando(linha.id);
-    setErro('');
-    try {
-      const novoStatus = await validarRespostaDivergencia({ linha, aprovar, observacao: observacao.trim(), usuarioNome });
-      await carregar();
-      aoMudarConfirmacao?.(aprovar ? novoStatus : 'CONTESTADO');
-    } catch (error) {
-      setErro(error.message || String(error));
-    } finally {
-      setProcessando('');
-    }
-  };
-  const aceitarTodas = async () => {
-    const pendentes = (linhas || []).filter((r) => r.resposta && (r.status_validacao || 'PENDENTE') === 'PENDENTE');
-    if (!pendentes.length || !window.confirm(`Aceitar as ${pendentes.length} resposta(s) pendente(s)?`)) return;
-    setProcessando('todas');
+  const pendente = (r) => Boolean(r.resposta) && (r.status_validacao || 'PENDENTE') === 'PENDENTE';
+  // Roda a decisao nas linhas, uma a uma. Devolve o ultimo status da confirmacao, ou undefined se falhou.
+  const executar = async (chave, lista, fn) => {
+    setProcessando(chave);
     setErro('');
     try {
       let novoStatus = null;
-      for (const linha of pendentes) {
+      for (const linha of lista) {
         // eslint-disable-next-line no-await-in-loop
-        novoStatus = await validarRespostaDivergencia({ linha, aprovar: true, usuarioNome });
+        novoStatus = await fn(linha);
       }
       await carregar();
-      aoMudarConfirmacao?.(novoStatus);
+      return novoStatus;
     } catch (error) {
       setErro(error.message || String(error));
+      await carregar();
+      return undefined;
     } finally {
       setProcessando('');
     }
   };
-  const respondidas = (linhas || []).filter((r) => r.resposta);
-  if (!respondidas.length) return null;
-  const totalDesconto = respondidas.filter((r) => r.resposta === 'CONCORDO').reduce((acc, r) => acc + Number(r.valor_desconto || 0), 0);
+  const aceitar = async (lista) => {
+    const novoStatus = await executar(lista.length === 1 ? lista[0].id : 'lote', lista, (linha) => validarRespostaDivergencia({ linha, aprovar: true, usuarioNome }));
+    if (novoStatus !== undefined) aoMudarConfirmacao?.(novoStatus);
+  };
+  const rejeitar = async (lista) => {
+    const observacao = (window.prompt(`Motivo da rejeição de ${lista.length} CT-e(s) (a transportadora verá ao responder de novo):`) || '').trim();
+    if (!observacao) return;
+    const novoStatus = await executar(lista.length === 1 ? lista[0].id : 'lote', lista, (linha) => validarRespostaDivergencia({ linha, aprovar: false, observacao, usuarioNome }));
+    if (novoStatus !== undefined) aoMudarConfirmacao?.('CONTESTADO');
+  };
+  const aceitarComAjuste = async (linha) => {
+    const sugestao = linha.resposta === 'CONCORDO' ? Number(linha.valor_desconto || 0) : Number(linha.diferenca || 0);
+    const texto = window.prompt(
+      `CT-e ${linha.numero_cte || linha.chave}: cobrança acima de ${dinheiro(linha.diferenca)}.\nO fornecedor ${linha.resposta === 'CONCORDO' ? `reconheceu ${dinheiro(linha.valor_desconto)}` : 'não concordou'}.\n\nDesconto acordado neste CT-e (R$):`,
+      sugestao.toFixed(2).replace('.', ','),
+    );
+    if (texto == null) return;
+    const limpo = String(texto).trim();
+    const valor = Number(limpo.includes(',') ? limpo.replace(/\./g, '').replace(',', '.') : limpo);
+    if (!limpo || !Number.isFinite(valor) || valor < 0) { setErro('Valor de desconto inválido.'); return; }
+    if (valor > Number(linha.diferenca || 0) + 0.005) { setErro(`O desconto acordado (${dinheiro(valor)}) não pode passar da cobrança acima (${dinheiro(linha.diferenca)}).`); return; }
+    const observacao = (window.prompt('Observação do acordo (opcional):') || '').trim();
+    const novoStatus = await executar(linha.id, [linha], (l) => validarRespostaDivergencia({ linha: l, aprovar: true, descontoAcordado: valor, observacao, usuarioNome }));
+    if (novoStatus !== undefined) aoMudarConfirmacao?.(novoStatus);
+  };
+  if (!linhas || !linhas.length) return null;
+  const respondidas = linhas.filter((r) => r.resposta);
+  const pendentes = respondidas.filter(pendente);
+  const selecionadasPendentes = pendentes.filter((r) => selecionados.has(r.id));
+  const concordou = respondidas.filter((r) => r.resposta === 'CONCORDO').length;
+  const totalReconhecido = respondidas.filter((r) => r.resposta === 'CONCORDO').reduce((acc, r) => acc + Number(r.valor_desconto || 0), 0);
+  const totalAceito = respondidas.filter((r) => r.status_validacao === 'ACEITO').reduce((acc, r) => acc + descontoValidoDivergencia(r), 0);
+  const alternar = (id) => setSelecionados((atual) => { const n = new Set(atual); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const todosMarcados = pendentes.length > 0 && pendentes.every((r) => selecionados.has(r.id));
+  const ocupado = Boolean(processando);
   return (
-    <div className="hint-box compact" style={{ marginBottom: 10 }}>
-      <strong>Respostas da transportadora sobre cobranca acima ({respondidas.length} de {linhas.length} CT-es) — desconto reconhecido {dinheiro(totalDesconto)}</strong>
-      {respondidas.some((r) => (r.status_validacao || 'PENDENTE') === 'PENDENTE') && (
-        <button type="button" className="btn-primary audit-small-button" style={{ marginLeft: 10 }} disabled={processando === 'todas'} onClick={aceitarTodas}>Aceitar todas pendentes</button>
+    <div className="hint-box compact" style={{ marginBottom: 10, ...(destaque && pendentes.length ? { borderColor: '#fdba74', background: '#fff7ed' } : {}) }}>
+      <strong>Devolutiva do fornecedor por CT-e — {respondidas.length} de {linhas.length} CT-e(s) com cobrança acima respondidos</strong>
+      <div style={{ fontSize: 12, marginTop: 4 }}>
+        {respondidas.length
+          ? (
+            <>
+              Concordou em {concordou}, não concordou em {respondidas.length - concordou}. Desconto reconhecido pelo fornecedor: <strong>{dinheiro(totalReconhecido)}</strong>. Desconto aceito pela auditoria até agora: <strong>{dinheiro(totalAceito)}</strong>.
+              {pendentes.length ? <strong style={{ color: '#c2410c' }}> {pendentes.length} resposta(s) aguardando sua validação.</strong> : null}
+            </>
+          )
+          : 'Laudo com estes CT-es enviado ao fornecedor; nenhuma resposta por CT-e ainda.'}
+      </div>
+      {pendentes.length > 0 && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+          <button type="button" className="btn-primary audit-small-button" disabled={ocupado || !selecionadasPendentes.length} onClick={() => aceitar(selecionadasPendentes)}>Aceitar selecionadas ({selecionadasPendentes.length})</button>
+          <button type="button" className="btn-secondary audit-small-button" disabled={ocupado || !selecionadasPendentes.length} onClick={() => rejeitar(selecionadasPendentes)}>Rejeitar selecionadas ({selecionadasPendentes.length})</button>
+          <button type="button" className="btn-secondary audit-small-button" disabled={ocupado} onClick={() => { if (window.confirm(`Aceitar as ${pendentes.length} resposta(s) pendente(s) como o fornecedor respondeu?`)) aceitar(pendentes); }}>Aceitar todas pendentes</button>
+        </div>
       )}
       {erro && <div className="error-text">{erro}</div>}
-      <div className="sim-analise-tabela-wrap" style={{ maxHeight: 280, overflow: 'auto', marginTop: 6 }}>
-        <table className="sim-analise-tabela">
-          <thead><tr><th>CT-e</th><th>Cobrado</th><th>Calculado</th><th>Diferenca</th><th>Resposta</th><th>Desconto</th><th>Motivo</th><th>Enviado por</th><th>Auditoria</th><th /></tr></thead>
-          <tbody>
-            {respondidas.map((r) => (
-              <tr key={r.id}>
-                <td>{r.numero_cte || String(r.chave).slice(-9)}</td>
-                <td>{dinheiro(r.valor_cobrado)}</td>
-                <td>{dinheiro(r.valor_calculado)}</td>
-                <td>{dinheiro(r.diferenca)}</td>
-                <td>{r.resposta === 'CONCORDO' ? <strong style={{ color: '#14733b' }}>Concorda</strong> : <strong style={{ color: '#9b1111' }}>Nao concorda</strong>}</td>
-                <td>{r.resposta === 'CONCORDO' ? dinheiro(r.valor_desconto) : '-'}</td>
-                <td style={{ fontSize: 12, maxWidth: 280 }}>{r.justificativa || '-'}</td>
-                <td style={{ fontSize: 12 }}>{r.respondido_por || '-'}<br />{r.respondido_em ? new Date(r.respondido_em).toLocaleString('pt-BR') : ''}</td>
-                <td>{r.status_validacao === 'ACEITO' ? <strong style={{ color: '#14733b' }}>Aceita</strong> : r.status_validacao === 'REJEITADO' ? <strong style={{ color: '#9b1111' }}>Rejeitada</strong> : 'Aguardando'}{r.observacao_validacao ? <div style={{ fontSize: 11 }}>{r.observacao_validacao}</div> : null}</td>
-                <td style={{ whiteSpace: 'nowrap' }}>
-                  {(r.status_validacao || 'PENDENTE') === 'PENDENTE' && (
-                    <>
-                      <button type="button" className="btn-primary audit-small-button" disabled={processando === r.id} onClick={() => validar(r, true)}>Aceitar</button>{' '}
-                      <button type="button" className="btn-secondary audit-small-button" disabled={processando === r.id} onClick={() => validar(r, false)}>Rejeitar</button>
-                    </>
-                  )}
-                </td>
+      {respondidas.length > 0 && (
+        <div className="sim-analise-tabela-wrap" style={{ maxHeight: 360, overflow: 'auto', marginTop: 6 }}>
+          <table className="sim-analise-tabela">
+            <thead>
+              <tr>
+                <th>{pendentes.length > 0 && <input type="checkbox" checked={todosMarcados} onChange={() => setSelecionados(todosMarcados ? new Set() : new Set(pendentes.map((r) => r.id)))} title="Marcar todas as pendentes" />}</th>
+                <th>CT-e</th><th>Cobrado</th><th>Calculado</th><th>Cobrança acima</th><th>Resposta</th><th>Desconto do fornecedor</th><th>Motivo / justificativa</th><th>Enviado por</th><th>Auditoria</th><th>Desconto aceito</th><th />
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {respondidas.map((r) => (
+                <tr key={r.id} style={pendente(r) ? { background: '#fffbeb' } : undefined}>
+                  <td>{pendente(r) && <input type="checkbox" checked={selecionados.has(r.id)} onChange={() => alternar(r.id)} />}</td>
+                  <td>{r.numero_cte || String(r.chave).slice(-9)}</td>
+                  <td>{dinheiro(r.valor_cobrado)}</td>
+                  <td>{dinheiro(r.valor_calculado)}</td>
+                  <td>{dinheiro(r.diferenca)}</td>
+                  <td>{r.resposta === 'CONCORDO' ? <strong style={{ color: '#14733b' }}>Concorda</strong> : <strong style={{ color: '#9b1111' }}>Não concorda</strong>}</td>
+                  <td>{r.resposta === 'CONCORDO' ? dinheiro(r.valor_desconto) : '-'}</td>
+                  <td style={{ fontSize: 12, maxWidth: 280, whiteSpace: 'pre-wrap' }}>{r.justificativa || '-'}</td>
+                  <td style={{ fontSize: 12 }}>{r.respondido_por || '-'}<br />{r.respondido_em ? new Date(r.respondido_em).toLocaleString('pt-BR') : ''}</td>
+                  <td>
+                    {r.status_validacao === 'ACEITO'
+                      ? <strong style={{ color: '#14733b' }}>{r.desconto_acordado != null ? 'Aceita c/ ajuste' : 'Aceita'}</strong>
+                      : r.status_validacao === 'REJEITADO'
+                        ? <strong style={{ color: '#9b1111' }}>Rejeitada</strong>
+                        : <span style={{ color: '#c2410c', fontWeight: 600 }}>Aguardando você</span>}
+                    {r.validado_por ? <div style={{ fontSize: 11 }}>{r.validado_por}</div> : null}
+                    {r.observacao_validacao ? <div style={{ fontSize: 11 }}>{r.observacao_validacao}</div> : null}
+                  </td>
+                  <td>{r.status_validacao === 'ACEITO' ? dinheiro(descontoValidoDivergencia(r)) : '-'}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    {pendente(r) && (
+                      <>
+                        <button type="button" className="btn-primary audit-small-button" disabled={ocupado} onClick={() => aceitar([r])} title="Aceita como o fornecedor respondeu">Aceitar</button>{' '}
+                        <button type="button" className="btn-secondary audit-small-button" disabled={ocupado} onClick={() => aceitarComAjuste(r)} title="Meio termo: aceita com outro valor de desconto neste CT-e">Aceitar c/ ajuste</button>{' '}
+                        <button type="button" className="btn-secondary audit-small-button" disabled={ocupado} onClick={() => rejeitar([r])} title="Devolve ao fornecedor para responder de novo">Rejeitar</button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

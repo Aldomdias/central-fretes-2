@@ -154,6 +154,47 @@ export async function carregarResumoCtesFaturas(faturaIds = []) {
   return new Map([...porFatura].map(([id, lista]) => [id, resumirCtesFatura(lista, lancamentos, compras)]));
 }
 
+// Pendencias fora da auditoria por fatura (o que a fatura esta esperando): autorizacoes de CT-e na fila de
+// Suprimentos/Transporte e respostas da transportadora no portal ainda nao validadas pelo auditor.
+// Map(faturaId -> { suprimentos, transporte, respostasPendentes, respondidas, enviadas, semNfPendentes }).
+// Tabela que nao existe/falha nao trava a tela: a parte dela fica zerada.
+export async function carregarPendenciasExternas(faturaIds = []) {
+  const mapa = new Map();
+  if (!isSupabaseConfigured() || !faturaIds.length) return mapa;
+  const client = getSupabaseClient();
+  const ids = [...new Set(faturaIds.map(String))];
+  const pegar = (id) => {
+    if (!mapa.has(id)) mapa.set(id, { suprimentos: 0, transporte: 0, respostasPendentes: 0, respondidas: 0, enviadas: 0, semNfPendentes: 0 });
+    return mapa.get(id);
+  };
+  const consultar = async (montar, aplicar) => {
+    for (let i = 0; i < ids.length; i += 200) {
+      // eslint-disable-next-line no-await-in-loop
+      const { data, error } = await montar(ids.slice(i, i + 200));
+      if (error) { console.warn('[Diagnostico] pendencias externas parciais', error.message); return; }
+      (data || []).forEach(aplicar);
+    }
+  };
+  await Promise.all([
+    consultar((lote) => client.from('transporte_autorizacoes').select('fatura_id,canal').eq('ativo', true).eq('status', 'PENDENTE').in('fatura_id', lote), (r) => {
+      const p = pegar(String(r.fatura_id));
+      if (r.canal === 'SUPRIMENTOS') p.suprimentos += 1; else p.transporte += 1;
+    }),
+    consultar((lote) => client.from('fatura_cte_divergencias').select('fatura_id,resposta,status_validacao').in('fatura_id', lote), (r) => {
+      const p = pegar(String(r.fatura_id));
+      p.enviadas += 1;
+      if (r.resposta) {
+        p.respondidas += 1;
+        if ((r.status_validacao || 'PENDENTE') === 'PENDENTE') p.respostasPendentes += 1;
+      }
+    }),
+    consultar((lote) => client.from('fatura_cte_sem_nf_respostas').select('fatura_id').eq('status_validacao', 'PENDENTE').in('fatura_id', lote), (r) => {
+      pegar(String(r.fatura_id)).semNfPendentes += 1;
+    }),
+  ]);
+  return mapa;
+}
+
 // Partida no SAP de cada CT-e de uma fatura (tela da fatura): Map(detalheId -> situacao).
 // situacao: { situacao: 'COM_PARTIDA' | 'SEM_PARTIDA' | 'ESTORNADO' | 'NFSE', lancamento_contabil, data_lancamento }
 export async function carregarPartidasCtes(detalhes = []) {
