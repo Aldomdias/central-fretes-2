@@ -28,6 +28,14 @@ sessaoCriada = False
 comoConectou = ""
 If modo = "ENCERRAR" Then Encerrar
 ConectarSap
+' Guarda a janela usada: as proximas etapas (e rodadas) usam ESTA, sem procurar de novo nem logar.
+If Env("SAP_SESSAO_ARQ") <> "" Then
+  If sessaoCriada Then
+    GravarSessao "C|" & session.Id
+  Else
+    GravarSessao "U|" & session.Id
+  End If
+End If
 
 Select Case modo
   Case "EXPORTAR"
@@ -334,26 +342,30 @@ Sub ConectarSap()
   Set application = sapGui.GetScriptingEngine
   If Err.Number <> 0 Then Sair 5, "SAP GUI Scripting desabilitado"
 
-  ' Janela do robo aberta numa etapa anterior DESTA rodada (SAP_SESSAO_ARQ): reaproveita, sem logar nem abrir outra.
-  Dim arqSes, idSes, s0
+  ' Janela usada na etapa anterior (arquivo SAP_SESSAO_ARQ): usa a MESMA, sem procurar outra e sem logar.
+  '   C|id = janela que o robo abriu so para ele   U|id = janela ja existente (do usuario ou do login do robo)
+  Dim arqSes, linhaSes, tipoSes, idSes, s0, trS0
   arqSes = Env("SAP_SESSAO_ARQ")
   If arqSes <> "" And fso.FileExists(arqSes) Then
-    idSes = Trim(fso.OpenTextFile(arqSes, 1).ReadAll())
+    linhaSes = Trim(fso.OpenTextFile(arqSes, 1).ReadAll())
+    tipoSes = Left(linhaSes, 1)
+    idSes = Mid(linhaSes, 3)
+    If Mid(linhaSes, 2, 1) <> "|" Then tipoSes = "C" : idSes = linhaSes
     Err.Clear
     Set s0 = Nothing
     Set s0 = application.FindById(idSes)
     If Err.Number = 0 And IsObject(s0) Then
-      ' a etapa anterior acabou de mandar a janela para a tela inicial: espera ela terminar (ate 20 s)
-      For j = 1 To 100
-        If Not s0.Busy Then Exit For
-        WScript.Sleep 200
-      Next
-      If s0.Info.User <> "" And Not s0.Busy Then
-        Set session = s0
-        Set connection = s0.Parent
-        sessaoCriada = True
-        comoConectou = "janela do robo (etapa anterior) reaproveitada"
-        Exit Sub
+      If SessaoLogada(s0) Then
+        trS0 = UCase(s0.Info.Transaction)
+        Err.Clear
+        ' janela do usuario so e usada se estiver parada na tela inicial (ele pode ter voltado a usar)
+        If tipoSes = "C" Or trS0 = "SESSION_MANAGER" Or trS0 = "S000" Or trS0 = "SMEN" Then
+          Set session = s0
+          Set connection = s0.Parent
+          sessaoCriada = (tipoSes = "C")
+          comoConectou = "mesma janela do SAP da etapa anterior (" & idSes & "), sem login"
+          Exit Sub
+        End If
       End If
     End If
     Err.Clear
@@ -374,8 +386,13 @@ Sub ConectarSap()
     usuario = ""
     transacao = ""
     For j = 0 To c.Children.Count - 1
-      If c.Children(j).Info.User <> "" Then usuario = c.Children(j).Info.User
+      If SessaoLogada(c.Children(j)) Then
+        If usuario = "" Then usuario = c.Children(j).Info.User
+        If usuario = "" Then usuario = "(logado)"
+        Err.Clear
+      End If
       transacao = transacao & c.Children(j).Info.Transaction & " "
+      Err.Clear
     Next
     vistas = vistas & "[" & c.Description & ": " & c.Children.Count & " janela(s), usuario " & usuario & ", " & Trim(transacao) & "] "
     If usuario <> "" Then
@@ -402,7 +419,7 @@ Sub ConectarSap()
         WScript.Sleep 200
       Next
       transacao = UCase(s.Info.Transaction)
-      If Not s.Busy And s.Info.User <> "" And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
+      If Not s.Busy And SessaoLogada(s) And (transacao = "SESSION_MANAGER" Or transacao = "S000" Or transacao = "SMEN") Then
         Set session = s
         comoConectou = "janela do SAP ja aberta reaproveitada; " & vistas
         Exit Sub
@@ -420,7 +437,6 @@ Sub ConectarSap()
       If connection.Children.Count > antes Then
         Set session = connection.Children(connection.Children.Count - 1)
         sessaoCriada = True
-        If arqSes <> "" Then GravarSessao session.ID
         comoConectou = "janelas abertas em uso; abriu uma janela so para o robo (fechada no fim); " & vistas
         Exit Sub
       End If
@@ -487,7 +503,7 @@ Sub Fazerlogin()
   session.findById "wnd[1]/usr/pwdRSYST-NCODE"
   If Err.Number = 0 Then naTelaLogin = True
   Err.Clear
-  If naTelaLogin Or session.Info.User = "" Then
+  If naTelaLogin Then
     Dim msg
     msg = TextoBarra()
     On Error Resume Next
@@ -599,7 +615,9 @@ Sub Fechar(codigo, mensagem)
   ElseIf sessaoCriada Then
     session.findById("wnd[0]/tbar[0]/okcd").text = "/i"
     session.findById("wnd[0]").sendVKey 0
-    If Env("SAP_SESSAO_ARQ") <> "" Then If fso.FileExists(Env("SAP_SESSAO_ARQ")) Then fso.DeleteFile Env("SAP_SESSAO_ARQ"), True
+    If Env("SAP_SESSAO_ARQ") <> "" Then
+      If fso.FileExists(Env("SAP_SESSAO_ARQ")) Then fso.DeleteFile Env("SAP_SESSAO_ARQ"), True
+    End If
   Else
     session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
     session.findById("wnd[0]").sendVKey 0
@@ -625,11 +643,15 @@ End Sub
 
 ' Ultima etapa da rodada: fecha a janela que o robo abriu (se abriu) e apaga o registro. Nao conecta nem loga.
 Sub Encerrar()
-  Dim sapGui, app, idSes, s0, arq
+  Dim sapGui, app, linhaSes, idSes, s0, arq
   On Error Resume Next
   arq = Env("SAP_SESSAO_ARQ")
   If arq = "" Or Not fso.FileExists(arq) Then Sair 0, "nada a encerrar"
-  idSes = Trim(fso.OpenTextFile(arq, 1).ReadAll())
+  linhaSes = Trim(fso.OpenTextFile(arq, 1).ReadAll())
+  ' janela que ja existia (do usuario ou do login do robo): fica aberta e fica registrada para a proxima rodada
+  If Left(linhaSes, 2) = "U|" Then Sair 0, "janela do SAP mantida (nao foi aberta pelo robo)"
+  idSes = linhaSes
+  If Mid(linhaSes, 2, 1) = "|" Then idSes = Mid(linhaSes, 3)
   Set sapGui = GetObject("SAPGUI")
   If Err.Number = 0 Then
     Set app = sapGui.GetScriptingEngine
@@ -643,3 +665,21 @@ Sub Encerrar()
   fso.DeleteFile arq, True
   Sair 0, "janela do robo encerrada"
 End Sub
+
+' Sessao logada = existe e NAO esta na tela de login (espera ate 10 s se estiver ocupada).
+Function SessaoLogada(s)
+  Dim k, idTeste
+  On Error Resume Next
+  SessaoLogada = False
+  For k = 1 To 50
+    If Not s.Busy Then Exit For
+    WScript.Sleep 200
+  Next
+  Err.Clear
+  idTeste = s.Id
+  If Err.Number <> 0 Then Err.Clear : Exit Function
+  s.findById "wnd[0]/usr/pwdRSYST-BCODE"
+  If Err.Number = 0 Then Exit Function
+  Err.Clear
+  SessaoLogada = True
+End Function
