@@ -1,9 +1,16 @@
 # Atendimento das "Perguntas para a IA"
 
-A tela **Automação → Perguntas para a IA** recebe dúvidas e pedidos da equipe, com anexos. Por enquanto quem atende é a
-IA do Aldo (Claude, nesta máquina), de hora em hora, usando o script `scripts/ia-perguntas-atender.mjs`. O agente
-automático da nuvem (`api/ia-perguntas.js`, OpenAI) fica desligado até a variável `IA_PERGUNTAS_AUTOMATICO=1` ser
-configurada no Vercel.
+A tela **Automação → Perguntas para a IA** recebe dúvidas e pedidos da equipe, com anexos. Quem pergunta escolhe
+**quem atende** em cada pergunta (campo `atendente`), e pode trocar ao reabrir:
+
+| Atendente | Quem processa | O que faz |
+|---|---|---|
+| **Claude** (padrão) | IA do Aldo, nesta máquina, de hora em hora, com o script `scripts/ia-perguntas-atender.mjs` | Tudo: dúvidas, formatação de tabela (inclusive PDF/imagem), análises, relatórios |
+| **OpenAI** / **Kimi** | Agente da nuvem `api/ia-perguntas.js`: acionado na hora do envio e pelo cron (minuto 5 de cada hora) | Dúvidas consultando a base. Formatação de tabela em planilha no modelo Verum, com o mesmo prompt da Importação IA de tabelas; devolve os xlsx de rotas e fretes e um de conferência |
+
+Análise/estudo fica sempre com o Claude. O script só lista as perguntas do Claude (`--todas` mostra tudo).
+As chaves usadas são as mesmas da Importação IA de tabelas: `OPENAI_API_KEY` e `KIMI_API_KEY` no Vercel. Sem a chave,
+a pergunta vai para Erro com o aviso.
 
 ## Rotina de cada passagem
 

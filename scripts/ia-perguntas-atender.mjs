@@ -69,15 +69,23 @@ async function buscar(numero) {
 const conversaDe = (p) => (Array.isArray(p.mensagens) && p.mensagens.length ? p.mensagens : [{ autor: 'usuario', nome: p.usuario_nome, texto: p.pergunta, em: p.criado_em, anexos: [] }]);
 
 async function listar() {
-  let q = db.from('ia_perguntas').select('numero,status,categoria,referencia,usuario_nome,criado_em,atualizado_em,pergunta,qtd_anexos,mensagens').order('criado_em', { ascending: true }).limit(100);
-  if (!op.todas) q = q.in('status', ['PENDENTE', 'EM_ANALISE', 'EM_ANDAMENTO']);
-  const { data, error } = await q;
+  // So as do Claude: as de OpenAI/Kimi sao do agente da nuvem (com --todas mostra tudo).
+  const montar = (comAtendente) => {
+    let q = db.from('ia_perguntas').select(`numero,status,categoria,referencia,usuario_nome,criado_em,atualizado_em,pergunta,qtd_anexos,mensagens${comAtendente ? ',atendente' : ''}`).order('criado_em', { ascending: true }).limit(100);
+    if (!op.todas) {
+      q = q.in('status', ['PENDENTE', 'EM_ANALISE', 'EM_ANDAMENTO']);
+      if (comAtendente) q = q.eq('atendente', 'CLAUDE');
+    }
+    return q;
+  };
+  let { data, error } = await montar(true);
+  if (error && /atendente/.test(error.message)) ({ data, error } = await montar(false)); // migration 005 ainda nao aplicada
   if (error) throw new Error(error.message);
   if (!data.length) { console.log('Nenhuma pergunta na fila.'); return; }
   for (const p of data) {
     const ultima = conversaDe(p).at(-1);
     const reaberta = p.status === 'PENDENTE' && conversaDe(p).some((m) => m.autor === 'ia' && m.tipo !== 'andamento');
-    console.log(`#${p.numero} [${p.status === 'EM_ANDAMENTO' ? 'EM ANDAMENTO (ja comecei)' : (reaberta ? 'REABERTA (novo questionamento)' : p.status)}] ${p.categoria}${p.referencia ? ` · ${p.referencia}` : ''} · ${p.usuario_nome || '-'} · ${p.criado_em.slice(0, 16)} · anexos: ${p.qtd_anexos || 0}`);
+    console.log(`#${p.numero} [${p.status === 'EM_ANDAMENTO' ? 'EM ANDAMENTO (ja comecei)' : (reaberta ? 'REABERTA (novo questionamento)' : p.status)}] ${p.categoria}${p.referencia ? ` · ${p.referencia}` : ''} · ${p.usuario_nome || '-'} · ${p.criado_em.slice(0, 16)} · anexos: ${p.qtd_anexos || 0}${p.atendente && p.atendente !== 'CLAUDE' ? ` · atendente ${p.atendente}` : ''}`);
     console.log(`   ultima msg (${ultima.autor}): ${String(ultima.texto).replace(/\s+/g, ' ').slice(0, 220)}`);
   }
 }

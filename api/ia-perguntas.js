@@ -1,18 +1,21 @@
 /**
- * Agente de respostas do modulo "Perguntas para a IA".
+ * Agente de nuvem do modulo "Perguntas para a IA" (OpenAI ou Kimi, escolhido por pergunta no campo "atendente").
  *
- * GET /api/ia-perguntas — cron da Vercel de hora em hora (vercel.json). ?agora=1 = botao "Processar agora" da tela.
- * Pega as perguntas PENDENTES (e as que ficaram presas em EM_ANALISE ha mais de 15 min), e para cada uma roda um
- * agente OpenAI com ferramentas de CONSULTA (somente leitura, lista fechada de tabelas) no Supabase. A IA responde
- * em portugues e avalia a solicitacao (tipo, prioridade, se precisa de uma pessoa). Tudo fica gravado em ia_perguntas
- * (resposta, avaliacao, rastro das consultas) e ia_perguntas_rodadas.
- * Variaveis: SUPABASE_URL (ou VITE_SUPABASE_URL), SUPABASE_SERVICE_ROLE_KEY, OPENAI_API_KEY,
- * OPENAI_MODEL / IA_PERGUNTAS_MODEL (opcional), OPENAI_BASE_URL (opcional), CRON_SECRET (opcional).
- * DESLIGADO por padrao: por enquanto quem atende e a IA externa (Claude) pelo script scripts/ia-perguntas-atender.mjs
- * (guia em docs/ia-perguntas-atendimento.md). Para ligar este agente: IA_PERGUNTAS_AUTOMATICO=1 no Vercel.
- * Mesmo ligado, ele nao pega pedidos de formatacao de tabela/analise nem perguntas com anexo (ficam para a IA externa).
+ * GET /api/ia-perguntas — cron da Vercel de hora em hora (vercel.json). ?agora=1 = botao "Processar fila agora".
+ * So pega perguntas com atendente OPENAI ou KIMI; as do CLAUDE (padrao) sao atendidas pelo script local
+ * scripts/ia-perguntas-atender.mjs (guia em docs/ia-perguntas-atendimento.md).
+ *  - Duvidas (fatura, auditoria, CT-e, AMD...): agente com ferramentas de CONSULTA somente leitura no Supabase;
+ *    responde e avalia (tipo, prioridade, se precisa da equipe). Planilhas anexadas entram como amostra.
+ *  - Formatar tabela (modelo Verum): le as planilhas anexadas, manda em lotes de 40 linhas com o mesmo prompt da
+ *    tela Importacao IA de tabelas (api/_iaTabelasVerum.mjs), guarda o progresso em ia_perguntas.trabalho e, se nao
+ *    couber em uma chamada, aciona a continuacao (?continuar=<id>). No fim anexa os xlsx oficiais (rotas/fretes) e
+ *    um de conferencia (generalidades, gaps, observacoes).
+ * Variaveis: SUPABASE_URL (ou VITE_SUPABASE_URL), SUPABASE_SERVICE_ROLE_KEY, CRON_SECRET (opcional),
+ * OpenAI: OPENAI_API_KEY, OPENAI_MODEL / IA_PERGUNTAS_MODEL, OPENAI_BASE_URL;
+ * Kimi: KIMI_API_KEY, KIMI_MODEL / IA_PERGUNTAS_KIMI_MODEL, KIMI_BASE_URL. ROBO_URL_BASE para a continuacao.
  */
 import { createClient } from '@supabase/supabase-js';
+import * as tabelasVerum from './_iaTabelasVerum.mjs';
 
 export const config = { maxDuration: 300 };
 
@@ -335,24 +338,101 @@ function extrairJson(texto = '') {
   return { resposta: limpo, avaliacao: { tipo: 'OUTRO', prioridade: 'MEDIA', precisa_humano: true, acao_sugerida: 'Resposta fora do formato; revisar.', resumo: '' } };
 }
 
-async function chamarOpenAi({ baseUrl, apiKey, model, messages, semFerramentas }) {
-  const r = await fetch(`${baseUrl}/chat/completions`, {
+// ---------------------------------------------------------------------------------------------------------------
+// Provedores (mesmas variaveis da tela Importacao IA de tabelas). Os dois falam o formato chat/completions.
+const PROVEDORES = {
+  OPENAI: {
+    nome: 'OpenAI',
+    chave: () => process.env.OPENAI_API_KEY,
+    baseUrl: () => String(process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
+    modelo: () => process.env.IA_PERGUNTAS_MODEL || process.env.OPENAI_MODEL || 'gpt-5.6-luna',
+    variavel: 'OPENAI_API_KEY',
+  },
+  KIMI: {
+    nome: 'Kimi',
+    chave: () => process.env.KIMI_API_KEY,
+    baseUrl: () => String(process.env.KIMI_BASE_URL || 'https://api.moonshot.ai/v1').replace(/\/$/, ''),
+    modelo: () => process.env.IA_PERGUNTAS_KIMI_MODEL || process.env.KIMI_MODEL || 'k3',
+    variavel: 'KIMI_API_KEY',
+  },
+};
+const ATENDENTES_NUVEM = Object.keys(PROVEDORES);
+const BUCKET = 'ia-perguntas-anexos';
+const TIMEOUT_CHAMADA_MS = 200000;
+const CONCORRENCIA_LOTES = 4;
+const MAX_ENCADEAMENTO = 40;
+
+function configProvedor(atendente) {
+  const p = PROVEDORES[atendente];
+  if (!p) return null;
+  return { atendente, nome: p.nome, apiKey: p.chave(), baseUrl: p.baseUrl(), model: p.modelo(), variavel: p.variavel };
+}
+
+async function chamarModelo(ia, { messages, ferramentas = null, semFerramentas = false, json = false }) {
+  const corpo = { model: ia.model, messages };
+  if (ferramentas) { corpo.tools = ferramentas; corpo.tool_choice = semFerramentas ? 'none' : 'auto'; }
+  if (json) corpo.response_format = { type: 'json_object' };
+  const r = await fetch(`${ia.baseUrl}/chat/completions`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages, tools: FERRAMENTAS, tool_choice: semFerramentas ? 'none' : 'auto' }),
+    headers: { Authorization: `Bearer ${ia.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(corpo),
+    signal: AbortSignal.timeout(TIMEOUT_CHAMADA_MS),
   });
   const payload = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(payload?.error?.message || `OpenAI respondeu HTTP ${r.status}.`);
+  if (!r.ok) {
+    const msg = payload?.error?.message || payload?.message || `HTTP ${r.status}`;
+    if (/insufficient_quota|exceeded your current quota|billing|balance/i.test(msg)) throw new Error(`${ia.nome} sem saldo/quota: ${msg}`);
+    throw new Error(`${ia.nome}: ${msg}`);
+  }
   return payload;
 }
 
+const conversaDe = (p) => (Array.isArray(p.mensagens) && p.mensagens.length ? p.mensagens : [{ autor: 'usuario', nome: p.usuario_nome, texto: p.pergunta, em: p.criado_em, anexos: [] }]);
+const agoraIso = () => new Date().toISOString();
+const totalAnexos = (mensagens) => mensagens.reduce((t, m) => t + ((m.anexos || []).length), 0);
+
+async function baixarAnexo(db, anexo) {
+  const { data, error } = await db.storage.from(BUCKET).download(anexo.path);
+  if (error) throw new Error(`Nao baixou ${anexo.nome}: ${error.message}`);
+  return Buffer.from(await data.arrayBuffer());
+}
+
+async function subirArquivos(db, p, arquivos) {
+  const pasta = `${agoraIso().slice(0, 10)}/resp-${p.numero}-${Math.random().toString(36).slice(2, 8)}`;
+  const anexos = [];
+  for (const a of arquivos) {
+    const caminho = `${pasta}/${a.nome}`;
+    // eslint-disable-next-line no-await-in-loop
+    const { error } = await db.storage.from(BUCKET).upload(caminho, a.bytes, { upsert: false, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    if (error) throw new Error(`Upload de ${a.nome}: ${error.message}`);
+    const { data } = db.storage.from(BUCKET).getPublicUrl(caminho);
+    anexos.push({ nome: a.nome, tamanho: a.bytes.length, path: caminho, url: data?.publicUrl || '' });
+  }
+  return anexos;
+}
+
+// Amostra das planilhas anexadas (para a IA de duvidas enxergar o que o usuario mandou).
+async function amostraAnexos(db, p) {
+  const partes = [];
+  for (const m of conversaDe(p).filter((x) => x.autor === 'usuario')) {
+    for (const a of m.anexos || []) {
+      if (!tabelasVerum.ehPlanilha(a.nome)) { partes.push(`Anexo ${a.nome}: (arquivo nao lido automaticamente)`); continue; }
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const linhas = tabelasVerum.lerPlanilha(await baixarAnexo(db, a), a.nome);
+        partes.push(`Anexo ${a.nome} (${linhas.length} linhas; amostra): ${JSON.stringify(linhas.slice(0, 25)).slice(0, 6000)}`);
+      } catch (e) { partes.push(`Anexo ${a.nome}: ${e.message}`); }
+    }
+  }
+  return partes.join('\n');
+}
+
 async function responderPergunta(db, pergunta, ia, prazoFinal) {
-  const conversa = (Array.isArray(pergunta.mensagens) && pergunta.mensagens.length)
-    ? pergunta.mensagens
-    : [{ autor: 'usuario', nome: pergunta.usuario_nome, texto: pergunta.pergunta, em: pergunta.criado_em }];
+  const conversa = conversaDe(pergunta);
+  const anexos = await amostraAnexos(db, pergunta);
   const messages = [
     { role: 'system', content: CONHECIMENTO },
-    { role: 'user', content: `Dados da solicitacao #${pergunta.numero}: categoria ${pergunta.categoria}; referencia informada: ${pergunta.referencia || '(nenhuma)'}; usuario: ${pergunta.usuario_nome || '-'}; aberta em ${pergunta.criado_em}. Hoje: ${new Date().toISOString().slice(0, 10)}.` },
+    { role: 'user', content: `Dados da solicitacao #${pergunta.numero}: categoria ${pergunta.categoria}; referencia informada: ${pergunta.referencia || '(nenhuma)'}; usuario: ${pergunta.usuario_nome || '-'}; aberta em ${pergunta.criado_em}. Hoje: ${new Date().toISOString().slice(0, 10)}.${anexos ? `\n${anexos}` : ''}` },
     ...conversa.map((m) => ({ role: m.autor === 'usuario' ? 'user' : 'assistant', content: `${m.autor === 'humano' ? `[Resposta de ${m.nome || 'equipe'}] ` : ''}${m.texto}` })),
   ];
   const consultas = [];
@@ -361,10 +441,10 @@ async function responderPergunta(db, pergunta, ia, prazoFinal) {
     const ultimoPasso = passo === MAX_PASSOS - 1 || Date.now() > prazoFinal;
     if (ultimoPasso) messages.push({ role: 'user', content: 'Limite de consultas atingido: responda agora com o que ja apurou, no formato JSON pedido.' });
     // eslint-disable-next-line no-await-in-loop
-    const payload = await chamarOpenAi({ ...ia, messages, semFerramentas: ultimoPasso });
+    const payload = await chamarModelo(ia, { messages, ferramentas: FERRAMENTAS, semFerramentas: ultimoPasso });
     tokens += Number(payload?.usage?.total_tokens || 0);
     const msg = payload?.choices?.[0]?.message;
-    if (!msg) throw new Error('OpenAI nao devolveu mensagem.');
+    if (!msg) throw new Error(`${ia.nome} nao devolveu mensagem.`);
     const chamadas = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     if (!chamadas.length || ultimoPasso) return { ...extrairJson(msg.content || ''), consultas, tokens };
     messages.push(msg);
@@ -385,35 +465,137 @@ async function responderPergunta(db, pergunta, ia, prazoFinal) {
   throw new Error('Agente nao concluiu.');
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Formatar tabela no modelo Verum: le as planilhas anexadas, manda em lotes para a IA (mesmo prompt da Importacao IA),
+// guarda o progresso em ia_perguntas.trabalho (continua na chamada seguinte se nao couber no tempo) e devolve os xlsx.
+function contextoFormatacao(p) {
+  const textos = conversaDe(p).filter((m) => m.autor !== 'ia').map((m) => m.texto).join('\n');
+  const canal = /\bb2c\b|e-?commerce/i.test(`${p.referencia || ''} ${textos}`) ? 'B2C' : 'B2B';
+  return { canal, contexto: { pedido_do_usuario: textos.slice(0, 3000), referencia: p.referencia || '', canal } };
+}
+
+async function linhasDaFormatacao(db, p) {
+  // Planilhas da ultima mensagem do usuario que tem anexo (num questionamento novo vale o arquivo novo).
+  const doUsuario = conversaDe(p).filter((m) => m.autor === 'usuario' && (m.anexos || []).some((a) => tabelasVerum.ehPlanilha(a.nome)));
+  const msg = doUsuario[doUsuario.length - 1];
+  if (!msg) return { linhas: [], arquivos: [] };
+  const planilhas = msg.anexos.filter((a) => tabelasVerum.ehPlanilha(a.nome));
+  const brutas = [];
+  for (const a of planilhas) {
+    // eslint-disable-next-line no-await-in-loop
+    brutas.push(...tabelasVerum.lerPlanilha(await baixarAnexo(db, a), a.nome));
+  }
+  return { linhas: tabelasVerum.prepararLinhas(brutas), arquivos: planilhas.map((a) => a.nome) };
+}
+
+async function formatarTabela(db, p, ia, prazoFinal) {
+  const { linhas, arquivos } = await linhasDaFormatacao(db, p);
+  if (!linhas.length) {
+    return {
+      final: true,
+      texto: 'Não encontrei planilha (xlsx, xls ou csv) anexada para formatar. Se a tabela veio em PDF ou imagem, reabra a solicitação escolhendo o Claude como atendente, ou anexe a planilha.',
+      anexos: [], status: 'AGUARDANDO_HUMANO', tokens: 0,
+      avaliacao: { tipo: 'TAREFA', prioridade: 'MEDIA', precisa_humano: true, acao_sugerida: 'Anexar a tabela em planilha.', resumo: 'Sem planilha para formatar' },
+    };
+  }
+  const lotes = tabelasVerum.dividirLotes(linhas);
+  const chaveArquivos = `${arquivos.join('|')}#${linhas.length}`;
+  const anterior = p.trabalho && p.trabalho.chave === chaveArquivos && p.trabalho.atendente === ia.atendente ? p.trabalho : null;
+  const trabalho = anterior || { chave: chaveArquivos, atendente: ia.atendente, total_lotes: lotes.length, resultados: {}, iniciado_em: agoraIso() };
+  const { canal, contexto } = contextoFormatacao(p);
+  let tokens = 0;
+  const faltam = lotes.map((_, i) => i).filter((i) => !trabalho.resultados[i]);
+  let proximo = 0;
+  const erros = [];
+  const trabalhador = async () => {
+    while (proximo < faltam.length && Date.now() < prazoFinal) {
+      const i = faltam[proximo];
+      proximo += 1;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const payload = await chamarModelo(ia, { messages: tabelasVerum.mensagensLote({ linhas: lotes[i], contexto, arquivo: arquivos.join(', ') }), json: true });
+        tokens += Number(payload?.usage?.total_tokens || 0);
+        const texto = payload?.choices?.[0]?.message?.content || '';
+        trabalho.resultados[i] = JSON.parse(String(texto).replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim());
+      } catch (e) {
+        erros.push(`lote ${i + 1}: ${e.message || e}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCORRENCIA_LOTES, faltam.length) }, trabalhador));
+  const feitos = Object.keys(trabalho.resultados).length;
+  trabalho.feitos = feitos;
+  trabalho.erros = [...(trabalho.erros || []), ...erros].slice(-20);
+  if (feitos < lotes.length) {
+    // Erro de quota/chave nao adianta repetir: encerra com erro. Senao, continua depois.
+    if (erros.length && erros.every((e) => /sem saldo|quota|api key|unauthorized|401/i.test(e))) throw new Error(erros[0]);
+    if (erros.length && Number(trabalho.falhas_seguidas || 0) >= 3) throw new Error(`Lotes falhando: ${erros.slice(0, 3).join(' | ')}`);
+    trabalho.falhas_seguidas = erros.length && feitos === Number(anterior?.feitos || 0) ? Number(trabalho.falhas_seguidas || 0) + 1 : 0;
+    return { final: false, trabalho, tokens, progresso: `${feitos}/${lotes.length} lote(s)` };
+  }
+  const resultado = tabelasVerum.mesclarResultados(lotes.map((_, i) => trabalho.resultados[i]));
+  const gerado = tabelasVerum.gerarArquivosVerum(resultado, { canal, transportadora: p.referencia || '' });
+  const anexos = await subirArquivos(db, p, gerado.arquivos);
+  const gaps = (resultado.gaps || []).slice(0, 8).map((g) => `- ${g.tipo}: ${g.descricao}${g.linhas_afetadas ? ` (${g.linhas_afetadas} linha(s))` : ''}`);
+  const texto = [
+    `Tabela formatada no modelo Verum (${ia.nome}), a partir de ${arquivos.join(', ')} — ${linhas.length} linha(s) lida(s).`,
+    `- Transportadora: ${resultado.transportadora || p.referencia || '(não identificada)'}; origem: ${resultado.origem?.cidade || '-'}${resultado.origem?.uf ? `/${resultado.origem.uf}` : ''}; canal/unidade: ${canal}.`,
+    `- Vigência: ${resultado.vigencia?.inicio || '(não informada — o arquivo usa a padrão do Verum)'}${resultado.vigencia?.fim ? ` a ${resultado.vigencia.fim}` : ''}.`,
+    `- ${gerado.rotas} rota(s), ${gerado.fretes} frete(s), ${gerado.generalidades} taxa(s) em generalidades.`,
+    gerado.gaps ? `- ${gerado.gaps} ponto(s) para conferir (aba Gaps do arquivo de conferência):\n${gaps.join('\n')}` : '- Sem gaps apontados.',
+    'Confira o arquivo de conferência (generalidades, gaps e observações) antes de subir. Se algo estiver errado, responda aqui que eu refaço.',
+  ].join('\n');
+  return {
+    final: true, texto, anexos, tokens, status: 'RESPONDIDA',
+    avaliacao: { tipo: 'TAREFA', prioridade: 'MEDIA', precisa_humano: gerado.gaps > 0, acao_sugerida: gerado.gaps ? 'Conferir os gaps antes de subir a tabela.' : '', resumo: `Formatação Verum: ${gerado.rotas} rotas, ${gerado.fretes} fretes` },
+  };
+}
+
+async function avisarAndamento(db, p, ia, texto) {
+  const mensagens = [...conversaDe(p), { autor: 'ia', tipo: 'andamento', nome: `IA (${ia.nome})`, texto, em: agoraIso(), anexos: [] }];
+  await db.from('ia_perguntas').update({ mensagens, status: 'EM_ANDAMENTO', atendido_por: `IA (${ia.nome})`, em_analise_desde: agoraIso(), atualizado_em: agoraIso() }).eq('id', p.id);
+  return mensagens;
+}
+
+async function finalizar(db, p, ia, r, mensagensAtuais) {
+  const texto = String(r.texto || r.resposta || '').trim() || 'Nao consegui elaborar uma resposta.';
+  const avaliacao = r.avaliacao && typeof r.avaliacao === 'object' ? r.avaliacao : {};
+  const mensagens = [...mensagensAtuais, { autor: 'ia', nome: `IA (${ia.nome})`, texto, em: agoraIso(), anexos: r.anexos || [] }];
+  const { error } = await db.from('ia_perguntas').update({
+    atendido_por: `IA (${ia.nome})`,
+    status: r.status || (avaliacao.precisa_humano ? 'AGUARDANDO_HUMANO' : 'RESPONDIDA'),
+    resposta: texto, avaliacao, consultas: r.consultas || null, modelo: ia.model,
+    tokens: Number(p.tokens || 0) + Number(r.tokens || 0), erro: null, mensagens, qtd_anexos: totalAnexos(mensagens), trabalho: null,
+    respondido_em: agoraIso(), atualizado_em: agoraIso(), em_analise_desde: null,
+  }).eq('id', p.id);
+  if (error) throw new Error(error.message);
+}
+
 export default async function handler(req, res) {
-  const manual = /[?&]agora=1\b/.test(String(req.url || ''));
+  const urlReq = String(req.url || '');
+  const manual = /[?&]agora=1\b/.test(urlReq);
+  const continuar = (urlReq.match(/[?&]continuar=([0-9a-f-]{36})/) || [])[1] || '';
+  const profundidade = Number(req.headers['x-ia-encadeamento'] || 0);
   const segredo = process.env.CRON_SECRET;
   if (!manual && segredo && req.headers.authorization !== `Bearer ${segredo}`) return res.status(401).json({ erro: 'Nao autorizado.' });
-  if (process.env.IA_PERGUNTAS_AUTOMATICO !== '1') {
-    return res.status(200).json({ ok: true, pulou: true, motivo: 'Agente automatico desligado: as perguntas sao atendidas pela IA externa de hora em hora.' });
-  }
   const inicio = Date.now();
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const chave = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const apiKey = process.env.OPENAI_API_KEY;
   if (!url || !chave) return res.status(500).json({ erro: 'SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY nao configuradas.' });
-  if (!apiKey) return res.status(503).json({ erro: 'Configure OPENAI_API_KEY no ambiente do servidor.' });
   const db = createClient(url, chave, { auth: { persistSession: false } });
-  const ia = {
-    apiKey,
-    baseUrl: String(process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
-    model: process.env.IA_PERGUNTAS_MODEL || process.env.OPENAI_MODEL || 'gpt-5.6-luna',
-  };
 
-  const presaDesde = new Date(Date.now() - 15 * 60000).toISOString();
-  const { data: fila, error } = await db.from('ia_perguntas').select('*')
-    .or(`status.eq.PENDENTE,and(status.eq.EM_ANALISE,em_analise_desde.lt.${presaDesde})`)
-    .order('criado_em', { ascending: true }).limit(MAX_PERGUNTAS);
-  if (error) return res.status(500).json({ erro: `ia_perguntas: ${error.message} (aplicar a migration 20261201_003_ia_perguntas.sql)` });
+  // So as perguntas destinadas a OpenAI/Kimi. As do Claude (padrao) sao atendidas pelo script local.
+  const presaDesde = new Date(Date.now() - 12 * 60000).toISOString();
+  let q = db.from('ia_perguntas').select('*').in('atendente', ATENDENTES_NUVEM);
+  q = continuar
+    ? q.eq('id', continuar)
+    : q.or(`status.eq.PENDENTE,and(status.in.(EM_ANALISE,EM_ANDAMENTO),em_analise_desde.lt.${presaDesde})`);
+  const { data: fila, error } = await q.order('criado_em', { ascending: true }).limit(MAX_PERGUNTAS);
+  if (error) return res.status(500).json({ erro: `ia_perguntas: ${error.message} (aplicar as migrations 20261201_003 a 005 de ia_perguntas)` });
 
   let rodadaId = null;
   try {
-    const { data } = await db.from('ia_perguntas_rodadas').insert({ origem: manual ? 'manual' : 'cron', pendentes: fila?.length || 0 }).select('id').single();
+    const { data } = await db.from('ia_perguntas_rodadas').insert({ origem: continuar ? 'continuacao' : (manual ? 'manual' : 'cron'), pendentes: fila?.length || 0 }).select('id').single();
     rodadaId = data?.id || null;
   } catch { rodadaId = null; }
 
@@ -421,49 +603,75 @@ export default async function handler(req, res) {
   let erros = 0;
   let tokensTotal = 0;
   const detalhe = [];
+  const continuarDepois = [];
   for (const p of fila || []) {
     if (Date.now() - inicio > ORCAMENTO_MS) break;
-    // Tarefas com arquivo (formatar tabela, analise, qualquer anexo) ficam para a IA externa.
-    if (['FORMATAR_TABELA', 'ANALISE'].includes(p.categoria) || Number(p.qtd_anexos || 0) > 0) continue;
-    // Trava otimista: so segue se ninguem pegou a pergunta no meio tempo.
+    const ia = configProvedor(p.atendente);
+    if (!ia?.apiKey) {
+      // eslint-disable-next-line no-await-in-loop
+      await db.from('ia_perguntas').update({ status: 'ERRO', erro: `${ia?.nome || p.atendente} nao configurada no servidor (${ia?.variavel || '?'}). Reabra escolhendo outro atendente.`, atualizado_em: agoraIso() }).eq('id', p.id);
+      erros += 1;
+      detalhe.push(`#${p.numero}: ${p.atendente} sem chave`);
+      continue;
+    }
+    // Trava: so segue se ninguem pegou a pergunta no meio tempo (marca o horario do atendimento).
     // eslint-disable-next-line no-await-in-loop
-    const { data: travada } = await db.from('ia_perguntas').update({ status: 'EM_ANALISE', em_analise_desde: new Date().toISOString(), tentativas: Number(p.tentativas || 0) + 1 })
+    const { data: travada } = await db.from('ia_perguntas').update({ em_analise_desde: agoraIso(), tentativas: Number(p.tentativas || 0) + 1, ...(p.status === 'PENDENTE' ? { status: 'EM_ANALISE' } : {}) })
       .eq('id', p.id).eq('status', p.status).select('id').maybeSingle();
     if (!travada) continue;
+    const formatar = p.categoria === 'FORMATAR_TABELA';
     try {
+      let mensagens = conversaDe(p);
+      if (formatar && p.status === 'PENDENTE') {
+        // eslint-disable-next-line no-await-in-loop
+        mensagens = await avisarAndamento(db, p, ia, `Recebi a tabela e já comecei a formatar no modelo Verum (${ia.nome}). Tabelas grandes são processadas em partes; devolvo os arquivos aqui ao terminar.`);
+      }
+      const prazo = inicio + ORCAMENTO_MS;
       // eslint-disable-next-line no-await-in-loop
-      const r = await responderPergunta(db, p, ia, inicio + ORCAMENTO_MS + 30000);
-      const avaliacao = r.avaliacao && typeof r.avaliacao === 'object' ? r.avaliacao : {};
-      const texto = String(r.resposta || '').trim() || 'Nao consegui elaborar uma resposta.';
-      const mensagens = [...(Array.isArray(p.mensagens) && p.mensagens.length ? p.mensagens : [{ autor: 'usuario', nome: p.usuario_nome, texto: p.pergunta, em: p.criado_em }]),
-        { autor: 'ia', nome: 'IA (OpenAI)', texto, em: new Date().toISOString() }];
+      const r = formatar ? await formatarTabela(db, { ...p, mensagens }, ia, prazo) : await responderPergunta(db, p, ia, prazo + 30000);
+      tokensTotal += Number(r.tokens || 0);
+      if (formatar && !r.final) {
+        // eslint-disable-next-line no-await-in-loop
+        await db.from('ia_perguntas').update({ trabalho: r.trabalho, status: 'EM_ANDAMENTO', tentativas: 0, tokens: Number(p.tokens || 0) + Number(r.tokens || 0), atualizado_em: agoraIso(), em_analise_desde: agoraIso() }).eq('id', p.id);
+        continuarDepois.push(p.id);
+        detalhe.push(`#${p.numero}: formatando ${r.progresso}`);
+        break; // o tempo desta chamada acabou
+      }
       // eslint-disable-next-line no-await-in-loop
-      await db.from('ia_perguntas').update({
-        atendido_por: 'IA (OpenAI)',
-        status: avaliacao.precisa_humano ? 'AGUARDANDO_HUMANO' : 'RESPONDIDA',
-        resposta: texto, avaliacao, consultas: r.consultas, modelo: ia.model,
-        tokens: Number(p.tokens || 0) + r.tokens, erro: null, mensagens,
-        respondido_em: new Date().toISOString(), atualizado_em: new Date().toISOString(), em_analise_desde: null,
-      }).eq('id', p.id);
+      await finalizar(db, p, ia, r, mensagens);
       respondidas += 1;
-      tokensTotal += r.tokens;
-      detalhe.push(`#${p.numero}: ${avaliacao.tipo || '-'}${avaliacao.precisa_humano ? ' (humano)' : ''}`);
+      detalhe.push(`#${p.numero}: ${ia.nome} ${r.avaliacao?.tipo || '-'}`);
     } catch (e) {
       erros += 1;
       const tentativas = Number(p.tentativas || 0) + 1;
+      const definitivo = tentativas >= MAX_TENTATIVAS || /sem saldo|quota|nao configurada/i.test(String(e.message));
       // eslint-disable-next-line no-await-in-loop
       await db.from('ia_perguntas').update({
-        status: tentativas >= MAX_TENTATIVAS ? 'ERRO' : 'PENDENTE', erro: String(e.message || e).slice(0, 500),
-        atualizado_em: new Date().toISOString(), em_analise_desde: null,
+        status: definitivo ? 'ERRO' : 'PENDENTE', erro: String(e.message || e).slice(0, 500),
+        atualizado_em: agoraIso(), em_analise_desde: null,
       }).eq('id', p.id);
       detalhe.push(`#${p.numero}: erro ${String(e.message || e).slice(0, 120)}`);
     }
   }
 
+  // Formatacao que nao coube no tempo: aciona a proxima chamada (como o Robo Auditor), sem esperar o cron.
+  let encadeou = false;
+  if (continuarDepois.length && profundidade < MAX_ENCADEAMENTO) {
+    const base = String(process.env.ROBO_URL_BASE || process.env.VITE_APP_URL || 'https://central-fretes-2.vercel.app').replace(/\/$/, '');
+    const cab = { 'x-ia-encadeamento': String(profundidade + 1) };
+    if (segredo) cab.authorization = `Bearer ${segredo}`;
+    const resp = await fetch(`${base}/api/ia-perguntas?continuar=${continuarDepois[0]}`, { headers: cab, signal: AbortSignal.timeout(4000) }).catch(() => null);
+    encadeou = !resp || resp.ok;
+    if (resp && !resp.ok) detalhe.push(`continuacao recusada HTTP ${resp.status}`);
+  }
+
   if (rodadaId) {
     await db.from('ia_perguntas_rodadas').update({
-      finalizado_em: new Date().toISOString(), respondidas, erros, tokens: tokensTotal, detalhe: detalhe.join(' | ').slice(0, 2000),
+      finalizado_em: agoraIso(), respondidas, erros, tokens: tokensTotal, detalhe: detalhe.join(' | ').slice(0, 2000),
     }).eq('id', rodadaId);
   }
-  return res.status(200).json({ ok: true, pendentes: fila?.length || 0, respondidas, erros, tokens: tokensTotal, detalhe });
+  return res.status(200).json({ ok: true, pendentes: fila?.length || 0, respondidas, erros, tokens: tokensTotal, encadeou, detalhe });
 }
+
+// Para teste local (scripts de teste com banco/IA simulados).
+export const _interno = { formatarTabela, responderPergunta, configProvedor };

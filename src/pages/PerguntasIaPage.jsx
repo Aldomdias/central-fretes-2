@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   avaliarResposta,
+  atendentesDaCategoria,
   CATEGORIAS_PERGUNTA,
+  rotuloAtendente,
   criarPergunta,
   encerrarPergunta,
   listarPerguntas,
@@ -85,6 +87,20 @@ function SeletorArquivos({ arquivos, onChange, rotulo = 'Anexar arquivos' }) {
   );
 }
 
+function SeletorAtendente({ categoria, valor, onChange, rotulo = 'Quem atende' }) {
+  const opcoes = atendentesDaCategoria(categoria);
+  const atual = opcoes.some((o) => o.chave === valor) ? valor : 'CLAUDE';
+  return (
+    <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+      {rotulo}
+      <select value={atual} onChange={(e) => onChange(e.target.value)} title={opcoes.find((o) => o.chave === atual)?.descricao}>
+        {opcoes.map((o) => <option key={o.chave} value={o.chave}>{o.label}</option>)}
+      </select>
+      <span style={{ color: 'var(--muted)' }}>{opcoes.find((o) => o.chave === atual)?.descricao}</span>
+    </label>
+  );
+}
+
 function Selo({ status }) {
   const s = STATUS_PERGUNTA[status] || { label: status, cor: '#718096' };
   return <span style={estilos.selo(s.cor)}>{s.label}</span>;
@@ -92,6 +108,7 @@ function Selo({ status }) {
 
 function NovaPergunta({ sessao, onCriada }) {
   const [categoria, setCategoria] = useState('FATURA');
+  const [atendente, setAtendente] = useState('CLAUDE');
   const [referencia, setReferencia] = useState('');
   const [texto, setTexto] = useState('');
   const [arquivos, setArquivos] = useState([]);
@@ -110,7 +127,7 @@ function NovaPergunta({ sessao, onCriada }) {
     setErro('');
     try {
       if (cat?.pedeAnexo && !arquivos.length) throw new Error('Anexe a tabela que deve ser formatada.');
-      const nova = await criarPergunta({ sessao, categoria, referencia, pergunta: texto, arquivos });
+      const nova = await criarPergunta({ sessao, categoria, referencia, pergunta: texto, arquivos, atendente });
       setTexto('');
       setReferencia('');
       setArquivos([]);
@@ -125,7 +142,7 @@ function NovaPergunta({ sessao, onCriada }) {
   return (
     <form className="panel-card" onSubmit={enviar} style={{ display: 'grid', gap: 10 }}>
       <div className="panel-title">Nova pergunta</div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(160px, 220px) minmax(180px, 1fr)', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(160px, 220px) minmax(180px, 1fr) minmax(160px, 260px)', gap: 10, alignItems: 'start' }}>
         <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
           Assunto
           <select value={categoria} onChange={(e) => setCategoria(e.target.value)}>
@@ -136,6 +153,7 @@ function NovaPergunta({ sessao, onCriada }) {
           Referência
           <input value={referencia} onChange={(e) => setReferencia(e.target.value)} placeholder={dica} />
         </label>
+        <SeletorAtendente categoria={categoria} valor={atendente} onChange={setAtendente} />
       </div>
       <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
         Pergunta
@@ -163,6 +181,7 @@ function NovaPergunta({ sessao, onCriada }) {
 function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
   const [texto, setTexto] = useState('');
   const [arquivos, setArquivos] = useState([]);
+  const [atendente, setAtendente] = useState(pergunta.atendente || 'CLAUDE');
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
   const dono = String(pergunta.usuario_id || '') === String(sessao?.id || '');
@@ -193,7 +212,10 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
           #{pergunta.numero} · {CATEGORIAS_PERGUNTA.find((c) => c.chave === pergunta.categoria)?.label || pergunta.categoria}
           {pergunta.referencia ? ` · ${pergunta.referencia}` : ''}
         </div>
-        <Selo status={pergunta.status} />
+        <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, color: 'var(--muted)' }}>
+          Atendente: {rotuloAtendente(pergunta.atendente)}
+          <Selo status={pergunta.status} />
+        </span>
       </div>
 
       <div style={{ display: 'grid', gap: 8 }}>
@@ -261,8 +283,11 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
           )}
           <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={reabrir ? 'Novo questionamento ou complemento...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
           <SeletorArquivos arquivos={arquivos} onChange={setArquivos} />
+          <div style={{ maxWidth: 320 }}>
+            <SeletorAtendente categoria={pergunta.categoria} valor={atendente} onChange={setAtendente} rotulo="Enviar para" />
+          </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos }))}>
+            <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos, atendente }))}>
               {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
             </button>
             {equipe && (
@@ -358,7 +383,7 @@ export default function PerguntasIaPage({ sessao }) {
           <span>Última resposta da IA: {rodada ? `${dataHora(rodada.respondido_em)} · ${rodada.atendido_por}` : '-'}</span>
           {equipe && (
             <button type="button" className="btn-secondary" disabled={processando} onClick={rodarAgora}>
-              {processando ? 'IA processando...' : 'Processar fila agora'}
+              {processando ? 'IA processando...' : 'Processar fila OpenAI/Kimi agora'}
             </button>
           )}
         </div>
@@ -405,6 +430,7 @@ export default function PerguntasIaPage({ sessao }) {
                   {equipe && todas ? `${p.usuario_nome || '-'} · ` : ''}{dataHora(p.criado_em)}
                   {equipe && p.avaliacao?.prioridade ? ` · prioridade ${p.avaliacao.prioridade}` : ''}
                   {p.qtd_anexos ? ` · 📎 ${p.qtd_anexos}` : ''}
+                  {` · ${rotuloAtendente(p.atendente)}`}
                 </div>
               </div>
             ))}

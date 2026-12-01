@@ -11,6 +11,16 @@ export const CATEGORIAS_PERGUNTA = [
   { chave: 'GERAL', label: 'Outro assunto', dicaReferencia: 'Opcional' },
 ];
 
+// Quem atende: Claude (padrao, IA do Aldo de hora em hora) ou o agente da nuvem com OpenAI/Kimi.
+export const ATENDENTES_IA = [
+  { chave: 'CLAUDE', label: 'Claude', descricao: 'Atende tudo: dúvidas, formatação de tabela (inclusive PDF), análises e relatórios.' },
+  { chave: 'OPENAI', label: 'OpenAI', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
+  { chave: 'KIMI', label: 'Kimi', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
+];
+// Analise/estudo pede raciocinio sobre a base: fica com o Claude.
+export const atendentesDaCategoria = (categoria) => (categoria === 'ANALISE' ? ATENDENTES_IA.filter((a) => a.chave === 'CLAUDE') : ATENDENTES_IA);
+export const rotuloAtendente = (chave) => ATENDENTES_IA.find((a) => a.chave === chave)?.label || 'Claude';
+
 export const STATUS_PERGUNTA = {
   PENDENTE: { label: 'Aguardando IA', cor: '#b7791f' },
   EM_ANALISE: { label: 'IA analisando', cor: '#3182ce' },
@@ -31,11 +41,19 @@ function cliente() {
 
 function erroAmigavel(error) {
   const msg = error?.message || String(error || '');
+  if (/atendente|trabalho/.test(msg) && /does not exist|schema cache|not find/i.test(msg)) return new Error('Falta aplicar a migration supabase/migrations/20261201_005_ia_perguntas_atendente.sql.');
+  if (/qtd_anexos|atendido_por/.test(msg) && /does not exist|schema cache|not find/i.test(msg)) return new Error('Falta aplicar a migration supabase/migrations/20261201_004_ia_perguntas_anexos.sql.');
   if (/ia_perguntas/.test(msg) && /does not exist|schema cache|not find/i.test(msg)) return new Error(`Tabela de perguntas não existe. ${MIGRATION}`);
   return new Error(msg);
 }
 
 const agora = () => new Date().toISOString();
+
+// OpenAI/Kimi atendem na nuvem: aciona o agente na hora (sem esperar o cron). Falha aqui nao atrapalha: o cron pega depois.
+function acionarAgenteNuvem(pergunta) {
+  if (!pergunta || !['OPENAI', 'KIMI'].includes(pergunta.atendente)) return;
+  try { fetch('/api/ia-perguntas?agora=1').catch(() => {}); } catch { /* sem rede */ }
+}
 
 const BUCKET_ANEXOS = 'ia-perguntas-anexos';
 const LIMITE_ANEXO_MB = 30;
@@ -76,7 +94,7 @@ export async function listarPerguntas({ sessao, todas = false, limite = 300 } = 
   return data || [];
 }
 
-export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [] }) {
+export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE' }) {
   const texto = String(pergunta || '').trim();
   if (texto.length < 10) throw new Error('Descreva a pergunta com um pouco mais de detalhe.');
   const nome = sessao?.nome || sessao?.email || 'Usuário';
@@ -86,26 +104,31 @@ export async function criarPergunta({ sessao, categoria, referencia, pergunta, a
     usuario_nome: nome,
     usuario_email: sessao?.email || '',
     categoria: categoria || 'GERAL',
+    atendente: categoria === 'ANALISE' ? 'CLAUDE' : (atendente || 'CLAUDE'),
     referencia: String(referencia || '').trim() || null,
     pergunta: texto,
     mensagens: [{ autor: 'usuario', nome, texto, em: agora(), anexos }],
     qtd_anexos: anexos.length,
   }).select('*').single();
   if (error) throw erroAmigavel(error);
+  acionarAgenteNuvem(data);
   return data;
 }
 
 // Usuario (ou a equipe) replica, questiona a resposta ou pede mais: reabre (mesmo encerrada) e volta para a fila da IA
 // com a conversa inteira.
-export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [] }) {
+export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null }) {
   const conteudo = String(texto || '').trim();
   if (!conteudo) throw new Error('Escreva a mensagem.');
   const anexos = await enviarAnexos(arquivos);
   const mensagens = [...(pergunta.mensagens || []), { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos }];
   const { data, error } = await cliente().from('ia_perguntas').update({
-    mensagens, qtd_anexos: contarAnexos(mensagens), status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null, util: null,
+    mensagens, qtd_anexos: contarAnexos(mensagens), trabalho: null,
+    ...(atendente ? { atendente: pergunta.categoria === 'ANALISE' ? 'CLAUDE' : atendente } : {}),
+    status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null, util: null,
   }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
+  acionarAgenteNuvem(data);
   return data;
 }
 
