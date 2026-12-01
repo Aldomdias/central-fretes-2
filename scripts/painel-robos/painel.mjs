@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 const PASTA = path.dirname(fileURLToPath(import.meta.url));
 const lerJson = (arq, padrao) => { try { return JSON.parse(fs.readFileSync(arq, 'utf8')); } catch { return padrao; } };
 const CONFIG = lerJson(path.join(PASTA, 'config.json'), {});
+const VERSAO = '2026-12-01 c'; // mostrada no topo da pagina: se nao aparecer, o painel aberto e o ANTIGO (feche a janela dele e abra de novo)
 const PORTA = Number(CONFIG.porta || 8765);
 const RAIZ = path.resolve(PASTA, CONFIG.pastaRobos || '..');
 const TOKEN = crypto.randomBytes(16).toString('hex');
@@ -168,7 +169,7 @@ const servidor = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/' || url.pathname === '/index.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(HTML.replace('__TOKEN__', TOKEN).replace('__CENTRAL__', String(CONFIG.centralUrl || '')));
+    res.end(HTML.replace('__TOKEN__', TOKEN).replace('__CENTRAL__', String(CONFIG.centralUrl || '')).replace('__VERSAO__', VERSAO));
     return;
   }
   if (!url.pathname.startsWith('/api/')) { res.writeHead(404); res.end(); return; }
@@ -197,7 +198,14 @@ const servidor = http.createServer((req, res) => {
 });
 
 servidor.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') { console.log(`O painel ja esta aberto em http://127.0.0.1:${PORTA} (porta em uso).`); process.exit(0); }
+  if (e.code === 'EADDRINUSE') {
+    console.log('');
+    console.log(`ATENCAO: ja existe um painel aberto na porta ${PORTA} (pode ser a versao ANTIGA).`);
+    console.log('Feche a janela preta dele (ou encerre o node.exe no Gerenciador de Tarefas) e abra o painel.cmd de novo.');
+    console.log('A versao deste painel novo e: ' + VERSAO);
+    process.exitCode = 1;
+    return;
+  }
   console.error(e.message); process.exit(1);
 });
 servidor.listen(PORTA, '127.0.0.1', () => {
