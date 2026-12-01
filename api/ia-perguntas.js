@@ -352,7 +352,7 @@ const PROVEDORES = {
     nome: 'Kimi',
     chave: () => process.env.KIMI_API_KEY,
     baseUrl: () => String(process.env.KIMI_BASE_URL || 'https://api.moonshot.ai/v1').replace(/\/$/, ''),
-    modelo: () => process.env.IA_PERGUNTAS_KIMI_MODEL || process.env.KIMI_MODEL || 'k3',
+    modelo: () => process.env.IA_PERGUNTAS_KIMI_MODEL || process.env.KIMI_MODEL || 'kimi-k3',
     variavel: 'KIMI_API_KEY',
   },
 };
