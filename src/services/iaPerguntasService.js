@@ -94,7 +94,8 @@ export async function listarPerguntas({ sessao, todas = false, limite = 300 } = 
   return data || [];
 }
 
-export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE' }) {
+// origem (opcional): de onde veio o pedido, para devolver o resultado la (ex.: Portal de tabelas fracionado).
+export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE', origem = null }) {
   const texto = String(pergunta || '').trim();
   if (texto.length < 10) throw new Error('Descreva a pergunta com um pouco mais de detalhe.');
   const nome = sessao?.nome || sessao?.email || 'Usuário';
@@ -109,10 +110,23 @@ export async function criarPergunta({ sessao, categoria, referencia, pergunta, a
     pergunta: texto,
     mensagens: [{ autor: 'usuario', nome, texto, em: agora(), anexos }],
     qtd_anexos: anexos.length,
+    ...(origem ? { origem } : {}),
   }).select('*').single();
-  if (error) throw erroAmigavel(error);
+  if (error) {
+    if (origem && /origem/.test(error.message || '')) throw new Error('Falta aplicar a migration supabase/migrations/20261201_006_ia_perguntas_origem.sql.');
+    throw erroAmigavel(error);
+  }
   acionarAgenteNuvem(data);
   return data;
+}
+
+// Pedidos a IA feitos a partir de um convite do Portal de tabelas fracionado (mais novos primeiro).
+export async function listarPerguntasDoConviteFracionado(conviteId) {
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('id,numero,status,atendente,atendido_por,criado_em,respondido_em,erro,origem,mensagens')
+    .eq('origem->>convite_id', String(conviteId)).order('criado_em', { ascending: false });
+  if (error) return [];
+  return data || [];
 }
 
 // Usuario (ou a equipe) replica, questiona a resposta ou pede mais: reabre (mesmo encerrada) e volta para a fila da IA

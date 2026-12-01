@@ -89,6 +89,16 @@ export async function carregarAnexosFracionado(conviteId) {
   return (data || []).map((a) => ({ ...a, categoria: a.categoria || (/^\[(DESTINOS|GENERALIDADES)\]/.exec(a.nome || '')?.[1] || 'TABELA') }));
 }
 
+// Anexo do transportador como File (para mandar para a fila da IA sem baixar no computador).
+export async function anexoFracionadoComoArquivo(id) {
+  const { data, error } = await client().from('fracionado_anexos').select('nome,tipo,conteudo').eq('id', id).single();
+  if (error) throw error;
+  const bin = atob(data.conteudo);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return new File([bytes], String(data.nome || 'arquivo'), { type: data.tipo || 'application/octet-stream' });
+}
+
 export async function baixarAnexoFracionado(id) {
   const { data, error } = await client().from('fracionado_anexos').select('nome,tipo,conteudo').eq('id', id).single();
   if (error) throw error;

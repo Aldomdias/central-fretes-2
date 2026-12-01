@@ -55,6 +55,12 @@ Consultar o banco. Para "por que não auditou a fatura X", aplique as regras do 
 ### Formatar tabela (modelo Verum / AMD)
 O usuário anexa a tabela no layout da transportadora. A entrega são os arquivos prontos para subir no sistema.
 
+**Pedidos vindos do Portal de tabelas fracionado** (campo `origem.tipo = FRACIONADO_PORTAL`): a equipe clica em
+"Formatar com IA" numa tabela própria enviada pelo transportador. O pedido chega com os arquivos do canal, nomeados
+`[TABELA]` (preços), `[DESTINOS]` (cidades, rota/região, prazo e taxas por destino) e `[GENERALIDADES]` (opcional). O texto
+traz o canal, as origens, a vigência, o ICMS e as generalidades digitadas. Use os destinos para as rotas e a tabela para os
+fretes. A resposta com os anexos aparece sozinha no portal, no card do convite, então não é preciso fazer mais nada.
+
 1. **Referência do que já existe:** procure a tabela vigente da transportadora. Ela está nas tabelas `transportadoras` →
    `origens` → `rotas` / `cotacoes` / `generalidades`. Procure também nas negociações: `tabelas_negociacao`,
    `tabelas_negociacao_itens` e `tabelas_negociacao_taxas_destino`. Elas mostram como a transportadora já foi cadastrada:

@@ -2,8 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import { buscarCnpjRaizesPorNome } from '../services/lotacaoCotacaoService';
 import { CDS_B2C } from '../utils/tabelaPadraoB2c';
+import { carregarSessao } from '../utils/authLocal';
 import {
-  baixarAnexoFracionado, carregarAnexosFracionado, cancelarConviteFracionado, carregarAtendimentoFracionado, carregarRespostasFracionado, excluirConviteFracionado, gerarConviteFracionado,
+  ATENDENTES_IA, STATUS_PERGUNTA, criarPergunta, listarPerguntasDoConviteFracionado, rotuloAtendente, urlAnexo,
+} from '../services/iaPerguntasService';
+import {
+  anexoFracionadoComoArquivo, baixarAnexoFracionado, carregarAnexosFracionado, cancelarConviteFracionado, carregarAtendimentoFracionado, carregarRespostasFracionado, excluirConviteFracionado, gerarConviteFracionado,
   gerarVolumetriaPronta, linkConviteFracionado, listarConvitesFracionado, listarOrigensCadastradas, listarEnviosFracionado, reabrirConviteFracionado, renovarConviteFracionado, statusVolumetriaConvite,
 } from '../services/fracionadoCotacaoService';
 import {
@@ -202,6 +206,103 @@ function CadastroResumo({ convite }) {
   );
 }
 
+// Tabela propria do transportador -> fila de Perguntas para a IA (Claude, OpenAI ou Kimi) para formatar no modelo
+// Verum. Os arquivos do canal vao junto; quando a IA responde, os arquivos prontos aparecem aqui.
+function textoPedidoIa(convite, canal, g) {
+  const origens = origensDoConviteFracionado(convite).filter(Boolean);
+  return [
+    `Formatar no modelo Verum (rotas e fretes) a tabela própria enviada pela transportadora ${convite.transportadora} no Portal de tabelas fracionado.`,
+    `- Canal: ${CANAIS_FRACIONADO[canal] || canal} (${canal === 'B2C' ? 'B2C' : 'B2B/Atacado'})`,
+    origens.length ? `- Origem(ns): ${origens.join(', ')}` : '',
+    `- Vigência informada: ${g.vigencia ? dataBr(g.vigencia) : 'não informada'}`,
+    `- Valores já incluem ICMS: ${g.icms_incluso === 'SIM' ? 'sim' : g.icms_incluso === 'NAO' ? 'não (ICMS por fora)' : 'não informado'}`,
+    (g.taxas || []).length ? `- Taxas gerais informadas no portal: ${(g.taxas || []).map((t) => `${t.n} ${t.v}${t.u === '%' ? '%' : t.u === 'R$/KG' ? ' R$/kg' : ''}`).join('; ')}` : '',
+    `- Arquivos anexados: [TABELA] tabela de preços; [DESTINOS] cidades atendidas com rota/região, prazo e taxas por destino; [GENERALIDADES] regras gerais (se houver).`,
+    g.generalidades ? `- Generalidades / observações digitadas pelo transportador (avaliar se entram no escopo):\n${g.generalidades}` : '',
+    'Use os destinos para montar as rotas (IBGE, prazo) e a tabela para os fretes; taxas gerais vão em generalidades. Aponte nos gaps o que faltar.',
+  ].filter(Boolean).join('\n');
+}
+
+function FormatarComIa({ convite, canal, arquivos }) {
+  const [atendente, setAtendente] = useState('CLAUDE');
+  const [pedidos, setPedidos] = useState([]);
+  const [ocupado, setOcupado] = useState(false);
+  const [msg, setMsg] = useState('');
+  const carregar = useCallback(() => {
+    listarPerguntasDoConviteFracionado(convite.id).then((l) => setPedidos(l.filter((p) => p.origem?.canal === canal))).catch(() => {});
+  }, [convite.id, canal]);
+  useEffect(() => {
+    carregar();
+    const t = window.setInterval(carregar, 60000);
+    return () => window.clearInterval(t);
+  }, [carregar]);
+  const temPlanilha = arquivos.some((a) => /\.(xlsx|xls|xlsb|xlsm|csv)$/i.test(a.nome || ''));
+  const enviar = async () => {
+    if (!arquivos.length) { setMsg('Este canal não tem arquivos anexados.'); return; }
+    if (atendente !== 'CLAUDE' && !temPlanilha && !window.confirm('OpenAI/Kimi só leem planilha (Excel/CSV) e os arquivos deste canal não têm nenhuma. Enviar assim mesmo?')) return;
+    setOcupado(true);
+    setMsg('Preparando os arquivos...');
+    try {
+      const files = [];
+      for (const a of arquivos) files.push(await anexoFracionadoComoArquivo(a.id)); // eslint-disable-line no-await-in-loop
+      const g = convite.dados_gerais?.[canal] || {};
+      const p = await criarPergunta({
+        sessao: carregarSessao(),
+        categoria: 'FORMATAR_TABELA',
+        referencia: `${convite.transportadora} · ${canal}`,
+        pergunta: textoPedidoIa(convite, canal, g),
+        arquivos: files,
+        atendente,
+        origem: { tipo: 'FRACIONADO_PORTAL', convite_id: convite.id, canal, transportadora: convite.transportadora },
+      });
+      setMsg(`Pedido #${p.numero} enviado para ${rotuloAtendente(atendente)}. O resultado aparece aqui e na tela Perguntas para a IA.`);
+      carregar();
+    } catch (e) {
+      setMsg(`Não foi possível enviar: ${e.message}`);
+    } finally {
+      setOcupado(false);
+    }
+  };
+  return (
+    <div style={{ border: '1px dashed #93c5fd', background: '#eff6ff', borderRadius: 8, padding: 10, margin: '8px 0', fontSize: 13 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <b>Formatar com IA (modelo Verum):</b>
+        <select value={atendente} onChange={(e) => setAtendente(e.target.value)} disabled={ocupado}>
+          {ATENDENTES_IA.map((a) => <option key={a.chave} value={a.chave}>{a.label}</option>)}
+        </select>
+        <button style={btnSec} disabled={ocupado || !arquivos.length} onClick={enviar}>{ocupado ? 'Enviando...' : 'Enviar para a fila da IA'}</button>
+        <small style={{ color: '#64748b' }}>
+          {atendente === 'CLAUDE' ? 'Claude lê também PDF/Word e atende de hora em hora.' : `${rotuloAtendente(atendente)} começa na hora, mas só lê Excel/CSV.`}
+        </small>
+      </div>
+      {msg && <div style={{ marginTop: 6 }}>{msg}</div>}
+      {pedidos.map((p) => {
+        const st = STATUS_PERGUNTA[p.status] || { label: p.status, cor: '#64748b' };
+        const ultimaIa = [...(p.mensagens || [])].reverse().find((m) => m.autor !== 'usuario' && m.tipo !== 'andamento');
+        const pronto = ['RESPONDIDA', 'AGUARDANDO_HUMANO', 'ENCERRADA'].includes(p.status) && ultimaIa;
+        return (
+          <div key={p.id} style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid #bfdbfe' }}>
+            <span style={{ background: st.cor, color: '#fff', borderRadius: 999, padding: '1px 8px', fontSize: 11, fontWeight: 700 }}>{st.label}</span>
+            {' '}Pedido #{p.numero} · {rotuloAtendente(p.atendente)} · enviado {dataHoraBr(p.criado_em)}{p.respondido_em ? ` · respondido ${dataHoraBr(p.respondido_em)}` : ''}
+            {p.status === 'ERRO' && p.erro && <div style={{ color: '#b91c1c' }}>{p.erro}</div>}
+            {pronto && (
+              <div style={{ marginTop: 4 }}>
+                <div style={{ whiteSpace: 'pre-wrap', color: '#334155' }}>{String(ultimaIa.texto || '').slice(0, 600)}</div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                  {(ultimaIa.anexos || []).map((a) => (
+                    <a key={a.path || a.nome} href={urlAnexo(a)} target="_blank" rel="noreferrer" download={a.nome} style={{ ...btnSec, textDecoration: 'none' }}>⬇ {a.nome}</a>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {pedidos.length > 0 && <small style={{ color: '#64748b', display: 'block', marginTop: 6 }}>Para questionar ou pedir ajuste, abra o pedido na tela Automação → Perguntas para a IA e reabra com o comentário.</small>}
+    </div>
+  );
+}
+
 function PreviaPropria({ convite, anexos }) {
   const canais = canaisDoConviteFracionado(convite);
   return (
@@ -231,6 +332,7 @@ function PreviaPropria({ convite, anexos }) {
                 );
               })}
             </div>
+            <FormatarComIa convite={convite} canal={c} arquivos={arqs} />
             <div style={{ fontSize: 13, fontWeight: 700, color: '#334155' }}>Observações / generalidades digitadas (a avaliar se entram no escopo):</div>
             <div style={{ whiteSpace: 'pre-wrap', background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: 8, padding: 10, fontSize: 13, marginTop: 4 }}>{g.generalidades || 'Não informadas.'}</div>
           </div>

@@ -344,6 +344,7 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
           {pergunta.referencia ? ` · ${pergunta.referencia}` : ''}
         </div>
         <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, color: 'var(--muted)' }}>
+          {pergunta.origem?.tipo === 'FRACIONADO_PORTAL' && <span title="O resultado aparece também no Portal de tabelas fracionado">Origem: Portal fracionado ·</span>}
           Atendente: {rotuloAtendente(pergunta.atendente)}
           <Selo status={pergunta.status} />
         </span>
