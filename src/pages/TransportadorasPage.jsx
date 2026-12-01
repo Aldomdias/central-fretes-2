@@ -8,7 +8,7 @@ import { carregarVinculosTransportadoras, criarMapaVinculosTransportadoras, apli
 import { normalizarChave } from '../services/vinculosTransportadorasPuro';
 import { listarCarteirasAuditoria, salvarCarteiraAuditoria, propagarAuditorParaFaturas, analisarImpactoAuditor } from '../services/auditoriaFretesService';
 import { carregarSessao } from '../utils/authLocal';
-import { buscarTokenAtivo, gerarTokenAntecipacao, revogarTokens, urlPortalAntecipacao } from '../services/portalAntecipacaoService';
+import { desativarAcessoPortal, gerarAcessoPortal, statusAcessoPortal, URL_ACESSO_PORTAL } from '../services/portalAntecipacaoService';
 import { listarHistoricoAlteracoesTransportadoras } from '../services/auditoriaTransportadorasService';
 import { cnpjPreenchidoValido, formatarCnpj, normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
 import { atualizarCnpjsOrigensDb, listarLinhasOrigemPaginadoDb } from '../services/freteDatabaseService';
@@ -597,76 +597,86 @@ function AntecipacaoSection({ transportadora, store }) {
   );
 }
 
-// Link externo do Painel de antecipação (portal da transportadora, renderizado no servidor por token).
+// Acesso da transportadora ao Painel de antecipação: usuário (CNPJ principal) e senha gerada aqui, mostrada uma vez.
+// O portal é renderizado no servidor (api/portal-antecipacao); a transportadora nunca entra no app.
 function PainelAntecipacaoLink({ transportadora, podeEditar }) {
-  const [token, setToken] = useState(null);
+  const [acesso, setAcesso] = useState(null);
   const [carregando, setCarregando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
   const [msg, setMsg] = useState(null);
-  const url = token ? urlPortalAntecipacao(token.token) : '';
+  const [credencial, setCredencial] = useState(null);
+  const url = URL_ACESSO_PORTAL();
 
   useEffect(() => {
     let vivo = true;
-    setCarregando(true);
-    buscarTokenAtivo(transportadora.id)
-      .then((t) => { if (vivo) setToken(t); })
+    setCarregando(true); setCredencial(null);
+    statusAcessoPortal(transportadora.id)
+      .then((a) => { if (vivo) setAcesso(a); })
       .catch((e) => { if (vivo) setMsg({ tipo: 'error', texto: e.message }); })
       .finally(() => { if (vivo) setCarregando(false); });
     return () => { vivo = false; };
   }, [transportadora.id]);
 
-  const usuario = () => { const s = carregarSessao(); return s?.nome || s?.email || ''; };
-
   async function gerar() {
-    if (token && !window.confirm('Gerar um link novo cancela o link atual. Continuar?')) return;
+    if (acesso?.ativo && !window.confirm('Gerar uma nova senha? A senha atual deixa de funcionar e quem estiver dentro do painel sai.')) return;
     setOcupado(true); setMsg(null);
     try {
-      const novo = await gerarTokenAntecipacao(transportadora, usuario());
-      setToken(novo);
-      setMsg({ tipo: 'info', texto: 'Link gerado. Copie e envie à transportadora.' });
+      const r = await gerarAcessoPortal(transportadora.id);
+      setAcesso(r.acesso);
+      setCredencial({ login: r.login, senha: r.senha });
+      setMsg({ tipo: 'info', texto: 'Acesso gerado. Copie e envie à transportadora: a senha só aparece agora.' });
     } catch (e) { setMsg({ tipo: 'error', texto: e.message }); } finally { setOcupado(false); }
   }
 
-  async function copiar() {
-    try { await navigator.clipboard.writeText(url); setMsg({ tipo: 'info', texto: 'Link copiado.' }); } catch { window.prompt('Copie o link:', url); }
-  }
-
-  async function revogar() {
-    if (!window.confirm('Revogar o link? A transportadora perde o acesso ao painel na hora.')) return;
+  async function desativar() {
+    if (!window.confirm('Desativar o acesso? A transportadora não consegue mais entrar no painel.')) return;
     setOcupado(true); setMsg(null);
-    try { await revogarTokens(transportadora.id, usuario()); setToken(null); setMsg({ tipo: 'info', texto: 'Link revogado.' }); } catch (e) { setMsg({ tipo: 'error', texto: e.message }); } finally { setOcupado(false); }
+    try { setAcesso(await desativarAcessoPortal(transportadora.id)); setCredencial(null); setMsg({ tipo: 'info', texto: 'Acesso desativado.' }); } catch (e) { setMsg({ tipo: 'error', texto: e.message }); } finally { setOcupado(false); }
   }
 
+  async function copiar() {
+    const texto = `Painel de antecipação — ${transportadora.nome}
+Endereço: ${url}
+Usuário: ${credencial.login}
+Senha: ${credencial.senha}`;
+    try { await navigator.clipboard.writeText(texto); setMsg({ tipo: 'info', texto: 'Endereço, usuário e senha copiados.' }); } catch { window.prompt('Copie:', texto); }
+  }
+
+  const ativo = Boolean(acesso?.ativo);
   return (
     <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #e2e8f0' }}>
-      <strong style={{ fontSize: '0.85rem' }}>Painel de antecipação da transportadora</strong>
+      <strong style={{ fontSize: '0.85rem' }}>Acesso da transportadora ao Painel de antecipação</strong>
       <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 8px' }}>
-        Link externo: a transportadora vê só as faturas dela aptas à antecipação, a situação da auditoria e importa os XMLs dos CT-es
-        que faltam lançar (os não lançados vão ao OMS e entram na fila do robô de partidas).
+        A transportadora entra em <strong>{url}</strong> com usuário (CNPJ principal) e senha. Ela vê só as faturas dela disponíveis para
+        antecipação, responde o laudo que for enviado e envia os XMLs/PDFs que faltam lançar.
       </p>
       {carregando ? <span style={{ fontSize: 12 }}>carregando...</span> : (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          {podeEditar ? <button type="button" className="btn-primary" disabled={ocupado} onClick={gerar}>{token ? 'Gerar novo link' : 'Gerar link do painel de antecipação'}</button> : null}
-          {token ? <button type="button" className="btn-secondary" disabled={ocupado} onClick={copiar}>Copiar link</button> : null}
-          {token && podeEditar ? <button type="button" className="btn-secondary" disabled={ocupado} onClick={revogar}>Revogar</button> : null}
-          {!token && !podeEditar ? <span style={{ fontSize: 12 }}>Nenhum link ativo.</span> : null}
+          {podeEditar ? <button type="button" className="btn-primary" disabled={ocupado} onClick={gerar}>{ativo ? 'Gerar nova senha' : 'Gerar acesso (usuário e senha)'}</button> : null}
+          {ativo && podeEditar ? <button type="button" className="btn-secondary" disabled={ocupado} onClick={desativar}>Desativar acesso</button> : null}
+          {!ativo && !podeEditar ? <span style={{ fontSize: 12 }}>Sem acesso ativo.</span> : null}
         </div>
       )}
-      {token ? (
-        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6, wordBreak: 'break-all' }}>
-          {url}<br />
-          Gerado {token.criado_em ? new Date(token.criado_em).toLocaleString('pt-BR') : ''}{token.criado_por ? ` por ${token.criado_por}` : ''}
-          {token.expira_em ? ` · expira ${new Date(token.expira_em).toLocaleDateString('pt-BR')}` : ' · sem prazo'}
-          {` · ${token.acessos || 0} acesso(s)`}{token.ultimo_acesso_em ? `, último ${new Date(token.ultimo_acesso_em).toLocaleString('pt-BR')}` : ''}
+      {credencial ? (
+        <div style={{ marginTop: 8, padding: 10, background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: 8, fontSize: 13 }}>
+          <div>Usuário: <strong style={{ fontFamily: 'monospace' }}>{credencial.login}</strong></div>
+          <div>Senha: <strong style={{ fontFamily: 'monospace' }}>{credencial.senha}</strong></div>
+          <div style={{ fontSize: 11, color: '#92400e', marginTop: 4 }}>A senha só aparece agora. Se perder, gere uma nova.</div>
+          <button type="button" className="btn-secondary" style={{ marginTop: 6 }} onClick={copiar}>Copiar endereço, usuário e senha</button>
+        </div>
+      ) : null}
+      {acesso ? (
+        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6 }}>
+          {ativo ? `Usuário ${acesso.login} · ativo` : `Usuário ${acesso.login} · desativado`}
+          {acesso.senha_gerada_em ? ` · senha gerada ${new Date(acesso.senha_gerada_em).toLocaleString('pt-BR')}${acesso.senha_gerada_por ? ` por ${acesso.senha_gerada_por}` : ''}` : ''}
+          {` · ${acesso.acessos || 0} entrada(s)`}{acesso.ultimo_login_em ? `, última ${new Date(acesso.ultimo_login_em).toLocaleString('pt-BR')}` : ''}
+          {acesso.bloqueado_ate && new Date(acesso.bloqueado_ate) > new Date() ? ' · bloqueado por senha errada (15 min)' : ''}
         </div>
       ) : null}
       {msg ? <div className={`mini-feedback ${msg.tipo} top-space`} style={{ marginTop: 6 }}>{msg.texto}</div> : null}
     </div>
   );
 }
-
-const TAXA_ESP_VAZIA = { ibgeDestino: '', tda: '', trt: '', suframa: '', outras: '', gris: '', grisMinimo: '', adVal: '', adValMinimo: '', taxasExtras: [] };
-const CORINGA_VAZIO = { nome: '', valor: '', pct: '', min: '', valorPorPeso: '', pesoBase: '', valorKg: '', franquiaKg: '' };
 
 function formatCoringasTaxa(taxasExtras = []) {
   if (!Array.isArray(taxasExtras) || !taxasExtras.length) return '-';

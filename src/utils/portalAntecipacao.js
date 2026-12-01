@@ -102,8 +102,9 @@ export function classificarFaturasPortal(faturas = [], resumos = new Map(), refe
   return { aptas: aptas.sort(porVencimento), enviadas: enviadas.sort(porVencimento), antecipadas: antecipadas.sort(porVencimento), nfse: nfse.sort(porVencimento) };
 }
 
-// Pré-filtro (sem resumo de CT-es): só as faturas em aberto entram em algum bloco.
-export const candidataPortal = (f) => Boolean(f) && situacaoPagamento(f) === 'ABERTA';
+// Pré-filtro (sem resumo de CT-es): só as faturas disponíveis (em aberto, não enviadas para antecipação nem já
+// antecipadas) entram em algum bloco — e só elas passam pela consulta das partidas no SAP.
+export const candidataPortal = (f) => Boolean(f) && situacaoPagamento(f) === 'ABERTA' && !f.antecipacao_enviada && !faturaAntecipada(f);
 
 export const ROTULO_PARTIDA = { COM_PARTIDA: 'Lançado ✓', SEM_PARTIDA: 'Falta lançar', ESTORNADO: 'Falta lançar (estornado)', NFSE: 'NFS-e' };
 export const ROTULO_FILA_ROBO = { PENDENTE: 'na fila do robô de partidas', ESCRITURADO: 'escriturado no SAP', SEM_PARTIDA: 'robô não achou a partida' };

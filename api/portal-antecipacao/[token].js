@@ -14,17 +14,22 @@
  * POST /api/portal-antecipacao/<token>  JSON { acao: 'nfse', faturaId, enviadoPor, arquivo: { nome, pdf(Base64) } }
  *      -> PDF da NFS-e lido no servidor e descartado; cada nota vai para a fila do robô "Lançamento NFS-e" (api/_portalNfse.mjs).
  * Toda chamada reconfere que a fatura é da transportadora do token.
+ *
+ * Acesso por usuário e senha (preferido): /api/portal-antecipacao/acesso
+ *   GET sem sessão -> tela de login; POST form { acao: 'login', login (CNPJ), senha } -> cookie de sessão (api/_portalAcesso.mjs);
+ *   GET ?sair=1 -> encerra. Com sessão, as mesmas páginas e POSTs acima, com base /api/portal-antecipacao/acesso.
  */
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { DOMParser as XmlDomParser } from '@xmldom/xmldom';
 import { criarClienteOms, dividirXmls, lerConfigOms, OmsError } from '../_omsFreteAudit.mjs';
 import { htmlNfse, processarNfsePdf, resumoNfseTexto, SCRIPT_NFSE, situacoesNfse } from '../_portalNfse.mjs';
-import { carregarGruposRaizComClient, carregarResumoCtesFaturasCore, raizesPorTransportadora } from '../../src/services/resumoCtesFaturasCore.js';
+import { carregarResumoCtesFaturasCore, raizesPorTransportadora } from '../../src/services/resumoCtesFaturasCore.js';
 import { situacaoAuditoria } from '../../src/utils/diagnosticoFaturas.js';
 import { chaveDoXml } from '../../src/utils/chaveCteXml.js';
 import { lerCteXml } from '../../src/utils/cteXml.js';
 import { extrairZip } from '../../src/utils/zipNavegador.js';
+import { cookieSair, cookieSessao, entrar, sair, sessaoAtual } from '../_portalAcesso.mjs';
 import {
   ACAO_HISTORICO_XML_PORTAL, LIMITE_ARQUIVOS_POR_CHAMADA, LIMITE_BYTES_XML, ROTULO_AUDITORIA, ROTULO_CONFIRMACAO, ROTULO_FILA_ROBO, ROTULO_PARTIDA,
   base64Valido, bytesBase64, candidataPortal, classificarFaturasPortal, contarResultados, criadoPorPortal, decidirXml, faturaDoGrupo,
@@ -77,7 +82,7 @@ function enviarJson(res, status, corpo) {
 function corpoJson(req) {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
   const txt = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : typeof req.body === 'string' ? req.body : '';
-  try { return txt ? JSON.parse(txt) : {}; } catch { return {}; }
+  try { return txt ? JSON.parse(txt) : {}; } catch { return Object.fromEntries(new URLSearchParams(txt)); }
 }
 
 // ---------------------------------------------------------------- contexto do token
@@ -92,8 +97,14 @@ async function carregarContexto(db, token) {
   if (tok.revogado) return { erro: ['Link cancelado', 'Este link foi cancelado. Solicite um novo link ao time de auditoria.'] };
   if (tok.expira_em && new Date(tok.expira_em) < new Date()) return { erro: ['Link expirado', 'O prazo deste link terminou. Solicite um novo link ao time de auditoria.'] };
 
-  let r = await db.from('transportadoras').select('id,nome,cnpj,cnpj_raiz,faz_antecipacao').eq('id', tok.transportadora_id).maybeSingle();
-  if (r.error && /faz_antecipacao/i.test(r.error.message || '')) r = await db.from('transportadoras').select('id,nome,cnpj,cnpj_raiz').eq('id', tok.transportadora_id).maybeSingle();
+  const ctx = await carregarTransportadora(db, tok.transportadora_id);
+  return ctx.erro ? ctx : { ...ctx, tok };
+}
+
+// Transportadora do acesso (link ou login) + grupo de raízes de CNPJ dela.
+async function carregarTransportadora(db, transportadoraId) {
+  let r = await db.from('transportadoras').select('id,nome,cnpj,cnpj_raiz,faz_antecipacao').eq('id', transportadoraId).maybeSingle();
+  if (r.error && /faz_antecipacao/i.test(r.error.message || '')) r = await db.from('transportadoras').select('id,nome,cnpj,cnpj_raiz').eq('id', transportadoraId).maybeSingle();
   if (r.error) throw r.error;
   const transportadora = r.data;
   if (!transportadora) return { erro: ['Link inválido', 'A transportadora deste link não está mais cadastrada.'] };
@@ -106,13 +117,15 @@ async function carregarContexto(db, token) {
   if (origens.error || adicionais.error) throw (origens.error || adicionais.error);
   const raizes = raizesPorTransportadora({ transportadoras: [transportadora], origens: origens.data || [], adicionais: adicionais.data || [] }).get(String(transportadora.id)) || new Set();
   if (!raizes.size) return { erro: ['Cadastro incompleto', 'A transportadora deste link não tem CNPJ cadastrado. Fale com o time de auditoria.'] };
-  return { tok, transportadora, raizes };
+  return { tok: null, transportadora, raizes };
 }
 
 // Grupos de raiz do cadastro inteiro (partidas SAP em outra empresa/filial do grupo), carregados uma vez por chamada.
-function gruposRaizDe(db) {
-  let p = null;
-  return () => { if (!p) p = carregarGruposRaizComClient(db).catch(() => new Map()); return p; };
+function gruposRaizDe(raizes) {
+  // Grupo de CNPJ só da transportadora do link: os CT-es dela são do grupo dela. Carregar o cadastro inteiro
+  // (origens de todas as transportadoras) deixava a lista lenta e não muda o resultado aqui.
+  const grupo = new Map([...raizes].map((r) => [r, [...raizes]]));
+  return () => Promise.resolve(grupo);
 }
 
 // Faturas da transportadora: pela raiz do CNPJ (só dígitos ou formatado), sem canceladas/substituídas/pagas.
@@ -217,8 +230,29 @@ function layout(titulo, corpo, sub = '') {
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(titulo)}</title><style>${CSS}</style></head><body><main class="page">
 <header><div class="topo"><div><h1>Painel de antecipação</h1>${sub}</div>
-<button type="button" class="btn" onclick="location.reload()" title="Busca de novo as faturas e a situação dos CT-es e notas">⟳ Atualizar</button></div></header>${corpo}
+<div><button type="button" class="btn" onclick="location.reload()" title="Busca de novo as faturas e a situação dos CT-es e notas">⟳ Atualizar</button><!--SAIR--></div></div></header>${corpo}
 <footer>Central Fretes · Este link é exclusivo da sua transportadora e só mostra as faturas dela. Não compartilhe.</footer></main></body></html>`;
+}
+
+function paginaLogin(erro = '') {
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Painel de antecipação — Entrar</title>
+<style>body{margin:0;background:#eef3f9;color:#0f172a;font-family:Arial,Helvetica,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
+.box{width:100%;max-width:400px;background:#fff;border:1px solid #dbe3ef;border-radius:14px;overflow:hidden}
+.box header{background:#06183d;color:#fff;padding:22px 26px}.box h1{margin:0;font-size:20px}.box header p{margin:4px 0 0;color:#cbd5e1;font-size:13px}
+form{padding:22px 26px}label{display:block;font-size:12px;color:#64748b;margin:10px 0 4px}
+input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:15px}
+button{margin-top:16px;width:100%;border:0;border-radius:9px;background:#001848;color:#fff;font-weight:700;padding:12px;font-size:15px;cursor:pointer}
+.erro{margin:0 0 6px;padding:10px;background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;color:#991b1b;font-size:13px}
+.dica{font-size:12px;color:#64748b;margin-top:14px;line-height:1.5}</style></head>
+<body><div class="box"><header><h1>Painel de antecipação</h1><p>Central Fretes · acesso da transportadora</p></header>
+<form method="POST" autocomplete="on">${erro ? `<div class="erro">${esc(erro)}</div>` : ''}
+<input type="hidden" name="acao" value="login">
+<label for="login">Usuário (CNPJ da transportadora)</label><input id="login" name="login" inputmode="numeric" autocomplete="username" required>
+<label for="senha">Senha</label><input id="senha" name="senha" type="password" autocomplete="current-password" required>
+<button type="submit">Entrar</button>
+<div class="dica">Usuário e senha são enviados pelo time de auditoria. Esqueceu a senha? Peça uma nova a eles.</div>
+</form></div></body></html>`;
 }
 
 function paginaErro(titulo, detalhe) {
@@ -521,7 +555,7 @@ async function gravarNaBase(db, cte, canal) {
 }
 
 async function processarXmls(db, { fatura, transportadora, raizes, arquivos, enviadoPor }) {
-  const gruposRaiz = gruposRaizDe(db);
+  const gruposRaiz = gruposRaizDe(raizes);
   const resumo = (await carregarResumoCtesFaturasCore({ client: db, faturaIds: [String(fatura.id)], gruposRaiz })).get(String(fatura.id));
   const itens = resumo?.itens || [];
 
@@ -660,13 +694,44 @@ export default async function handler(req, res) {
   try { db = getClient(); } catch (e) { return enviarHtml(res, 500, paginaErro('Painel indisponível', e.message)); }
 
   try {
-    const ctx = await carregarContexto(db, token);
+    const modoAcesso = token === 'acesso';
+    let ctx;
+    if (modoAcesso) {
+      const q0 = req.query || {};
+      const cookies = req.headers?.cookie || '';
+      if (req.method === 'GET' && q0.sair) {
+        await sair(db, cookies);
+        res.setHeader('Set-Cookie', cookieSair());
+        res.statusCode = 303; res.setHeader('Location', '/api/portal-antecipacao/acesso'); return res.end();
+      }
+      if (req.method === 'POST') {
+        const corpoLogin = corpoJson(req);
+        if (corpoLogin.acao === 'login') {
+          const ip = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+          const r = await entrar(db, { login: corpoLogin.login, senha: corpoLogin.senha, ip });
+          if (!r.ok) return enviarHtml(res, 401, paginaLogin(r.motivo));
+          res.setHeader('Set-Cookie', cookieSessao(r.sessao));
+          res.statusCode = 303; res.setHeader('Location', '/api/portal-antecipacao/acesso'); return res.end();
+        }
+      }
+      const sessao = await sessaoAtual(db, cookies);
+      if (!sessao) {
+        if (req.method === 'POST') return enviarJson(res, 401, { ok: false, erro: 'Sua sessão terminou. Recarregue a página e entre de novo.' });
+        return enviarHtml(res, 200, paginaLogin());
+      }
+      ctx = await carregarTransportadora(db, sessao.usuario.transportadora_id);
+    } else {
+      ctx = await carregarContexto(db, token);
+    }
     if (ctx.erro) {
       if (req.method === 'POST') return enviarJson(res, 403, { ok: false, erro: ctx.erro[1] });
       return enviarHtml(res, 404, paginaErro(ctx.erro[0], ctx.erro[1]));
     }
     const { tok, transportadora, raizes } = ctx;
-    const base = `/api/portal-antecipacao/${encodeURIComponent(token)}`;
+    const base = modoAcesso ? '/api/portal-antecipacao/acesso' : `/api/portal-antecipacao/${encodeURIComponent(token)}`;
+    // Com login, as páginas ganham o botão Sair no topo.
+    const pagina = (html) => (modoAcesso ? html.replace('<!--SAIR-->', ' <a class="btn" href="?sair=1">Sair</a>') : html);
+
 
     if (req.method === 'GET') {
       const q = req.query || {};
@@ -681,8 +746,8 @@ export default async function handler(req, res) {
       }
 
       const agora = new Date().toISOString();
-      db.from('transportadora_portal_antecipacao_tokens').update({ acessos: Number(tok.acessos || 0) + 1, ultimo_acesso_em: agora }).eq('id', tok.id).then(() => {}, () => {});
-      const gruposRaiz = gruposRaizDe(db);
+      if (tok) db.from('transportadora_portal_antecipacao_tokens').update({ acessos: Number(tok.acessos || 0) + 1, ultimo_acesso_em: agora }).eq('id', tok.id).then(() => {}, () => {});
+      const gruposRaiz = gruposRaizDe(raizes);
 
       if (q.fatura) {
         const fatura = await carregarFaturaDoGrupo(db, String(q.fatura), raizes);
@@ -693,7 +758,7 @@ export default async function handler(req, res) {
         ]);
         const resumo = resumos.get(String(fatura.id));
         const [extras, nfse] = await Promise.all([extrasCtes(db, resumo), situacoesNfse(db, resumo, raizes)]);
-        return enviarHtml(res, 200, paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse }));
+        return enviarHtml(res, 200, pagina(paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse })));
       }
 
       const faturas = (await carregarFaturasDoGrupo(db, raizes)).filter((f) => candidataPortal(f));
@@ -703,7 +768,7 @@ export default async function handler(req, res) {
         carregarAuditoria(db, ids),
       ]);
       const blocos = classificarFaturasPortal(faturas, resumos);
-      return enviarHtml(res, 200, paginaLista({ transportadora, blocos, resumos, aud, base, aba: String(q.aba || '') }));
+      return enviarHtml(res, 200, pagina(paginaLista({ transportadora, blocos, resumos, aud, base, aba: String(q.aba || '') })));
     }
 
     if (req.method === 'POST') {
@@ -716,7 +781,7 @@ export default async function handler(req, res) {
         // Reconfere a dona da fatura em TODO POST (o id vem do navegador).
         const fatura = await carregarFaturaDoGrupo(db, String(corpo.faturaId || ''), raizes);
         if (!fatura) return enviarJson(res, 403, { ok: false, erro: 'Esta fatura não pertence à sua transportadora.' });
-        const resumo = (await carregarResumoCtesFaturasCore({ client: db, faturaIds: [String(fatura.id)], gruposRaiz: gruposRaizDe(db) })).get(String(fatura.id));
+        const resumo = (await carregarResumoCtesFaturasCore({ client: db, faturaIds: [String(fatura.id)], gruposRaiz: gruposRaizDe(raizes) })).get(String(fatura.id));
         return enviarJson(res, 200, await processarNfsePdf(db, { fatura, transportadora, raizes, resumo, arquivo: corpo.arquivo, enviadoPor }));
       }
       const arquivos = Array.isArray(corpo.arquivos) ? corpo.arquivos : [];

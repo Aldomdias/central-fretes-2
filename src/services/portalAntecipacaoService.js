@@ -54,3 +54,26 @@ export async function gerarTokenAntecipacao(transportadora, usuario = '', expira
   if (error) { if (tabelaAusente(error.message)) throw erroMigration(); throw new Error(error.message); }
   return data;
 }
+
+// ---- Acesso por usuário e senha (preferido ao link) ----
+// As tabelas de usuário/sessão não são visíveis pela anon key: a tela fala com /api/portal-antecipacao-acesso.
+export const URL_ACESSO_PORTAL = () => `${urlBaseApp()}/api/portal-antecipacao/acesso`;
+
+async function chamarAcesso(corpo) {
+  const supabase = getSupabaseClient();
+  const { data } = supabase ? await supabase.auth.getSession() : { data: null };
+  const token = data?.session?.access_token || '';
+  const { carregarSessao } = await import('../utils/authLocal');
+  const resp = await fetch('/api/portal-antecipacao-acesso', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ ...corpo, usuarioEmail: carregarSessao()?.email || '' }),
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok || json.ok === false) throw new Error(json.erro || `Falha ${resp.status} ao falar com o portal.`);
+  return json;
+}
+
+export const statusAcessoPortal = (transportadoraId) => chamarAcesso({ acao: 'status', transportadoraId: String(transportadoraId) }).then((r) => r.acesso);
+export const gerarAcessoPortal = (transportadoraId) => chamarAcesso({ acao: 'gerar', transportadoraId: String(transportadoraId) });
+export const desativarAcessoPortal = (transportadoraId) => chamarAcesso({ acao: 'desativar', transportadoraId: String(transportadoraId) }).then((r) => r.acesso);
