@@ -58,9 +58,18 @@ const ARQ_EXPORT = 'CT-esErro';
 const ARQ_SITUACAO = 'SituacaoCTe';
 
 // Trava de uma rodada por vez. Se o processo que a criou ja nao existe (janela fechada no meio da rodada), a trava e velha: ignora.
+function nomeDoProcesso(pid) {
+  if (process.platform !== 'win32') return 'node';
+  try {
+    const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+    return (out.match(/^"([^"]+)"/m) || [])[1]?.toLowerCase() || '';
+  } catch { return ''; }
+}
+// Vivo = existe E e um node.exe (no Windows o numero do processo e reaproveitado por outros programas).
 function processoVivo(pid) {
   if (!pid) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+  try { process.kill(pid, 0); } catch (e) { if (e.code !== 'EPERM') return false; }
+  return /^node(\.exe)?$/.test(nomeDoProcesso(pid));
 }
 function pegarTrava() {
   if (fs.existsSync(ARQ_TRAVA)) {

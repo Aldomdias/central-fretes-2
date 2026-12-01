@@ -50,6 +50,20 @@ function ultimasLinhasDoLog(robo, n = 60) {
   return fs.readFileSync(path.join(dir, arqs[arqs.length - 1]), 'utf8').split(/\r?\n/).filter(Boolean).slice(-n);
 }
 
+// No Windows o numero do processo (PID) e reaproveitado por outros programas: so vale se for um node.exe.
+function nomeDoProcesso(pid) {
+  if (process.platform !== 'win32') return 'node';
+  try {
+    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+    return (String(r.stdout || '').match(/^"([^"]+)"/m) || [])[1]?.toLowerCase() || '';
+  } catch { return ''; }
+}
+function processoVivo(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); } catch (e) { if (e.code !== 'EPERM') return false; }
+  return /^node(\.exe)?$/.test(nomeDoProcesso(pid));
+}
+
 const execucoes = new Map(); // id do robo -> { acao, inicio, fim, codigo, linhas, proc }
 
 function statusDo(robo) {
@@ -58,9 +72,7 @@ function statusDo(robo) {
   let lockRecente = false;
   if (fs.existsSync(trava)) {
     const pid = Number(String(fs.readFileSync(trava, 'utf8')).trim());
-    let vivo = false;
-    try { process.kill(pid, 0); vivo = true; } catch (e) { vivo = e.code === 'EPERM'; }
-    lockRecente = vivo && (Date.now() - fs.statSync(trava).mtimeMs) < 240 * 60000;
+    lockRecente = processoVivo(pid) && (Date.now() - fs.statSync(trava).mtimeMs) < 240 * 60000;
   }
   const bloqueado = path.join(robo.dir, 'estado', 'login-bloqueado.txt');
   const hist = lerHistorico(robo);
@@ -141,7 +153,7 @@ function destravar(roboId) {
   const trava = path.join(robo.dir, 'estado', 'rodando.lock');
   const pids = new Set();
   if (ex && !ex.fim && ex.proc) pids.add(ex.proc.pid);
-  if (fs.existsSync(trava)) pids.add(Number(String(fs.readFileSync(trava, 'utf8')).trim()));
+  if (fs.existsSync(trava)) { const pid = Number(String(fs.readFileSync(trava, 'utf8')).trim()); if (processoVivo(pid)) pids.add(pid); } // so mata se ainda for um node.exe
   pids.forEach(matar);
   for (const f of ['rodando.lock', 'sessao-sap.txt']) { try { fs.unlinkSync(path.join(robo.dir, 'estado', f)); } catch { /* nao existia */ } }
   if (ex && !ex.fim) { ex.fim = new Date().toISOString(); ex.codigo = -2; ex.linhas.push('Destravado pelo painel: processo encerrado.'); }
