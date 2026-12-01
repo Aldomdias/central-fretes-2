@@ -209,6 +209,10 @@ async function encerrarSap() {
 
 const sapDe = (d) => d.dataIni;
 const sapAte = (d) => d.dataFim || '-';
+// Etapas por chave (reprocessar, consultar o log, corrigir) buscam so pela chave, sem filtro de data, com todos os status
+// marcados. "usarPeriodoNasChaves": true no config.json volta a filtrar pelo periodo.
+const periodoChaves = (d) => (CONFIG.usarPeriodoNasChaves ? [d.dataIni, d.dataFim || '-'] : ['-', '-']);
+
 
 // ---------------------------------------------------------------- leitura dos arquivos exportados
 function lerExport(arq, n) {
@@ -300,7 +304,7 @@ function gravarChaves(chaves) {
 // Log do SAP so das chaves: { miros: Map chave -> linha com MIRO, saldo: Map chave -> transportadora }.
 async function consultarSituacao(chaves, dados, n) {
   gravarChaves(chaves);
-  const r = await sapOuErro(['SITUACAO', sapDe(dados), sapAte(dados), ARQ_CHAVES, TRAB_DIR, ARQ_SITUACAO]);
+  const r = await sapOuErro(['SITUACAO', ...periodoChaves(dados), ARQ_CHAVES, TRAB_DIR, ARQ_SITUACAO]);
   if (r.codigo === 4) return { miros: new Map(), saldo: new Map(), semLog: true };
   if (r.codigo !== 0) throw new Error(`SAP (codigo ${r.codigo}): ${r.mensagem}`);
   const linhas = lerExport(r.arquivo, n);
@@ -428,7 +432,7 @@ async function main() {
 
   gravarChaves(chaves);
   log(`reprocessando ${chaves.length} chave(s) em ${Math.ceil(chaves.length / lote)} lote(s) de ate ${lote}`);
-  const rp = await sapOuErro(['REPROCESSAR', sapDe(dados), sapAte(dados), ARQ_CHAVES, String(lote)], (l) => { if (l.startsWith('LOTE ')) log(l); });
+  const rp = await sapOuErro(['REPROCESSAR', ...periodoChaves(dados), ARQ_CHAVES, String(lote)], (l) => { if (l.startsWith('LOTE ')) log(l); });
   if (rp.codigo !== 0) throw new Error(`SAP (codigo ${rp.codigo}): ${rp.mensagem}`);
   log(`reprocessamento: ${rp.mensagem}`);
 

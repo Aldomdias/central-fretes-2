@@ -59,6 +59,13 @@ End Sub
 Sub InformarPeriodo(ini, fim)
   On Error Resume Next
   Err.Clear
+  ' ini = "-": busca so pela chave, sem filtro de data (Data Criacao Log vazia)
+  If ini = "-" Then
+    session.findById("wnd[0]/usr/ctxtS_DATA-LOW").text = ""
+    session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = ""
+    Err.Clear
+    Exit Sub
+  End If
   session.findById("wnd[0]/usr/ctxtS_DATA-LOW").text = ini
   If fim <> "-" And fim <> "" Then
     session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = fim
@@ -73,6 +80,28 @@ Sub InformarPeriodo(ini, fim)
     Esperar
   End If
   If Err.Number <> 0 Then Fechar 3, "tela de selecao da ZMMCTE_PED_LOG diferente do esperado (periodo): " & Err.Description
+  Err.Clear
+End Sub
+
+' Marca TODOS os status da tela (Erro, Sucesso, Sem processamento, Cancelados...): com so a chave preenchida, puxa tudo.
+Sub MarcarTodosStatus()
+  Dim usr, i, c, n
+  On Error Resume Next
+  Err.Clear
+  Set usr = session.findById("wnd[0]/usr")
+  n = 0
+  For i = 0 To usr.Children.Count - 1
+    Set c = usr.Children(i)
+    If c.Type = "GuiCheckBox" Then
+      c.Selected = True
+      n = n + 1
+    End If
+  Next
+  Err.Clear
+  If n = 0 Then
+    session.findById("wnd[0]/usr/chkP_ERRO").Selected = True
+    session.findById("wnd[0]/usr/chkP_TODE").Selected = True
+  End If
   Err.Clear
 End Sub
 
@@ -184,7 +213,7 @@ Sub ConsultarSituacao(ini, fim, arqChaves, pasta, nome)
   AbrirTransacao
   InformarPeriodo ini, fim
   ColarChaves arqChaves
-  MarcarOpcoes
+  MarcarTodosStatus
   On Error Resume Next
   session.findById("wnd[0]/tbar[1]/btn[8]").press
   Esperar
@@ -239,8 +268,7 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
     session.findById("wnd[1]/tbar[0]/btn[8]").press
     Esperar
     passo = "executar"
-    session.findById("wnd[0]/usr/chkP_ERRO").Selected = False
-    session.findById("wnd[0]/usr/chkP_TODE").Selected = True
+    MarcarTodosStatus
     session.findById("wnd[0]/tbar[1]/btn[8]").press
     Esperar
     msg = ""
@@ -274,7 +302,7 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
       ' 3 lotes seguidos sem nenhum registro: algo esta errado (periodo, caixas Erro/Todos, chaves fora do log). Para aqui.
       If seguidos >= 3 And ok = 0 Then
         fso.DeleteFile tmp, True
-        Fechar 4, "3 lotes seguidos sem nenhum registro no SAP (barra: " & ultBarra & "). Confira o periodo, as caixas Erro/Todos da ZMMCTE_PED_LOG e se essas chaves estao no log"
+        Fechar 4, "3 lotes seguidos sem nenhum registro no SAP (barra: " & ultBarra & "), mesmo sem filtro de data e com todos os status marcados: essas chaves nao estao no log da ZMMCTE_PED_LOG"
       End If
     Else
       ok = ok + 1

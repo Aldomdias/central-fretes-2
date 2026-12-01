@@ -232,6 +232,10 @@ async function sapOuErro(argumentos, aoLinha) {
 }
 
 const sapAte = (d) => d.dataFim || '-';
+// Etapas por chave (reprocessar, consultar o log, corrigir) buscam so pela chave, sem filtro de data, com todos os status
+// marcados. "usarPeriodoNasChaves": true no config.json volta a filtrar pelo periodo.
+const periodoChaves = (d) => (CONFIG.usarPeriodoNasChaves ? [d.dataIni, d.dataFim || '-'] : ['-', '-']);
+
 
 // ---------------------------------------------------------------- leitura dos arquivos exportados
 // Devolve { cab: {nome normalizado -> coluna...}, linhas: [{ txt: [...], raw: [...] }] } a partir da linha do cabecalho.
@@ -349,7 +353,7 @@ async function gravarPartidas(corrigidas, dados, central, n) {
   const hoje = iso(new Date());
   const chaves = corrigidas.map((i) => i.chave);
   gravarArquivo(ARQ_CHAVES, chaves);
-  const r = await sapOuErro(['SITUACAO', dados.dataIni, sapAte(dados), ARQ_CHAVES, TRAB_DIR, NOME_SITUACAO]);
+  const r = await sapOuErro(['SITUACAO', ...periodoChaves(dados), ARQ_CHAVES, TRAB_DIR, NOME_SITUACAO]);
   if (r.codigo === 4) { log('o SAP nao achou as chaves no log depois da correcao; nada gravado'); return { gravadas: 0, falhas: 0, hist: 0, histFalha: 0, semMiro: corrigidas.length, semValor: 0 }; }
   if (r.codigo !== 0) throw new Error(`SAP (codigo ${r.codigo}): ${r.mensagem}`);
   const ex = lerExport(r.arquivo, n, ['chavecte']);
@@ -458,7 +462,7 @@ async function main() {
   const porChave = new Map(aCorrigir.map((i) => [i.chave, i]));
   const corrigidas = [];
   const falhadas = [];
-  const rc = await sapOuErro(['CORRIGIR', dados.dataIni, sapAte(dados), ARQ_ITENS], (l) => {
+  const rc = await sapOuErro(['CORRIGIR', ...periodoChaves(dados), ARQ_ITENS], (l) => {
     const m = l.match(/^CTE (\d{44}) (OK|FALHOU)\s*(.*)$/);
     if (!m) return;
     const i = porChave.get(m[1]);

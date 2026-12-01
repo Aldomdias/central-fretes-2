@@ -69,6 +69,13 @@ End Sub
 Sub InformarPeriodo(ini, fim)
   On Error Resume Next
   Err.Clear
+  ' ini = "-": busca so pela chave, sem filtro de data (Data Criacao Log vazia)
+  If ini = "-" Then
+    session.findById("wnd[0]/usr/ctxtS_DATA-LOW").text = ""
+    session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = ""
+    Err.Clear
+    Exit Sub
+  End If
   session.findById("wnd[0]/usr/ctxtS_DATA-LOW").text = ini
   If fim <> "-" And fim <> "" Then
     session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").text = fim
@@ -83,6 +90,28 @@ Sub InformarPeriodo(ini, fim)
     Esperar
   End If
   If Err.Number <> 0 Then Fechar 3, "tela de selecao da ZMMCTE_PED_LOG diferente do esperado (periodo): " & Err.Description
+  Err.Clear
+End Sub
+
+' Marca TODOS os status da tela (Erro, Sucesso, Sem processamento, Cancelados...): com so a chave preenchida, puxa tudo.
+Sub MarcarTodosStatus()
+  Dim usr, i, c, n
+  On Error Resume Next
+  Err.Clear
+  Set usr = session.findById("wnd[0]/usr")
+  n = 0
+  For i = 0 To usr.Children.Count - 1
+    Set c = usr.Children(i)
+    If c.Type = "GuiCheckBox" Then
+      c.Selected = True
+      n = n + 1
+    End If
+  Next
+  Err.Clear
+  If n = 0 Then
+    session.findById("wnd[0]/usr/chkP_ERRO").Selected = True
+    session.findById("wnd[0]/usr/chkP_TODE").Selected = True
+  End If
   Err.Clear
 End Sub
 
@@ -194,7 +223,7 @@ Sub ConsultarSituacao(ini, fim, arqChaves, pasta, nome)
   AbrirTransacao
   InformarPeriodo ini, fim
   ColarChaves arqChaves
-  MarcarOpcoes
+  MarcarTodosStatus
   On Error Resume Next
   session.findById("wnd[0]/tbar[1]/btn[8]").press
   Esperar
@@ -307,6 +336,7 @@ Sub CorrigirPedidos(ini, fim, arqItens)
   If Not fso.FileExists(arqItens) Then Fechar 3, "arquivo de itens nao encontrado: " & arqItens
   AbrirTransacao
   InformarPeriodo ini, fim
+  MarcarTodosStatus
   ok = 0
   falhas = 0
   n = 0
@@ -329,6 +359,7 @@ Sub CorrigirPedidos(ini, fim, arqItens)
         If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
         AbrirTransacao
         InformarPeriodo ini, fim
+        MarcarTodosStatus
         Err.Clear
       End If
     End If
