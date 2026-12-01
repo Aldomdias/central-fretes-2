@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PASTA = path.dirname(fileURLToPath(import.meta.url));
@@ -57,11 +57,17 @@ const ARQ_CHAVES = path.join(TRAB_DIR, 'chaves.txt');
 const ARQ_EXPORT = 'CT-esErro';
 const ARQ_SITUACAO = 'SituacaoCTe';
 
+// Trava de uma rodada por vez. Se o processo que a criou ja nao existe (janela fechada no meio da rodada), a trava e velha: ignora.
+function processoVivo(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
 function pegarTrava() {
   if (fs.existsSync(ARQ_TRAVA)) {
+    const pid = Number(String(fs.readFileSync(ARQ_TRAVA, 'utf8')).trim());
     const idadeMin = (Date.now() - fs.statSync(ARQ_TRAVA).mtimeMs) / 60000;
-    if (idadeMin < 90) return false;
-    log(`trava antiga (${Math.round(idadeMin)} min) ignorada`);
+    if (processoVivo(pid) && idadeMin < 240) return false;
+    log(`trava antiga ignorada (${processoVivo(pid) ? `${Math.round(idadeMin)} min` : 'o processo que a criou ja nao existe'})`);
   }
   fs.writeFileSync(ARQ_TRAVA, String(process.pid));
   return true;
@@ -127,51 +133,69 @@ function senhaSap() {
 }
 
 let senhaCache = null;
-// Chama o VBS. Devolve { codigo, mensagem, arquivo, linhas }.
-function rodarSap(argumentos) {
+// Chama o VBS e repassa para o log, em tempo real, as linhas "LOTE ..." (andamento). Devolve { codigo, mensagem, arquivo, linhas }.
+function rodarSap(argumentos, aoLinha = null) {
   if (fs.existsSync(ARQ_LOGIN_BLOQUEADO)) {
-    throw new Error(`login do SAP bloqueado desde ${fs.readFileSync(ARQ_LOGIN_BLOQUEADO, 'utf8').trim()} - confira a senha e rode guardar-senha-sap.cmd`);
+    return Promise.reject(new Error(`login do SAP bloqueado desde ${fs.readFileSync(ARQ_LOGIN_BLOQUEADO, 'utf8').trim()} - confira a senha e rode guardar-senha-sap.cmd`));
   }
   const sap = CONFIG.sap || {};
   if (senhaCache === null) senhaCache = senhaSap();
-  const r = spawnSync('cscript.exe', ['//nologo', path.join(PASTA, 'sap-escrituracao.vbs'), ...argumentos], {
-    encoding: 'latin1',
-    windowsHide: true,
-    timeout: 60 * 60 * 1000,
-    env: {
-      ...process.env,
-      SAP_CONEXAO: sap.conexao || '',
-      SAP_MANDANTE: String(sap.mandante || ''),
-      SAP_USUARIO: sap.usuario || '',
-      SAP_IDIOMA: sap.idioma || 'PT',
-      SAP_LOGON_EXE: sap.saplogon || '',
-      SAP_SENHA: senhaCache,
-      SAP_SESSAO_ARQ: ARQ_SESSAO,
-      SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
-    },
+  return new Promise((resolve) => {
+    const proc = spawn('cscript.exe', ['//nologo', path.join(PASTA, 'sap-escrituracao.vbs'), ...argumentos], {
+      windowsHide: true,
+      env: {
+        ...process.env,
+        SAP_CONEXAO: sap.conexao || '',
+        SAP_MANDANTE: String(sap.mandante || ''),
+        SAP_USUARIO: sap.usuario || '',
+        SAP_IDIOMA: sap.idioma || 'PT',
+        SAP_LOGON_EXE: sap.saplogon || '',
+        SAP_SENHA: senhaCache,
+        SAP_SESSAO_ARQ: ARQ_SESSAO,
+        SAP_MANTER: argumentos[0] === 'ENCERRAR' ? '' : '1', // mantem a janela do robo aberta ate a ultima etapa
+      },
+    });
+    const linhas = [];
+    let resto = '';
+    const tratar = (buf) => {
+      resto += buf.toString('latin1');
+      const partes = resto.split(/\r?\n/);
+      resto = partes.pop();
+      partes.filter(Boolean).forEach((l) => { linhas.push(l); if (aoLinha) aoLinha(l); });
+    };
+    proc.stdout.on('data', tratar);
+    proc.stderr.on('data', tratar);
+    proc.on('error', (e) => resolve({ codigo: -1, mensagem: e.message, arquivo: null, linhas }));
+    proc.on('close', (codigo) => {
+      if (resto.trim()) { linhas.push(resto.trim()); if (aoLinha) aoLinha(resto.trim()); }
+      const res = linhas.find((l) => l.startsWith('RESULTADO')) || linhas[linhas.length - 1] || '';
+      const arquivo = (linhas.find((l) => l.startsWith('ARQUIVO ')) || '').slice(8).trim() || null;
+      const mensagem = res.replace(/^RESULTADO \d+ /, '');
+      if (argumentos[0] !== 'ENCERRAR') log(`SAP ${argumentos[0]} (codigo ${codigo}): ${mensagem.slice(0, 400)}`);
+      if (codigo === 2) {
+        fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${mensagem}`);
+        resolve({ codigo, mensagem: `login do SAP falhou (${mensagem}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`, arquivo, linhas, loginFalhou: true });
+        return;
+      }
+      resolve({ codigo: codigo ?? -1, mensagem, arquivo, linhas });
+    });
   });
-  if (r.error) return { codigo: -1, mensagem: r.error.message, arquivo: null, linhas: [] };
-  const saida = `${r.stdout || ''}${r.stderr || ''}`.trim();
-  const linhas = saida.split(/\r?\n/);
-  const res = linhas.find((l) => l.startsWith('RESULTADO')) || linhas[linhas.length - 1] || '';
-  const arquivo = (linhas.find((l) => l.startsWith('ARQUIVO ')) || '').slice(8).trim() || null;
-  const codigo = r.status ?? -1;
-  if (argumentos[0] !== 'ENCERRAR') log(`SAP ${argumentos[0]} (codigo ${codigo}): ${res.replace(/^RESULTADO \d+ /, '').slice(0, 400)}`);
-  if (codigo === 2) {
-    fs.writeFileSync(ARQ_LOGIN_BLOQUEADO, `${new Date().toLocaleString('pt-BR')} - ${res}`);
-    throw new Error(`login do SAP falhou (${res.replace(/^RESULTADO \d+ /, '')}); o robo nao tenta de novo ate rodar guardar-senha-sap.cmd`);
-  }
-  return { codigo, mensagem: res.replace(/^RESULTADO \d+ /, ''), arquivo, linhas };
+}
+
+async function sapOuErro(argumentos, aoLinha) {
+  const r = await rodarSap(argumentos, aoLinha);
+  if (r.loginFalhou) throw new Error(r.mensagem);
+  return r;
+}
+
+// Ultima etapa da rodada: fecha a janela do SAP que o robo abriu (se abriu). Roda sempre, mesmo com erro.
+async function encerrarSap() {
+  if (!fs.existsSync(ARQ_SESSAO)) return;
+  try { await rodarSap(['ENCERRAR']); } catch (e) { log(`aviso ao encerrar a janela do SAP: ${e.message}`); }
 }
 
 const sapDe = (d) => d.dataIni;
 const sapAte = (d) => d.dataFim || '-';
-
-// Ultima etapa da rodada: fecha a janela do SAP que o robo abriu (se abriu). Roda sempre, mesmo com erro.
-function encerrarSap() {
-  if (!fs.existsSync(ARQ_SESSAO)) return;
-  try { rodarSap(['ENCERRAR']); } catch (e) { log(`aviso ao encerrar a janela do SAP: ${e.message}`); }
-}
 
 // ---------------------------------------------------------------- leitura dos arquivos exportados
 function lerExport(arq, n) {
@@ -261,9 +285,9 @@ function gravarChaves(chaves) {
 }
 
 // Log do SAP so das chaves: { miros: Map chave -> linha com MIRO, saldo: Map chave -> transportadora }.
-function consultarSituacao(chaves, dados, n) {
+async function consultarSituacao(chaves, dados, n) {
   gravarChaves(chaves);
-  const r = rodarSap(['SITUACAO', sapDe(dados), sapAte(dados), ARQ_CHAVES, TRAB_DIR, ARQ_SITUACAO]);
+  const r = await sapOuErro(['SITUACAO', sapDe(dados), sapAte(dados), ARQ_CHAVES, TRAB_DIR, ARQ_SITUACAO]);
   if (r.codigo === 4) return { miros: new Map(), saldo: new Map(), semLog: true };
   if (r.codigo !== 0) throw new Error(`SAP (codigo ${r.codigo}): ${r.mensagem}`);
   const linhas = lerExport(r.arquivo, n);
@@ -363,7 +387,7 @@ async function main() {
   let chaves = dados.chaves;
   if (!chaves.length) {
     log('sem chaves no arquivo: exportando o relatorio da ZMMCTE_PED_LOG');
-    const r = rodarSap(['EXPORTAR', sapDe(dados), sapAte(dados), TRAB_DIR, ARQ_EXPORT]);
+    const r = await sapOuErro(['EXPORTAR', sapDe(dados), sapAte(dados), TRAB_DIR, ARQ_EXPORT]);
     if (r.codigo === 4) { log(`o relatorio nao trouxe registros no periodo (${r.mensagem})`); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
     if (r.codigo !== 0) throw new Error(`SAP (codigo ${r.codigo}): ${r.mensagem}`);
     const rel = chavesDoRelatorio(lerExport(r.arquivo, n), dados);
@@ -372,7 +396,7 @@ async function main() {
     if (!chaves.length) { log('nenhum CT-e com erro no periodo (depois de tirar as ignoradas)'); registrarHistorico({ status: 'SEM_TRABALHO', chaves: 0, usuario: dados.usuario }); return; }
   } else {
     log(`${chaves.length} chave(s) vieram da Central; conferindo no log quais ja tem MIRO`);
-    const s = consultarSituacao(chaves, dados, n);
+    const s = await consultarSituacao(chaves, dados, n);
     if (s.semLog) log(`o SAP nao achou nenhuma das chaves no log do periodo (${dados.dataIni} a ${dados.dataFim || 'sem fim'}); reprocessando todas`);
     else {
       const pendentes = chaves.filter((k) => !s.miros.has(k));
@@ -391,13 +415,12 @@ async function main() {
 
   gravarChaves(chaves);
   log(`reprocessando ${chaves.length} chave(s) em ${Math.ceil(chaves.length / lote)} lote(s) de ate ${lote}`);
-  const rp = rodarSap(['REPROCESSAR', sapDe(dados), sapAte(dados), ARQ_CHAVES, String(lote)]);
-  rp.linhas.filter((l) => l.startsWith('LOTE ')).forEach((l) => log(l));
+  const rp = await sapOuErro(['REPROCESSAR', sapDe(dados), sapAte(dados), ARQ_CHAVES, String(lote)], (l) => { if (l.startsWith('LOTE ')) log(l); });
   if (rp.codigo !== 0) throw new Error(`SAP (codigo ${rp.codigo}): ${rp.mensagem}`);
   log(`reprocessamento: ${rp.mensagem}`);
 
   log('conferindo o resultado no log e gravando as partidas na Central');
-  const s2 = consultarSituacao(chaves, dados, n);
+  const s2 = await consultarSituacao(chaves, dados, n);
   if (s2.semLog) { log('o SAP nao achou as chaves no log depois do reprocessamento; nada gravado'); return; }
   const g = await gravarPartidas(chaves, s2, dados, central, n);
   registrarHistorico({ status: g.falhas || g.histFalha ? 'ATENCAO' : 'OK', chaves: chaves.length, gravadas: g.gravadas, falhas: g.falhas, semMiro: g.semMiro, semValor: g.semValor, filaSaldo: g.filaSaldo, usuario: dados.usuario });
@@ -409,5 +432,5 @@ if (!pegarTrava()) {
 } else {
   main()
     .catch((e) => { log(`ERRO: ${e.message}`); registrarHistorico({ status: 'ERRO', erro: e.message.slice(0, 300) }); process.exitCode = 1; })
-      .finally(() => { encerrarSap(); soltarTrava(); });
+      .finally(async () => { await encerrarSap(); soltarTrava(); });
 }

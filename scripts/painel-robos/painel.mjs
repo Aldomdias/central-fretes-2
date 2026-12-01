@@ -55,7 +55,13 @@ const execucoes = new Map(); // id do robo -> { acao, inicio, fim, codigo, linha
 function statusDo(robo) {
   const ex = execucoes.get(robo.id);
   const trava = path.join(robo.dir, 'estado', 'rodando.lock');
-  const lockRecente = fs.existsSync(trava) && (Date.now() - fs.statSync(trava).mtimeMs) < 90 * 60000;
+  let lockRecente = false;
+  if (fs.existsSync(trava)) {
+    const pid = Number(String(fs.readFileSync(trava, 'utf8')).trim());
+    let vivo = false;
+    try { process.kill(pid, 0); vivo = true; } catch (e) { vivo = e.code === 'EPERM'; }
+    lockRecente = vivo && (Date.now() - fs.statSync(trava).mtimeMs) < 240 * 60000;
+  }
   const bloqueado = path.join(robo.dir, 'estado', 'login-bloqueado.txt');
   const hist = lerHistorico(robo);
   return {

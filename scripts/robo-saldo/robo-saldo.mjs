@@ -59,11 +59,17 @@ const NOME_ERROS = 'CT-esErro';
 const NOME_PEDIDOS = 'PedidosCTe';
 const NOME_SITUACAO = 'SituacaoCTe';
 
+// Trava de uma rodada por vez. Se o processo que a criou ja nao existe (janela fechada no meio da rodada), a trava e velha: ignora.
+function processoVivo(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
 function pegarTrava() {
   if (fs.existsSync(ARQ_TRAVA)) {
+    const pid = Number(String(fs.readFileSync(ARQ_TRAVA, 'utf8')).trim());
     const idadeMin = (Date.now() - fs.statSync(ARQ_TRAVA).mtimeMs) / 60000;
-    if (idadeMin < 240) return false;
-    log(`trava antiga (${Math.round(idadeMin)} min) ignorada`);
+    if (processoVivo(pid) && idadeMin < 240) return false;
+    log(`trava antiga ignorada (${processoVivo(pid) ? `${Math.round(idadeMin)} min` : 'o processo que a criou ja nao existe'})`);
   }
   fs.writeFileSync(ARQ_TRAVA, String(process.pid));
   return true;

@@ -195,7 +195,7 @@ End Sub
 
 ' Equivale a macro "Reprocessar": cola cada lote, executa e reprocessa tudo o que apareceu na grade.
 Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
-  Dim ts, linhas(), n, i, k, ini2, fim2, nLotes, lote, tmp, ok, falhas, passo, msg, h
+  Dim ts, linhas(), n, i, k, ini2, fim2, nLotes, lote, tmp, ok, falhas, passo, msg, h, semGrade, seguidos, ultBarra
   If Not fso.FileExists(arqChaves) Then Fechar 3, "arquivo de chaves nao encontrado: " & arqChaves
   If tamLote < 1 Then tamLote = 200
   n = 0
@@ -215,6 +215,8 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
   tmp = fso.BuildPath(fso.GetParentFolderName(arqChaves), "lote-atual.txt")
   ok = 0
   falhas = 0
+  semGrade = 0
+  seguidos = 0
   AbrirTransacao
   InformarPeriodo ini, fim
   For lote = 0 To nLotes - 1
@@ -244,7 +246,8 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
     msg = ""
     If Err.Number = 0 Then
       If Not TemGrade() Then
-        msg = "SEMGRADE " & TextoBarra()
+        ultBarra = TextoBarra()
+        msg = "SEMGRADE " & ultBarra
       Else
         passo = "reprocessar"
         session.findById(GRADE).setCurrentCell -1, ""
@@ -265,18 +268,26 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
       AbrirTransacao
       InformarPeriodo ini, fim
     ElseIf msg <> "" Then
-      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " " & msg
-      ok = ok + 1
+      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " " & msg & " (o SAP nao achou nenhuma dessas chaves no periodo/filtros)"
+      semGrade = semGrade + 1
+      seguidos = seguidos + 1
+      ' 3 lotes seguidos sem nenhum registro: algo esta errado (periodo, caixas Erro/Todos, chaves fora do log). Para aqui.
+      If seguidos >= 3 And ok = 0 Then
+        fso.DeleteFile tmp, True
+        Fechar 4, "3 lotes seguidos sem nenhum registro no SAP (barra: " & ultBarra & "). Confira o periodo, as caixas Erro/Todos da ZMMCTE_PED_LOG e se essas chaves estao no log"
+      End If
     Else
       ok = ok + 1
+      seguidos = 0
       WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " OK (" & (fim2 - ini2 + 1) & " chaves)"
     End If
   Next
   On Error Resume Next
   fso.DeleteFile tmp, True
   Err.Clear
-  If falhas > 0 And ok = 0 Then Fechar 3, "todos os " & nLotes & " lote(s) falharam"
-  Fechar 0, ok & " lote(s) ok, " & falhas & " com falha - " & comoConectou
+  If falhas > 0 And ok = 0 And semGrade = 0 Then Fechar 3, "todos os " & nLotes & " lote(s) falharam"
+  If ok = 0 And semGrade > 0 Then Fechar 4, "nenhum lote achou registros no SAP (" & semGrade & " lote(s) sem registros)"
+  Fechar 0, ok & " lote(s) reprocessado(s), " & semGrade & " sem registros, " & falhas & " com falha - " & comoConectou
 End Sub
 
 ' ================================================================ rotinas
