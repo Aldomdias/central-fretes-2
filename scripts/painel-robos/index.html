@@ -132,7 +132,7 @@ function cartao(r) {
     <div class="topo"><div style="flex:1"><h3>${esc(r.nome)}</h3><p class="desc">${esc(r.descricao)}</p></div><span class="selo ${seloCls}">${selo}</span></div>
     ${r.loginBloqueado ? `<div class="alerta verm">Login do SAP bloqueado (${esc(r.loginBloqueado)}). Rode <b>guardar-senha-sap.cmd</b> na pasta do robô e tente de novo.</div>` : ''}
     <div class="ultima">${resumoUltima(r.ultima)}</div>
-    <div class="acoes">${r.acoes.map((a) => `<button class="acao ${a.simulacao ? 'sec' : ''}" data-acao="${esc(a.id)}" data-conf="${esc(a.confirmar)}" ${(!r.instalado || r.rodando) ? 'disabled' : ''}>${esc(a.nome)}</button>`).join('')}</div>
+    <div class="acoes">${r.acoes.map((a) => `<button class="acao ${a.simulacao ? 'sec' : ''}" data-acao="${esc(a.id)}" data-conf="${esc(a.confirmar)}" ${(!r.instalado || r.rodando) ? 'disabled' : ''}>${esc(a.nome)}</button>`).join('')}${r.rodando ? '<button class="acao sec" data-destravar="1" style="border-color:#dc2626;color:#dc2626">Destravar</button>' : ''}</div>
     ${exec}
     <details data-log="${esc(r.id)}" ${aberto.has(r.id) || r.rodando ? 'open' : ''}><summary>Andamento / log</summary><pre class="log">${esc(linhas) || 'Sem registros.'}</pre></details>
   </div>`;
@@ -165,6 +165,12 @@ document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button.acao');
   if (!b) return;
   const id = b.closest('.card').dataset.id;
+  if (b.dataset.destravar) {
+    if (!confirm('Encerrar o robô que está rodando e limpar a trava? Use só se ele ficou preso. A janela do SAP dele pode ficar aberta.')) return;
+    try { await api('/api/destravar', { method: 'POST', body: JSON.stringify({ robo: id }) }); aviso('Robô destravado.'); } catch (e) { aviso(e.message); }
+    carregarRobos();
+    return;
+  }
   if (b.dataset.conf && !confirm(b.dataset.conf)) return;
   try { await api('/api/rodar', { method: 'POST', body: JSON.stringify({ robo: id, acao: b.dataset.acao }) }); aviso('Robô iniciado.'); aberto.add(id); } catch (e) { aviso(e.message); }
   carregarRobos();

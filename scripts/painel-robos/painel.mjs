@@ -9,7 +9,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const PASTA = path.dirname(fileURLToPath(import.meta.url));
@@ -120,7 +120,31 @@ function rodar(roboId, acaoId) {
   proc.stderr.on('data', add);
   proc.on('error', (e) => { add(`ERRO ao iniciar: ${e.message}`); ex.fim = new Date().toISOString(); ex.codigo = -1; });
   proc.on('close', (c) => { ex.fim = new Date().toISOString(); ex.codigo = c; });
+  ex.proc = proc;
   execucoes.set(robo.id, ex);
+}
+
+// Encerra um processo (e os filhos, como o cscript do SAP). Nunca o proprio painel.
+function matar(pid) {
+  if (!pid || pid === process.pid) return;
+  try {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    else process.kill(pid, 'SIGKILL');
+  } catch { /* ja saiu */ }
+}
+
+// Destrava um robo que ficou "rodando": encerra o processo (o do painel e o da trava) e apaga a trava e o registro da janela do SAP.
+function destravar(roboId) {
+  const robo = descobrirRobos().find((r) => r.id === roboId);
+  if (!robo) throw new Error('robo nao encontrado');
+  const ex = execucoes.get(robo.id);
+  const trava = path.join(robo.dir, 'estado', 'rodando.lock');
+  const pids = new Set();
+  if (ex && !ex.fim && ex.proc) pids.add(ex.proc.pid);
+  if (fs.existsSync(trava)) pids.add(Number(String(fs.readFileSync(trava, 'utf8')).trim()));
+  pids.forEach(matar);
+  for (const f of ['rodando.lock', 'sessao-sap.txt']) { try { fs.unlinkSync(path.join(robo.dir, 'estado', f)); } catch { /* nao existia */ } }
+  if (ex && !ex.fim) { ex.fim = new Date().toISOString(); ex.codigo = -2; ex.linhas.push('Destravado pelo painel: processo encerrado.'); }
 }
 
 // ---------------------------------------------------------------- servidor
@@ -145,6 +169,14 @@ const servidor = http.createServer((req, res) => {
       req.on('data', (d) => { corpo += d; if (corpo.length > 10000) req.destroy(); });
       req.on('end', () => {
         try { const { robo, acao } = JSON.parse(corpo || '{}'); rodar(robo, acao); json(res, 200, { ok: true }); } catch (e) { json(res, 400, { erro: e.message }); }
+      });
+      return;
+    }
+    if (url.pathname === '/api/destravar' && req.method === 'POST') {
+      let corpo = '';
+      req.on('data', (d) => { corpo += d; if (corpo.length > 10000) req.destroy(); });
+      req.on('end', () => {
+        try { destravar(JSON.parse(corpo || '{}').robo); json(res, 200, { ok: true }); } catch (e) { json(res, 400, { erro: e.message }); }
       });
       return;
     }
