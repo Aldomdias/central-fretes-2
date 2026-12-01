@@ -417,7 +417,8 @@ async function main() {
   semCalculo.forEach((i) => fs.appendFileSync(ARQ_RESULTADO, `${csvLinha(i, 'sem calculo (pedido sem preco liquido no ME2L)')}\r\n`));
   let aCorrigir = itens.filter((i) => i.valor > 0);
   // config.json pode limitar quantos CT-e entram por rodada ("maxPorRodada"): cada um abre e salva um pedido na ME22N.
-  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : 0;
+  // Padrao 30 por rodada (para nao pesar o SAP); "maxPorRodada": 0 no config.json = sem limite.
+  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : (CONFIG.maxPorRodada === 0 ? 0 : 30);
   log(`${itens.length} CT-e com erro de saldo; ${aCorrigir.length} com o valor liquido calculado${semCalculo.length ? `; ${semCalculo.length} sem preco no pedido ficam de fora` : ''}`);
   if (maxRodada && aCorrigir.length > maxRodada) {
     log(`${aCorrigir.length} CT-e para corrigir; pegando ${maxRodada} nesta rodada (maxPorRodada). O resto fica para a proxima rodada.`);

@@ -356,7 +356,8 @@ async function main() {
   const central = criarCentral(dados);
   // config.json pode sobrepor o lote do arquivo de dados ("lote") e limitar quantas chaves entram por rodada ("maxPorRodada").
   const lote = Number(CONFIG.lote) > 0 ? Math.floor(Number(CONFIG.lote)) : dados.lote;
-  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : 0;
+  // Padrao 30 por rodada (para nao pesar o SAP); "maxPorRodada": 0 no config.json = sem limite.
+  const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : (CONFIG.maxPorRodada === 0 ? 0 : 30);
   log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}, lotes de ${lote}${Number(CONFIG.lote) > 0 ? ' (config.json)' : ''}${maxRodada ? `, no maximo ${maxRodada} chave(s) por rodada` : ''}, ignorar: ${dados.ignorar.join(', ') || '-'}`);
 
   let chaves = dados.chaves;
