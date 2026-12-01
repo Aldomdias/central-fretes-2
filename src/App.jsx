@@ -16,6 +16,7 @@ import ConsultaIbgePage from './pages/ConsultaIbgePage';
 import IbgeRapidoModal from './components/IbgeRapidoModal';
 import CteRapidoModal from './components/CteRapidoModal';
 import ChamadoRapidoModal from './components/ChamadoRapidoModal';
+import AtalhosFlutuantesToggle from './components/AtalhosFlutuantesToggle';
 import AvisoAprovacoesSuprimentos from './components/AvisoAprovacoesSuprimentos';
 import AvisoPrazoFaturas from './components/AvisoPrazoFaturas';
 import LoginPage from './pages/LoginPage';
@@ -355,6 +356,7 @@ export default function App() {
         onAbrir={abrirMenuRapido}
         onFechar={fecharMenuRapido}
       />
+      <AtalhosFlutuantesToggle />
       <IbgeRapidoModal />
       <ChamadoRapidoModal sessao={sessao} paginaAtual={paginaAtual} />
       {(usuarioTemAcesso(sessao, 'cte') || usuarioTemAcesso(sessao, 'auditoria-cte')) && <CteRapidoModal onRecalcular={usuarioTemAcesso(sessao, 'auditoria-cte') ? () => mudarPagina('auditoria-cte') : undefined} />}

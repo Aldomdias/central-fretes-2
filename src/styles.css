@@ -3869,3 +3869,6 @@ button:disabled { opacity: 0.58; cursor: not-allowed; }
   :root[data-theme="automatico"] .sidebar-app .nav-item:hover, :root[data-theme="automatico"] .sidebar-app .nav-item.active { color: #fff; }
   :root[data-theme="automatico"] .app-content svg:not([fill]):not([class*="chart"]) { color: inherit; }
 }
+
+/* Atalhos flutuantes minimizados (botão › no canto inferior direito) */
+body.atalhos-minimizados .atalho-flutuante { display: none !important; }
