@@ -40,10 +40,16 @@ const numStyle = { width: 26, height: 26, borderRadius: '50%', background: '#0f1
 
 // Robo "Correcao de saldo": substitui a planilha "Ajuste de saldo". Fica na planilha unica do robo
 // (botao Corrigir saldo); aqui a Central so monta o arquivo de dados.
+// Hoje no fuso local, 'AAAA-MM-DD' (campo date): data final padrao = dia em que esta rodando.
+function hojeIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export default function CorrecaoSaldoRobo() {
   const salvo = useMemo(lerParams, []);
   const [dataInicial, setDataInicial] = useState(salvo.dataInicial || '');
-  const [dataFinal, setDataFinal] = useState(salvo.dataFinal || '');
+  const [dataFinal, setDataFinal] = useState(hojeIso());
   const [ignorar, setIgnorar] = useState(salvo.ignorar ?? 'EBAZAR');
   const [colado, setColado] = useState('');
   const [chaves, setChaves] = useState([]);
