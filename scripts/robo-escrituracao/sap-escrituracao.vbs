@@ -316,11 +316,82 @@ Sub ConsultarSituacao(ini, fim, arqChaves, pasta, nome)
   ExportarGrade pasta, nome
 End Sub
 
-' Equivale a macro "Reprocessar": cola cada lote, executa e reprocessa tudo o que apareceu na grade.
+' Equivale a macro "Reprocessar": cola cada lote de chaves, executa e reprocessa tudo o que apareceu na grade.
+' Saidas por lote (uma linha cada):  LOTE i/n OK (k chaves) | LOTE i/n SEMGRADE <barra> | LOTE i/n MEMORIA ... | LOTE i/n FALHOU (passo): erro
+Dim grpPasso, grpBarra
+
+' Processa UM grupo de chaves (arquivo com uma por linha): transacao do zero, flags, cola, executa, seleciona tudo, reprocessa.
+' Devolve "OK", "SEMGRADE", "MEMORIA" ou "FALHOU".
+Function ProcessarGrupo(arq, ini, fim)
+  ProcessarGrupo = "FALHOU"
+  grpBarra = ""
+  grpPasso = "abrir a transacao"
+  AbrirTransacao
+  InformarPeriodo ini, fim
+  AjustarStatus
+  On Error Resume Next
+  Err.Clear
+  grpPasso = "colar o lote"
+  sh.Run "cmd /c clip < """ & arq & """", 0, True
+  session.findById("wnd[0]/usr/btn%_S_CHAVE_%_APP_%-VALU_PUSH").press
+  Esperar
+  session.findById("wnd[1]/tbar[0]/btn[16]").press
+  session.findById("wnd[1]/tbar[0]/btn[24]").press
+  session.findById("wnd[1]/tbar[0]/btn[8]").press
+  Esperar
+  grpPasso = "executar"
+  session.findById("wnd[0]/tbar[1]/btn[8]").press
+  Esperar
+  If Err.Number <> 0 Then grpBarra = Err.Description : Err.Clear : Exit Function
+  If Not TemGrade() Then
+    grpBarra = TextoBarra()
+    ' "Memoria escassa. Encerrar a transacao antes de pausa": o SAP nao processou nada, nao e "sem registros"
+    If InStr(1, grpBarra, "mem", vbTextCompare) > 0 Then
+      ProcessarGrupo = "MEMORIA"
+      If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
+      Err.Clear
+    Else
+      ProcessarGrupo = "SEMGRADE"
+    End If
+    Exit Function
+  End If
+  grpPasso = "reprocessar"
+  session.findById(GRADE).setCurrentCell -1, ""
+  session.findById(GRADE).SelectAll
+  session.findById("wnd[0]/tbar[1]/btn[13]").press
+  Esperar
+  ' mensagem de confirmacao, se aparecer
+  If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
+  grpBarra = TextoBarra()
+  If Err.Number <> 0 Then grpBarra = Err.Description : Err.Clear : Exit Function
+  If InStr(1, grpBarra, "mem", vbTextCompare) > 0 Then ProcessarGrupo = "MEMORIA" : Exit Function
+  ProcessarGrupo = "OK"
+End Function
+
+' Libera a memoria da sessao: sai da transacao (/n) e espera um pouco.
+Sub LiberarMemoria()
+  On Error Resume Next
+  If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").close
+  session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
+  session.findById("wnd[0]").sendVKey 0
+  Esperar
+  WScript.Sleep 5000
+  Err.Clear
+End Sub
+
+Sub GravarGrupo(arq, linhas, de, ate)
+  Dim h, i
+  Set h = fso.CreateTextFile(arq, True)
+  For i = de To ate
+    h.WriteLine linhas(i)
+  Next
+  h.Close
+End Sub
+
 Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
-  Dim ts, linhas(), n, i, k, ini2, fim2, nLotes, lote, tmp, ok, falhas, passo, msg, h, semGrade, seguidos, ultBarra
+  Dim ts, linhas(), n, k, ini2, fim2, nLotes, lote, tmp, ok, falhas, semGrade, semMem, st, sub0, sub1, stSub, okSub, rotulo
   If Not fso.FileExists(arqChaves) Then Fechar 3, "arquivo de chaves nao encontrado: " & arqChaves
-  If tamLote < 1 Then tamLote = 200
+  If tamLote < 1 Then tamLote = 30
   n = 0
   ReDim linhas(0)
   Set ts = fso.OpenTextFile(arqChaves, 1)
@@ -339,70 +410,53 @@ Sub ReprocessarLotes(ini, fim, arqChaves, tamLote)
   ok = 0
   falhas = 0
   semGrade = 0
-  seguidos = 0
-  ' Cada lote: abre a transacao do zero (/N), sem data, sem status marcado, cola as chaves, executa,
-  ' seleciona tudo e reprocessa. O proximo lote abre a transacao de novo (nao depende do "voltar").
+  semMem = 0
   For lote = 0 To nLotes - 1
     ini2 = lote * tamLote
     fim2 = ini2 + tamLote - 1
     If fim2 > n - 1 Then fim2 = n - 1
-    Set h = fso.CreateTextFile(tmp, True)
-    For i = ini2 To fim2
-      h.WriteLine linhas(i)
-    Next
-    h.Close
-    passo = "abrir a transacao"
-    AbrirTransacao
-    InformarPeriodo ini, fim
-    AjustarStatus
-    On Error Resume Next
-    Err.Clear
-    passo = "colar o lote"
-    sh.Run "cmd /c clip < """ & tmp & """", 0, True
-    session.findById("wnd[0]/usr/btn%_S_CHAVE_%_APP_%-VALU_PUSH").press
-    Esperar
-    session.findById("wnd[1]/tbar[0]/btn[16]").press
-    session.findById("wnd[1]/tbar[0]/btn[24]").press
-    session.findById("wnd[1]/tbar[0]/btn[8]").press
-    Esperar
-    passo = "executar"
-    session.findById("wnd[0]/tbar[1]/btn[8]").press
-    Esperar
-    msg = ""
-    If Err.Number = 0 Then
-      If Not TemGrade() Then
-        ultBarra = TextoBarra()
-        msg = "SEMGRADE " & ultBarra
+    rotulo = "LOTE " & (lote + 1) & "/" & nLotes
+    GravarGrupo tmp, linhas, ini2, fim2
+    st = ProcessarGrupo(tmp, ini, fim)
+    If st = "MEMORIA" Then
+      ' sem memoria no SAP: libera a sessao e refaz o MESMO lote de 10 em 10
+      WScript.StdOut.WriteLine rotulo & " memoria escassa no SAP (" & grpBarra & "): refazendo de 10 em 10"
+      LiberarMemoria
+      okSub = 0
+      For sub0 = ini2 To fim2 Step 10
+        sub1 = sub0 + 9
+        If sub1 > fim2 Then sub1 = fim2
+        GravarGrupo tmp, linhas, sub0, sub1
+        stSub = ProcessarGrupo(tmp, ini, fim)
+        If stSub = "MEMORIA" Then
+          LiberarMemoria
+          stSub = ProcessarGrupo(tmp, ini, fim)
+        End If
+        If stSub = "OK" Then okSub = okSub + 1
+        WScript.StdOut.WriteLine rotulo & " parte " & (sub0 - ini2 + 1) & "-" & (sub1 - ini2 + 1) & ": " & stSub & IIfTxt(stSub = "OK", "", " " & grpBarra)
+      Next
+      If okSub > 0 Then
+        ok = ok + 1
       Else
-        passo = "reprocessar"
-        session.findById(GRADE).setCurrentCell -1, ""
-        session.findById(GRADE).SelectAll
-        session.findById("wnd[0]/tbar[1]/btn[13]").press
-        Esperar
-        ' mensagem de confirmacao, se aparecer
-        If ExisteJanela("wnd[1]") Then session.findById("wnd[1]").sendVKey 0 : Esperar
+        semMem = semMem + 1
       End If
-    End If
-    If Err.Number <> 0 Then
-      falhas = falhas + 1
-      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " FALHOU (" & passo & "): " & Err.Description
-      Err.Clear
-    ElseIf msg <> "" Then
-      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " " & msg & " (o SAP nao achou nenhuma dessas chaves)"
-      semGrade = semGrade + 1
-      seguidos = seguidos + 1
-    Else
+    ElseIf st = "OK" Then
       ok = ok + 1
-      seguidos = 0
-      WScript.StdOut.WriteLine "LOTE " & (lote + 1) & "/" & nLotes & " OK (" & (fim2 - ini2 + 1) & " chaves)"
+      WScript.StdOut.WriteLine rotulo & " OK (" & (fim2 - ini2 + 1) & " chaves)"
+    ElseIf st = "SEMGRADE" Then
+      semGrade = semGrade + 1
+      WScript.StdOut.WriteLine rotulo & " SEMGRADE " & grpBarra & " (o SAP nao achou nenhuma dessas chaves)"
+    Else
+      falhas = falhas + 1
+      WScript.StdOut.WriteLine rotulo & " FALHOU (" & grpPasso & "): " & grpBarra
     End If
   Next
   On Error Resume Next
   fso.DeleteFile tmp, True
   Err.Clear
-  If falhas > 0 And ok = 0 And semGrade = 0 Then Fechar 3, "todos os " & nLotes & " lote(s) falharam"
-  If ok = 0 And semGrade > 0 Then Fechar 4, "nenhum lote achou registros no SAP (" & semGrade & " lote(s) sem registros)"
-  Fechar 0, ok & " lote(s) reprocessado(s), " & semGrade & " sem registros, " & falhas & " com falha - " & comoConectou
+  If ok = 0 And falhas > 0 And semGrade = 0 Then Fechar 3, "todos os " & nLotes & " lote(s) falharam"
+  If ok = 0 And semGrade > 0 And falhas = 0 And semMem = 0 Then Fechar 4, "nenhum lote achou registros no SAP (" & semGrade & " lote(s) sem registros)"
+  Fechar 0, ok & " lote(s) reprocessado(s), " & semGrade & " sem registros, " & semMem & " sem memoria, " & falhas & " com falha - " & comoConectou
 End Sub
 
 ' ================================================================ rotinas
