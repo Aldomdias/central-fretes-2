@@ -131,6 +131,8 @@ function acharArquivoDados() {
   return achados[0].f;
 }
 
+const hojeSap = () => { const d = new Date(); return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`; };
+
 function lerDados(arq, n) {
   const wb = n.lerPlanilha(fs.readFileSync(arq));
   const matriz = n.utilsPlanilha.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
@@ -143,7 +145,9 @@ function lerDados(arq, n) {
   if (!/^\d{2}\.\d{2}\.\d{4}$/.test(dataIni)) throw new Error('o arquivo de dados nao tem a data inicial (baixe os dados de novo)');
   return {
     dataIni,
-    dataFim: /^\d{2}\.\d{2}\.\d{4}$/.test(dataFim) ? dataFim : '',
+    // Data final vazia = hoje (nao depende do site ja trazer preenchida). "semDataFinal": true no config.json mantem "sem data final".
+    dataFim: /^\d{2}\.\d{2}\.\d{4}$/.test(dataFim) ? dataFim : (CONFIG.semDataFinal ? '' : hojeSap()),
+    dataFimAuto: !/^\d{2}\.\d{2}\.\d{4}$/.test(dataFim) && !CONFIG.semDataFinal,
     ignorar: String(l1[5] || '').toUpperCase().split(',').map((t) => t.trim()).filter(Boolean),
     url: String(l1[6] || CONFIG.supabaseUrl || '').trim().replace(/\/+$/, ''),
     chaveCentral: String(l1[7] || CONFIG.supabaseAnonKey || '').trim(),
@@ -411,7 +415,7 @@ async function main() {
   const dados = lerDados(arqDados, n);
   if (!dados.url || !dados.chaveCentral) throw new Error('o arquivo de dados nao traz o endereco da Central (baixe os dados de novo)');
   const central = criarCentral(dados);
-  log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}, ignorar: ${dados.ignorar.join(', ') || '-'}${dados.soChaves.size ? `, so ${dados.soChaves.size} chave(s) do arquivo` : ''}`);
+  log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}${dados.dataFimAuto ? ' (hoje, automatico)' : ''}, ignorar: ${dados.ignorar.join(', ') || '-'}${dados.soChaves.size ? `, so ${dados.soChaves.size} chave(s) do arquivo` : ''}`);
   fs.writeFileSync(ARQ_RESULTADO, 'chave;pedido;transportadora;valor_cte;valor_pedido_bruto;valor_liquido_correto;situacao\r\n');
 
   // 1. relatorio de erros

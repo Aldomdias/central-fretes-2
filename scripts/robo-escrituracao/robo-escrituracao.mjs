@@ -103,6 +103,8 @@ function acharArquivoDados() {
   return achados[0].f;
 }
 
+const hojeSap = () => { const d = new Date(); return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`; };
+
 function lerDados(arq, n) {
   const wb = n.lerPlanilha(fs.readFileSync(arq));
   const matriz = n.utilsPlanilha.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
@@ -117,7 +119,9 @@ function lerDados(arq, n) {
   const dedup = String(l1[7] || '').trim().toLowerCase() !== 'nao';
   return {
     dataIni,
-    dataFim: /^\d{2}\.\d{2}\.\d{4}$/.test(dataFim) ? dataFim : '',
+    // Data final vazia = hoje (nao depende do site ja trazer preenchida). "semDataFinal": true no config.json mantem "sem data final".
+    dataFim: /^\d{2}\.\d{2}\.\d{4}$/.test(dataFim) ? dataFim : (CONFIG.semDataFinal ? '' : hojeSap()),
+    dataFimAuto: !/^\d{2}\.\d{2}\.\d{4}$/.test(dataFim) && !CONFIG.semDataFinal,
     lote: Math.max(1, Number(l1[5]) || 200),
     ignorar: String(l1[6] || '').toUpperCase().split(',').map((t) => t.trim()).filter(Boolean),
     dedup,
@@ -391,7 +395,7 @@ async function main() {
   const lote = Number(CONFIG.lote) > 0 ? Math.floor(Number(CONFIG.lote)) : dados.lote;
   // Padrao 30 por rodada (para nao pesar o SAP); "maxPorRodada": 0 no config.json = sem limite.
   const maxRodada = Number(CONFIG.maxPorRodada) > 0 ? Math.floor(Number(CONFIG.maxPorRodada)) : (CONFIG.maxPorRodada === 0 ? 0 : 30);
-  log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}, lotes de ${lote}${Number(CONFIG.lote) > 0 ? ' (config.json)' : ''}${maxRodada ? `, no maximo ${maxRodada} chave(s) por rodada` : ''}, ignorar: ${dados.ignorar.join(', ') || '-'}`);
+  log(`periodo ${dados.dataIni} a ${dados.dataFim || '(sem data final)'}${dados.dataFimAuto ? ' (hoje, automatico)' : ''}, lotes de ${lote}${Number(CONFIG.lote) > 0 ? ' (config.json)' : ''}${maxRodada ? `, no maximo ${maxRodada} chave(s) por rodada` : ''}, ignorar: ${dados.ignorar.join(', ') || '-'}`);
 
   let chaves = dados.chaves;
   if (!chaves.length) {
