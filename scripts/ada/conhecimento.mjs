@@ -42,6 +42,22 @@ export function montarBase(perguntas = [], solicitante = null, ignorarId = null)
   });
 }
 
+// Correcoes aprovadas que se aplicam: a da transportadora exige a mesma transportadora; a geral exige pergunta parecida.
+export function recuperarLicoes(licoes, { texto, transportadoras = [], diagnosticos = [], limite = 3 }) {
+  const consulta = [...new Set(termos(texto))].filter((t) => !/^\d+$/.test(t));
+  const nomes = transportadoras.map(normalizar);
+  return licoes.map((l) => {
+    const doc = new Set(termos(l.contexto));
+    const comuns = consulta.filter((t) => doc.has(t));
+    const cobertura = consulta.length ? comuns.length / consulta.length : 0;
+    const mesma = Boolean(l.transportadora) && nomes.includes(normalizar(l.transportadora));
+    const serve = l.alcance === 'TRANSPORTADORA'
+      ? mesma && ((l.diagnostico && diagnosticos.includes(l.diagnostico)) || (comuns.length >= 2 && cobertura >= 0.25))
+      : comuns.length >= 2 && cobertura >= 0.45;
+    return { ...l, serve, peso: cobertura + (mesma ? 1 : 0) };
+  }).filter((l) => l.serve).sort((a, b) => b.peso - a.peso || b.em.localeCompare(a.em)).slice(0, limite);
+}
+
 // Pontuacao BM25; cobertura = fracao dos termos da pergunta que aparecem no caso (corta parecencas fracas).
 export function recuperar(base, texto, { limite = 2, coberturaMinima = 0.45 } = {}) {
   const consulta = [...new Set(termos(texto))];

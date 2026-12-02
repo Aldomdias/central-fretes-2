@@ -17,6 +17,8 @@ import {
   ultimaRodadaIa,
   urlAnexo,
 } from '../services/iaPerguntasService';
+import { CorrecaoMensagem, LicoesAda } from '../components/AdaCorrecoes';
+import { pareceCorrecao, respondidaPelaAda } from '../utils/adaCorrecoes';
 import AdaPainel from '../components/AdaPainel';
 
 const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
@@ -325,12 +327,18 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
   // Ja respondida/encerrada: escrever de novo reabre a solicitacao e devolve para a IA.
   const reabrir = ['RESPONDIDA', 'ENCERRADA', 'AGUARDANDO_HUMANO', 'ERRO'].includes(pergunta.status);
 
+  // Marcada sozinha quando o texto parece correcao; a pessoa pode mudar.
+  const [correcaoManual, setCorrecaoManual] = useState(null);
+  const daAda = respondidaPelaAda(pergunta);
+  const correcao = daAda && (correcaoManual ?? pareceCorrecao(texto));
+
   const executar = async (acao) => {
     setOcupado(true);
     setErro('');
     try {
       const atual = await acao();
       setTexto('');
+      setCorrecaoManual(null);
       setArquivos([]);
       onAtualizada(atual);
     } catch (err) {
@@ -365,6 +373,7 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
               {m.tipo === 'andamento' && <strong style={{ color: '#6b46c1' }}>⏳ Em andamento · </strong>}
               {m.texto}
               <ListaAnexos anexos={m.anexos} />
+              <CorrecaoMensagem pergunta={pergunta} mensagem={m} indice={i} sessao={sessao} ocupado={ocupado} executar={executar} />
             </div>
           </div>
         ))}
@@ -418,12 +427,18 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             </div>
           )}
           <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={reabrir ? 'Novo questionamento ou complemento...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
+          {daAda && texto.trim() && (
+            <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input type="checkbox" checked={correcao} onChange={(e) => setCorrecaoManual(e.target.checked)} />
+              É uma correção: ensinar a ADA para os próximos casos (vale depois da aprovação da gestão)
+            </label>
+          )}
           <SeletorArquivos arquivos={arquivos} onChange={setArquivos} />
           <div style={{ maxWidth: 320 }}>
             <SeletorAtendente categoria={pergunta.categoria} valor={atendente} onChange={setAtendente} rotulo="Enviar para" />
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos, atendente }))}>
+            <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos, atendente, correcao }))}>
               {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
             </button>
             {equipe && (
@@ -529,6 +544,7 @@ export default function PerguntasIaPage({ sessao }) {
       {aviso && <div className="panel-card" style={{ fontSize: 13 }}>{aviso}</div>}
 
       {equipe && <CardConsumoIa />}
+      {equipe && <LicoesAda sessao={sessao} versao={perguntas} onMudou={carregar} />}
 
       <AdaPainel perguntas={perguntas} onAbrir={setSelecionadaId} />
 

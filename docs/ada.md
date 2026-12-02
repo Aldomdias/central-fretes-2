@@ -11,7 +11,7 @@ pergunta e sem provedor remoto. Não há migration: o campo `ia_perguntas.atende
 | Consulta, trilha do CT-e, evidências, base de conhecimento | Feito; conferido com dados reais em leitura, sem o modelo |
 | Worker e runtime | Código pronto; testado só com banco e runtime simulados |
 | Modelo local | Executado e medido na máquina real (abaixo) |
-| Ligar, desligar, status e passe do worker na fila | Executados. A fila da ADA estava vazia: nenhuma pergunta foi gravada ainda |
+| Ligar, desligar, status e passe do worker na fila | Executados. Perguntas reais #20 a #22 já passaram pela fila |
 
 ## Máquina
 
@@ -77,7 +77,8 @@ Quando o modelo escolhe a consulta, a resposta sempre vai para conferência da e
 
 ## Uso
 
-- Ligar e desligar: `scripts\ada-iniciar.cmd` e `scripts\ada-parar.cmd`. O worker precisa do `.env` na raiz do projeto.
+- `scriptsda-controle.cmd` abre uma janela com a situação (verde ligada, laranja incompleta, vermelha desligada), a última pergunta e os botões Ligar e Desligar.
+- Ligar e desligar por comando: `scripts\ada-iniciar.cmd` e `scripts\ada-parar.cmd`. O worker precisa do `.env` na raiz do projeto.
 - `node scripts/ada-worker.mjs status | uma-vez | testar "pergunta"`. Logs em `%LOCALAPPDATA%\amd-ada`.
 - O runtime escuta só em `127.0.0.1:8791`, com chave aleatória a cada início. O worker recusa qualquer endereço que não seja local.
 - Runtime fora do ar: a pergunta vai para **Erro** com a orientação de ligar e usar "Reenviar para a IA". Nada vai para a nuvem.
@@ -120,6 +121,24 @@ da própria ADA só entra se alguém marcar como útil. A busca é por similarid
 Um caso antigo pode estar vencido. Exemplo real: a pergunta #5 diz que a Ferreira calculava sem ICMS, e em 02/12 o CT-e 7118 já sai com
 ICMS. Por isso os dados atuais definem o diagnóstico, e o caso antigo é só referência.
 
+### Correções da conversa
+
+- Depois de uma resposta da ADA, a mensagem com cara de correção vem com **"É uma correção"** marcada; a pessoa pode mudar. Fica em
+  `ia_perguntas.mensagens[].correcao` (sem migration), como PENDENTE, e a pergunta vai para a equipe.
+- A gestão aprova na conversa (só para a transportadora do CT-e ou para todas) ou recusa. "O que a ADA aprendeu" lista as aprovadas e permite desfazer.
+  Com a pergunta na fila ou em análise, não dá para decidir, para uma gravação não apagar a outra.
+- A correção aprovada aparece como orientação, com autor e aprovador, nas perguntas parecidas de **qualquer** usuário.
+- **Não muda valores nem diagnóstico.** Com CT-e ou fatura, também não vai para o modelo: no teste real o 1,7B inventou "ICMS destacado, conforme
+  orientação da equipe". Sem referência, ela vai para o modelo, porque ajuda a escolher a consulta.
+- Só vale para a ADA. Claude, OpenAI e Kimi não leem essas correções. A trava de gestão é da tela: com as políticas abertas (abaixo), não é barreira real.
+
+### Contagem por vencimento
+
+`scripts/ada/contagens.mjs` responde sem modelo perguntas como "quantas faturas vencem hoje e amanhã e não estão lançadas", com as regras do
+Diagnóstico e tolerância a erro de digitação. Se sobrar palavra que não entende (nome de transportadora, por exemplo), a pergunta segue para o modelo.
+Veio das perguntas reais #21 (o modelo filtrou `created_at` e afirmou 20 vencendo) e #22 (sem resposta). Agora, se a consulta do modelo não filtra
+vencimento, lançamento ou pagamento quando a pergunta pede, a resposta não é publicada.
+
 ## Permissões (bloqueio aberto)
 
 - As tabelas aceitam a chave anon com políticas abertas (`using (true)`), inclusive `ia_perguntas`, e o bucket de anexos é público.
@@ -133,15 +152,16 @@ ICMS. Por isso os dados atuais definem o diagnóstico, e o caso antigo é só re
 
 ## Avatar
 
-`src/components/AdaAvatar.jsx` (SVG e CSS) com os estados ocioso, processando, resposta e erro, e a logo `src/assets/amd-log.png`.
-Os balões saem só do que está gravado em `ia_perguntas` (`src/utils/adaEventos.js`) e podem ser dispensados.
-As animações só ligam com `prefers-reduced-motion: no-preference`; essa preferência não foi simulada no navegador.
+`AdaAvatar.jsx` (SVG e CSS) é o desenho, com os estados ocioso, processando, resposta e erro. `AdaPainel.jsx` o solta na tela de Perguntas: anda,
+pula, olha em volta, voa pelas laterais, pode ser arrastado e guardado (botão "–"; volta em "Chamar a ADA"). Para quando alguém digita, passa o
+mouse ou a aba está oculta, e espera parado quando tem resposta. Os balões saem só do que está gravado em `ia_perguntas`.
+Com `prefers-reduced-motion` ele não anda; essa preferência não foi simulada no navegador.
 
 **Pendente:** o arquivo de referência do ChatGPT. O desenho atual segue a descrição do pedido.
 
 ## Validação
 
-- `node --test test/ada.test.js`: 23 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
+- `node --test test/ada.test.js`: 27 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
   tabela vencida, documento ambíguo, instrução maliciosa e runtime indisponível), worker, conhecimento e avatar.
 - `npm test`: as mesmas 23 falhas antigas do main, nenhuma nova. `vite build` concluído..
 - Dados reais, só leitura: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura

@@ -17,9 +17,9 @@ export default function AdaAvatar({ estado = 'ocioso', tamanho = 120 }) {
   return (
     <svg
       className={`ada-avatar ada-${atual}`}
-      viewBox="0 0 200 230"
+      viewBox="0 0 200 250"
       width={tamanho}
-      height={tamanho * 1.15}
+      height={tamanho * 1.25}
       role="img"
       aria-label={ESTADOS_ADA[atual]}
     >
@@ -33,9 +33,16 @@ export default function AdaAvatar({ estado = 'ocioso', tamanho = 120 }) {
           <stop offset="1" stopColor="#0b1220" />
         </radialGradient>
       </defs>
-      <ellipse cx="100" cy="220" rx="46" ry="6" fill="#0b1220" opacity="0.14" />
+      <ellipse cx="100" cy="245" rx="46" ry="5" fill="#0b1220" opacity="0.16" className="ada-sombra" />
       <g className="ada-flutua">
-        <g>
+        {[['esq', 70], ['dir', 106]].map(([lado, x]) => (
+          <g key={lado} className={`ada-perna ada-perna-${lado}`}>
+            <rect x={x} y="196" width="24" height="40" rx="10" fill={`url(#corpo${id})`} stroke="#c3ccd9" strokeWidth="2" />
+            <rect x={x - 4} y="230" width="32" height="14" rx="7" fill="#d3212c" />
+            <path className="ada-jato" d={`M${x + 4} 244 L${x + 12} 272 L${x + 20} 244 Z`} fill="#38a9ff" />
+          </g>
+        ))}
+        <g className="ada-braco-esq">
           <rect x="28" y="132" width="22" height="54" rx="11" fill={`url(#corpo${id})`} stroke="#c3ccd9" strokeWidth="2" />
           <circle cx="39" cy="184" r="10" fill="#d3212c" />
         </g>
@@ -54,6 +61,7 @@ export default function AdaAvatar({ estado = 'ocioso', tamanho = 120 }) {
           <rect x="158" y="56" width="16" height="34" rx="8" fill="#d3212c" />
           <rect x="34" y="20" width="132" height="102" rx="48" fill={`url(#corpo${id})`} stroke="#c3ccd9" strokeWidth="2" />
           <rect x="48" y="38" width="104" height="68" rx="32" fill={`url(#rosto${id})`} />
+          <g className="ada-rosto">
           <g className="ada-olhos">
             <ellipse className="ada-olho" cx="80" cy="68" rx="9" ry="13" />
             <ellipse className="ada-olho" cx="120" cy="68" rx="9" ry="13" />
@@ -66,6 +74,7 @@ export default function AdaAvatar({ estado = 'ocioso', tamanho = 120 }) {
           <path className="ada-boca ada-boca-erro" d="M90 95 Q100 88 110 95" />
           <g className="ada-pontos">
             <circle cx="90" cy="92" r="3" /><circle cx="100" cy="92" r="3" /><circle cx="110" cy="92" r="3" />
+          </g>
           </g>
         </g>
       </g>

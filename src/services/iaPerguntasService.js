@@ -1,3 +1,4 @@
+import { decidirCorrecao, EM_CURSO, licoesAprovadas, novaCorrecao, respondidaPelaAda } from '../utils/adaCorrecoes.js';
 import { getSupabaseClient } from '../lib/supabaseClient';
 
 export const CATEGORIAS_PERGUNTA = [
@@ -142,11 +143,15 @@ export async function listarPerguntasDoConviteFracionado(conviteId) {
 
 // Usuario (ou a equipe) replica, questiona a resposta ou pede mais: reabre (mesmo encerrada) e volta para a fila da IA
 // com a conversa inteira.
-export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null }) {
+export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null, correcao = false }) {
   const conteudo = String(texto || '').trim();
   if (!conteudo) throw new Error('Escreva a mensagem.');
   const anexos = await enviarAnexos(arquivos);
-  const mensagens = [...(pergunta.mensagens || []), { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos }];
+  // Le a conversa atual: a tela pode estar atrasada e apagaria uma decisao de correcao ou uma resposta recente.
+  const atual = await conversaAtual(pergunta.id);
+  const nova = { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos };
+  if (correcao && respondidaPelaAda(atual)) nova.correcao = novaCorrecao(atual);
+  const mensagens = [...(atual.mensagens || []), nova];
   const { data, error } = await cliente().from('ia_perguntas').update({
     mensagens, qtd_anexos: contarAnexos(mensagens), trabalho: null,
     ...(atendente ? { atendente: atendenteValido(pergunta.categoria, atendente) } : {}),
@@ -182,6 +187,33 @@ export async function marcarEmAndamento({ pergunta, sessao, texto }) {
   }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
   return data;
+}
+
+async function conversaAtual(id) {
+  const { data, error } = await cliente().from('ia_perguntas').select('id,status,atualizado_em,mensagens,consultas').eq('id', id).single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
+// Gestao aprova ou recusa uma correcao feita na conversa com a ADA. So grava se nada mudou desde a leitura.
+export async function decidirCorrecaoAda({ pergunta, indice, em, sessao, estado, alcance }) {
+  if (sessao?.perfil !== 'GESTAO') throw new Error('Só a gestão aprova ou recusa correções.');
+  const atual = await conversaAtual(pergunta.id);
+  if (EM_CURSO.includes(atual.status)) throw new Error('A pergunta está na fila ou em análise. Decida depois da resposta.');
+  if (atual.mensagens?.[indice]?.em !== em) throw new Error('A conversa mudou. Atualize a tela e tente de novo.');
+  const mensagens = decidirCorrecao(atual.mensagens, indice, { estado, alcance, por: sessao?.nome || sessao?.email || 'Gestão' });
+  const { data, error } = await cliente().from('ia_perguntas').update({ mensagens, atualizado_em: agora() })
+    .eq('id', pergunta.id).eq('status', atual.status).eq('atualizado_em', atual.atualizado_em).select('*').maybeSingle();
+  if (error) throw erroAmigavel(error);
+  if (!data) throw new Error('A conversa mudou. Atualize a tela e tente de novo.');
+  return data;
+}
+
+export async function listarLicoesAda() {
+  const { data, error } = await cliente().from('ia_perguntas').select('id,numero,referencia,mensagens')
+    .contains('mensagens', JSON.stringify([{ correcao: { estado: 'APROVADA' } }])).order('criado_em', { ascending: false }).limit(500);
+  if (error) throw erroAmigavel(error);
+  return licoesAprovadas(data || []);
 }
 
 export async function avaliarResposta({ pergunta, util }) {
