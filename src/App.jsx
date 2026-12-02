@@ -277,7 +277,7 @@ export default function App() {
     lotacao: <GestaoTabelasLotacaoPage abaInicial="tabelas" podeAcessar={(pagina) => usuarioTemAcesso(sessao, pagina)} />,
     'lotacao-cotacao': <GestaoTabelasLotacaoPage abaInicial="cotacao" podeAcessar={(pagina) => usuarioTemAcesso(sessao, pagina)} />,
     'fracionado-portal': <FracionadoPortalPage />,
-    'lotacao-operacao': <LotacaoOperacaoPage onRespostaConcluida={() => mudarPagina('lotacao-auditoria')} />,
+    'lotacao-operacao': <LotacaoOperacaoPage onRespostaConcluida={() => mudarPagina('lotacao-auditoria')} onIrAutorizacoesLotacao={() => mudarPagina('autorizacoes-transporte-lotacao')} />,
     'lotacao-auditoria': <LotacaoAuditoriaPage />,
     'lotacao-transgp': <TransgpAuditoriaPage />,
     'painel-auditoria': <PainelAuditoriaPage />,

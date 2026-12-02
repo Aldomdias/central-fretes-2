@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { carregarSessao } from '../utils/authLocal';
+import FilaOperacaoLotacao from '../components/FilaOperacaoLotacao';
 import {
   analisarFrete,
   buscarCanalPorCte,
@@ -57,6 +58,8 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
   const [importando, setImportando] = useState('');
   const arquivoRef = useRef(null);
   const [form, setForm] = useState({ chave: '', pedido: '', valor: '', observacao: '' });
+  // Lotacao: questionamentos "informar DIST" e excedentes antigos da Auditoria Lotacao entram na mesma fila.
+  const [totalFilaOperacao, setTotalFilaOperacao] = useState(0);
 
   // Recarrega a fila e, de quebra, busca no tracking o pedido (Marketplace) e a
   // chave da NF que faltarem nos itens — quem autoriza precisa ver isso.
@@ -267,7 +270,7 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
         </p>
       </div>
       <div className="tabs-row">
-        {[['fila', `Fila (${pendentes.length})`], ['lancar', 'Lancar saldo autorizado'], ['historico', `Historico (${decididas.length})`]].map(([id, label]) => (
+        {[['fila', `Fila (${pendentes.length + (canal === 'LOTACAO' ? totalFilaOperacao : 0)})`], ['lancar', 'Lancar saldo autorizado'], ['historico', `Historico (${decididas.length})`]].map(([id, label]) => (
           <button key={id} className={`toggle-btn ${aba === id ? 'active' : ''}`} onClick={() => setAba(id)}>{label}</button>
         ))}
         <input ref={arquivoRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: 'none' }} onChange={importarPlanilha} />
@@ -275,11 +278,13 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
         <button className="btn-secondary" onClick={() => carregar(true)} disabled={carregando} title="Recarrega a fila e busca o pedido e a chave da NF que faltarem">{carregando ? 'Atualizando...' : '↻ Atualizar e buscar pedido/NF'}</button>
       </div>
       <div className="summary-strip audit-summary-grid">
-        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #9b1111' }}><span>Aguardando decisao</span><strong>{pendentes.length}</strong></div>
+        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #9b1111' }}><span>Aguardando decisao</span><strong>{pendentes.length + (canal === 'LOTACAO' ? totalFilaOperacao : 0)}</strong>{canal === 'LOTACAO' && totalFilaOperacao > 0 && <small>{totalFilaOperacao} pedem a DIST/excedente antigo</small>}</div>
         <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #14733b' }}><span>Total autorizado</span><strong>{dinheiro(totalAutorizado)}</strong></div>
       </div>
       {erro && <div className="hint-box compact error-text">{erro}</div>}
       {mensagem && <div className="hint-box compact">{mensagem}</div>}
+
+      {aba === 'fila' && canal === 'LOTACAO' && <FilaOperacaoLotacao usuario={sessao} onTotal={setTotalFilaOperacao} />}
 
       {aba === 'fila' && (
         <div className="table-card">

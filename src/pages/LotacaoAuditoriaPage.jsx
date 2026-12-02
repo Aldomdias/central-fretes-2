@@ -2010,7 +2010,7 @@ function FormLancamento({ viagem, lancamentos, solicitacoes, onRegistrar, salvan
       )}
       {excedentePrevisto > 0 && !duplicado && (
         <div className="hint-box compact error-text">
-          Este lançamento passa do saldo da viagem. Ao registrar, o sistema cria uma pendência para aprovação na tela Lotação Operação.
+          Este lançamento passa do saldo da viagem. Ao registrar, o sistema cria uma pendência para aprovação em Autorizações Lotação.
         </div>
       )}
 
@@ -2482,7 +2482,7 @@ function MovimentosAutorizacao({ viagem, solicitacoes }) {
       <div className="section-row compact-top">
         <div>
           <div className="panel-title">Autorizações e custos da operação</div>
-          <p className="compact">Aprovações ficam em Lotação Operação e, quando aprovadas, liberam saldo adicional para auditoria.</p>
+          <p className="compact">Aprovações ficam em Autorizações Lotação (Operação) e, quando aprovadas, liberam saldo adicional para auditoria.</p>
         </div>
       </div>
       <div className="sim-analise-tabela-wrap">
@@ -3810,7 +3810,7 @@ export default function LotacaoAuditoriaPage() {
           console.warn('[Auditoria] Pendência não registrada no painel novo:', error.message);
         }
 
-        setMensagem('✓ CT-e vinculado e pendência criada para aprovação em Lotação Operação.');
+        setMensagem('✓ CT-e vinculado e pendência criada para aprovação em Autorizações Lotação.');
       } else {
         setMensagem('✓ CT-e vinculado à viagem com sucesso.');
       }

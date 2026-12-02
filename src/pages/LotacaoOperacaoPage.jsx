@@ -1891,7 +1891,7 @@ function CustoAdicionalOperacao({ baseFluxo, onCriado, distSugerida }) {
   );
 }
 
-export default function LotacaoOperacaoPage({ onRespostaConcluida }) {
+export default function LotacaoOperacaoPage({ onRespostaConcluida, onIrAutorizacoesLotacao }) {
   const sessao = carregarSessao();
   const [baseFluxo, setBaseFluxo] = useState(() => carregarFluxoCargasLotacao());
   const [carregandoHistorico, setCarregandoHistorico] = useState(false);
@@ -2281,6 +2281,16 @@ export default function LotacaoOperacaoPage({ onRespostaConcluida }) {
 
       {abaAtiva === 'cobertura' && (
         <CoberturaTabelaOperacao cargas={baseFluxo.cargas} tabelas={tabelas} mapaVinculos={mapaVinculos} />
+      )}
+
+      {abaAtiva === 'aprovacoes' && (
+        <div className="hint-box" style={{ borderLeft: '4px solid #9b1111', marginBottom: 12 }}>
+          <strong>As aprovações da lotação agora ficam em Autorizações Lotação.</strong> Os pedidos de DIST e os excedentes da Auditoria
+          aparecem lá, na mesma fila dos excedentes do robô (mesmo registro: o que for respondido aqui ou lá vale para os dois).
+          {onIrAutorizacoesLotacao && (
+            <div style={{ marginTop: 8 }}><button type="button" className="btn-primary" onClick={onIrAutorizacoesLotacao}>Abrir Autorizações Lotação</button></div>
+          )}
+        </div>
       )}
 
       {abaAtiva === 'aprovacoes' && (
