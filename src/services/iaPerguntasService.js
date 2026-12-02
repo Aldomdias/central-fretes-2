@@ -1,4 +1,5 @@
 import { decidirCorrecao, EM_CURSO, licoesAprovadas, novaCorrecao, respondidaPorIa } from '../utils/adaCorrecoes.js';
+import { conferenciaGravada, ehTarefaConferencia, gravarConferencia, janelaDaPergunta, lerListaFaturas } from '../utils/conferenciaFaturasEmail.js';
 import { getSupabaseClient } from '../lib/supabaseClient';
 
 export const CATEGORIAS_PERGUNTA = [
@@ -162,16 +163,43 @@ export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [],
   return data;
 }
 
+// Conferencia de faturas: os anexos da resposta sao a lista dos e-mails. Compara com a AMD e grava no painel.
+async function gravarListaDaConferencia({ pergunta, arquivos, nome }) {
+  const listas = Array.from(arquivos || []).filter((a) => /\.(csv|txt|json|xlsx|xls)$/i.test(a.name));
+  if (!listas.length) return null;
+  const XLSX = await import('xlsx');
+  const linhas = [];
+  for (const a of listas) {
+    // eslint-disable-next-line no-await-in-loop
+    const lidas = lerListaFaturas(XLSX, await a.arrayBuffer(), a.name);
+    if (!lidas.length) throw new Error(`"${a.name}" não tem linhas com número de fatura. Confira a coluna numero_fatura.`);
+    linhas.push(...lidas);
+  }
+  const janela = janelaDaPergunta(pergunta.pergunta);
+  if (!janela) throw new Error('A pergunta não traz a janela de datas. Importe a lista pelo painel Faturas do e-mail x AMD.');
+  const caixas = (String(pergunta.pergunta).match(/CAIXAS: (.+)/)?.[1] || '').split(',').map((c) => c.trim()).filter(Boolean);
+  return gravarConferencia(cliente(), linhas, { ...janela, pergunta: pergunta.numero, caixas, executadoPor: nome });
+}
+
+const SEM_LISTA = 'Pedido mantido aberto: a lista das faturas não foi anexada e o painel Faturas do e-mail x AMD não foi atualizado.';
+
 // Resposta da equipe (gestao) a uma pergunta que a IA nao resolveu.
 export async function responderComoEquipe({ pergunta, sessao, texto, encerrar = true, arquivos = [] }) {
-  const conteudo = String(texto || '').trim();
+  let conteudo = String(texto || '').trim();
   if (!conteudo) throw new Error('Escreva a resposta.');
   const nome = sessao?.nome || sessao?.email || 'Equipe';
+  let cumprida = true;
+  if (ehTarefaConferencia(pergunta)) {
+    const gravada = await gravarListaDaConferencia({ pergunta, arquivos, nome });
+    cumprida = Boolean(gravada) || await conferenciaGravada(cliente(), pergunta);
+    if (gravada) conteudo += `\n\n${gravada.texto}`;
+    else if (!cumprida) conteudo += `\n\n${SEM_LISTA}`;
+  }
   const anexos = await enviarAnexos(arquivos);
   const mensagens = [...(pergunta.mensagens || []), { autor: 'humano', nome, texto: conteudo, em: agora(), anexos }];
   const { data, error } = await cliente().from('ia_perguntas').update({
-    mensagens, qtd_anexos: contarAnexos(mensagens), atendido_por: nome, resposta: conteudo, status: encerrar ? 'ENCERRADA' : 'RESPONDIDA', respondido_em: agora(), atualizado_em: agora(),
-    encerrado_em: encerrar ? agora() : null,
+    mensagens, qtd_anexos: contarAnexos(mensagens), atendido_por: nome, resposta: conteudo, status: !cumprida ? 'AGUARDANDO_HUMANO' : encerrar ? 'ENCERRADA' : 'RESPONDIDA', respondido_em: agora(), atualizado_em: agora(),
+    encerrado_em: encerrar && cumprida ? agora() : null,
   }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
   return data;
@@ -223,6 +251,9 @@ export async function avaliarResposta({ pergunta, util }) {
 }
 
 export async function encerrarPergunta({ pergunta }) {
+  if (ehTarefaConferencia(pergunta) && !(await conferenciaGravada(cliente(), pergunta))) {
+    throw new Error('A conferência deste período ainda não foi gravada. Anexe a lista e responda, ou importe pelo painel Faturas do e-mail x AMD.');
+  }
   const { data, error } = await cliente().from('ia_perguntas').update({ status: 'ENCERRADA', encerrado_em: agora(), atualizado_em: agora() }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
   return data;

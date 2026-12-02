@@ -108,4 +108,8 @@ semana) e as **caixas** (faturas e EDI, editáveis no painel).
 3. Responda com o comando impresso. O painel **Automação → Robôs → Faturas do e-mail x AMD** mostra as pendências por
    auditor, e cada auditor marca o que já tratou.
 
+Sem acesso ao script: anexe a lista **completa** (CSV, XLSX ou JSON) na pergunta e use "Responder como equipe e encerrar". A
+tela compara com a AMD e grava. Sem lista, o pedido fica em "Precisa da equipe" e os dias entram no próximo (até 10 dias).
+O painel também aceita a lista em "Importar lista dos e-mails".
+
 Não marque nada como tratado pelo auditor nem altere faturas: a IA só levanta e confere.

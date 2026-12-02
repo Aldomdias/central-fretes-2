@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { carregarSessao } from '../../utils/authLocal';
 import { STATUS_CONFERENCIA } from '../../utils/conferenciaFaturasEmail';
 import {
-  carregarTarefaConferencia, listarConferencia, marcarTratada, reabrirLinha, reconferirAgora, salvarTarefaConferencia, ultimasRodadasConferencia,
+  carregarTarefaConferencia, importarLista, janelaSugerida, listarConferencia, marcarTratada, reabrirLinha, reconferirAgora, salvarTarefaConferencia, ultimasRodadasConferencia,
 } from '../../services/conferenciaFaturasEmailService';
 
 const reais = (v) => (v == null ? '-' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
@@ -19,8 +19,46 @@ function Selo({ status }) {
   return <span style={{ background: s.cor, color: '#fff', borderRadius: 999, padding: '1px 8px', fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap' }}>{s.label}</span>;
 }
 
+// Lista entregue por fora da fila: sobe o arquivo, compara com a AMD e grava a rodada.
+function ImportarLista({ tarefa, onImportado }) {
+  const [aberto, setAberto] = useState(false);
+  const [arquivo, setArquivo] = useState(null);
+  const [janela, setJanela] = useState({ inicio: '', fim: '' });
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState('');
+  const abrir = async () => {
+    setAberto(true);
+    try { setJanela(await janelaSugerida(tarefa.config?.defasagem_dias)); } catch (e) { setErro(e.message); }
+  };
+  const importar = async () => {
+    setOcupado(true); setErro('');
+    try {
+      const s = carregarSessao();
+      const r = await importarLista({ arquivo, ...janela, caixas: tarefa.config?.caixas || [], usuario: s?.nome || s?.email || 'Equipe' });
+      setAberto(false); setArquivo(null);
+      onImportado(`${r.registros.length} fatura(s) conferida(s) com a AMD.`);
+    } catch (e) { setErro(e.message); } finally { setOcupado(false); }
+  };
+  if (!aberto) return <div><button type="button" className="btn-secondary" onClick={abrir}>Importar lista dos e-mails</button></div>;
+  return (
+    <div style={{ display: 'grid', gap: 6 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span>E-mails de</span>
+        <input type="date" aria-label="Início" value={janela.inicio} onChange={(e) => setJanela({ ...janela, inicio: e.target.value })} />
+        <span>a</span>
+        <input type="date" aria-label="Fim" value={janela.fim} onChange={(e) => setJanela({ ...janela, fim: e.target.value })} />
+        <input type="file" aria-label="Lista" accept=".csv,.txt,.json,.xlsx,.xls" onChange={(e) => setArquivo(e.target.files?.[0] || null)} />
+        <button type="button" className="btn-primary" disabled={ocupado || !arquivo || !janela.inicio || !janela.fim} onClick={importar}>{ocupado ? 'Conferindo...' : 'Conferir e gravar'}</button>
+        <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => setAberto(false)}>Cancelar</button>
+      </div>
+      <div style={{ color: 'var(--muted)' }}>CSV, Excel ou JSON. Colunas: numero_fatura (obrigatória), cnpj, transportadora, valor, vencimento, recebido_em, caixa, tipo, remetente, assunto. Envie a lista completa do período.</div>
+      {erro && <div style={{ color: '#c53030' }}>{erro}</div>}
+    </div>
+  );
+}
+
 // Tarefa fixa (todo dia util as 8h a IA confere) + configuracao das caixas.
-function CardTarefa({ tarefa, rodadas, onSalvar }) {
+function CardTarefa({ tarefa, rodadas, onSalvar, onImportado }) {
   const [caixas, setCaixas] = useState((tarefa?.config?.caixas || []).join(', '));
   const [salvando, setSalvando] = useState(false);
   if (!tarefa) return null;
@@ -53,7 +91,8 @@ function CardTarefa({ tarefa, rodadas, onSalvar }) {
           {' '}{ultima.total} fatura(s) no e-mail: {ultima.integradas} integradas, <b style={{ color: '#c53030' }}>{ultima.nao_integradas} não integradas</b>, {ultima.divergentes} com valor diferente
           {ultima.pergunta_numero ? ` · resposta na pergunta #${ultima.pergunta_numero}` : ''}
         </div>
-      ) : <div style={{ color: 'var(--muted)' }}>Nenhuma conferência gravada ainda.</div>}
+      ) : <div style={{ color: '#c05621', fontWeight: 600 }}>Nenhuma conferência gravada ainda. Os dias pendentes entram no próximo pedido (até 10 dias).</div>}
+      <ImportarLista tarefa={tarefa} onImportado={onImportado} />
     </div>
   );
 }
@@ -132,7 +171,7 @@ export default function ConferenciaFaturasEmailRobo() {
   return (
     <div style={{ display: 'grid', gap: 12 }}>
       {erro && <div className="panel-card" style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
-      <CardTarefa key={tarefa?.updated_at || 'x'} tarefa={tarefa} rodadas={rodadas} onSalvar={async (campos) => { setTarefa(await salvarTarefaConferencia(tarefa.id, campos)); }} />
+      <CardTarefa key={tarefa?.updated_at || 'x'} tarefa={tarefa} rodadas={rodadas} onImportado={async (t) => { await carregar(); setMsg(t); }} onSalvar={async (campos) => { setTarefa(await salvarTarefaConferencia(tarefa.id, campos)); }} />
 
       <div className="panel-card" style={{ display: 'grid', gap: 10 }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -165,7 +204,9 @@ export default function ConferenciaFaturasEmailRobo() {
         </div>
 
         {carregando && !linhas.length && <div style={{ fontSize: 13 }}>Carregando...</div>}
-        {!carregando && !filtradas.length && !erro && <div style={{ fontSize: 13, color: 'var(--muted)' }}>Nada aqui. {status === 'PENDENTES' ? 'Tudo o que chegou no e-mail está na AMD.' : ''}</div>}
+        {!carregando && !filtradas.length && !erro && <div style={{ fontSize: 13, color: 'var(--muted)' }}>{!rodadas.length
+          ? 'Conferência ainda não realizada. Nenhuma lista de e-mails foi gravada.'
+          : `Nada aqui. ${status === 'PENDENTES' && !busca && !auditor ? `Sem pendências nas listas já gravadas (última janela até ${dataBr(rodadas[0].janela_fim)}).` : ''}`}</div>}
         {filtradas.length > 0 && (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ borderCollapse: 'collapse', width: '100%' }}>

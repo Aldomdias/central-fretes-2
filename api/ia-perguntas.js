@@ -17,7 +17,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { agoraIso, avisarAndamento, conversaDe, finalizar, formatarTabela, responderPergunta } from './_iaAgente.mjs';
 import { avisarChamadosClaude } from './_avisoClaude.mjs';
-import { janelaConferencia } from '../src/utils/conferenciaFaturasEmail.js';
+import { janelaPendente } from '../src/utils/conferenciaFaturasEmail.js';
 
 export const config = { maxDuration: 300 };
 
@@ -72,11 +72,10 @@ async function gerarTarefasFixas(db) {
     let referencia = t.titulo;
     if (t.id === 'CONFERENCIA_FATURAS_EMAIL') {
       // eslint-disable-next-line no-await-in-loop
-      const { data: ultima } = await db.from('conferencia_faturas_rodadas').select('janela_fim').order('executado_em', { ascending: false }).limit(1).maybeSingle();
-      const j = janelaConferencia(hoje, ultima?.janela_fim || null, t.config?.defasagem_dias || 2);
+      const j = await janelaPendente(db, hoje, t.config?.defasagem_dias || 2);
       const br = (d) => d.split('-').reverse().join('/');
       referencia = `${t.titulo} · ${br(j.inicio)} a ${br(j.fim)}`;
-      extra = `\n\nJANELA: e-mails recebidos de ${br(j.inicio)} a ${br(j.fim)} (horário de Brasília).\nCAIXAS: ${(t.config?.caixas || []).join(', ')}\nAo gravar use: --inicio ${j.inicio} --fim ${j.fim}`;
+      extra = `\n\nJANELA: e-mails recebidos de ${br(j.inicio)} a ${br(j.fim)} (horário de Brasília).\nCAIXAS: ${(t.config?.caixas || []).join(', ')}\nAo gravar use: --inicio ${j.inicio} --fim ${j.fim}\n\nCOMO ENTREGAR SEM O SCRIPT: anexe nesta pergunta a lista em CSV, XLSX ou JSON e use "Responder como equipe e encerrar". O sistema compara com a AMD e grava no painel. Colunas: recebido_em; caixa (FATURAS ou EDI); tipo; remetente; assunto; transportadora; cnpj (14 dígitos); numero_fatura; valor (1234,56); vencimento (dd/mm/aaaa). Pode anexar mais de um arquivo na mesma resposta. Entregue TODAS as faturas da janela: lista parcial faz o dia contar como conferido. Se não conseguir ler tudo, não anexe a lista parcial; responda dizendo o que faltou. Sem lista, o pedido continua aberto.`;
     }
     const texto = `${t.instrucoes}${extra}`;
     const linha = {
