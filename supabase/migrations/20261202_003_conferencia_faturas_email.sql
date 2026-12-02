@@ -95,6 +95,6 @@ O script compara com a AMD (número + raiz do CNPJ), atribui o auditor da cartei
 Na resposta: totais (recebidas, integradas, não integradas, valor divergente) e a lista das NÃO integradas separada por auditor.
 O painel Automação > Robôs > "Faturas do e-mail x AMD" é atualizado na hora.',
   8, '{1,2,3,4,5}', 'CLAUDE',
-  '{"caixas": ["fatura@corpcantuinc.onmicrosoft.com", "edi@verumoms.com.br"], "defasagem_dias": 2}'::jsonb
+  '{"caixas": ["fatura@cantustore.com.br", "edi@verumoms.com.br"], "defasagem_dias": 2}'::jsonb
 )
 on conflict (id) do nothing;

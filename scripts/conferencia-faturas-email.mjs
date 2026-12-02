@@ -38,7 +38,7 @@ const TAREFA = 'CONFERENCIA_FATURAS_EMAIL';
 
 async function tarefa() {
   const { data } = await db.from('ia_tarefas_fixas').select('*').eq('id', TAREFA).maybeSingle();
-  return data || { config: { caixas: ['fatura@corpcantuinc.onmicrosoft.com', 'edi@verumoms.com.br'], defasagem_dias: 2 } };
+  return data || { config: { caixas: ['fatura@cantustore.com.br', 'edi@verumoms.com.br'], defasagem_dias: 2 } };
 }
 
 async function janelaHoje() {
