@@ -277,7 +277,7 @@ function NovaPergunta({ sessao, onCriada }) {
         <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
           Assunto
           <select value={categoria} onChange={(e) => setCategoria(e.target.value)}>
-            {CATEGORIAS_PERGUNTA.map((c) => <option key={c.chave} value={c.chave}>{c.label}</option>)}
+            {CATEGORIAS_PERGUNTA.filter((c) => !c.interna).map((c) => <option key={c.chave} value={c.chave}>{c.label}</option>)}
           </select>
         </label>
         <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>

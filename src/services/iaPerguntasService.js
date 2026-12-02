@@ -9,6 +9,8 @@ export const CATEGORIAS_PERGUNTA = [
   { chave: 'TABELA', label: 'Tabela de frete', dicaReferencia: 'Transportadora / origem' },
   { chave: 'AMD', label: 'Cálculo AMD', dicaReferencia: 'CT-e, fatura ou transportadora' },
   { chave: 'GERAL', label: 'Outro assunto', dicaReferencia: 'Opcional' },
+  // Criada sozinha pelo agendador (tarefas fixas da IA); nao aparece em "Nova pergunta".
+  { chave: 'TAREFA_FIXA', label: 'Tarefa fixa', dicaReferencia: '', interna: true },
 ];
 
 // Quem atende: Claude (padrao, IA do Aldo de hora em hora) ou o agente da nuvem com OpenAI/Kimi.
