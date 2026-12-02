@@ -8,7 +8,7 @@ import { carregarParametrosRemotos, salvarPendentesEscrituracao } from '../servi
 import { carregarParametros, criarIndices } from '../utils/robos/lancamentoComum';
 import { carregarSessao } from '../utils/authLocal';
 import { montarEml } from '../utils/emailLaudoTransportador';
-import { calcularMetaLancamento, gerarLaudoMetaHtml, ultimoDiaCompetencia } from '../utils/metaLancamentoCte';
+import { analisarEntradaCtes, calcularMetaLancamento, gerarLaudoMetaHtml, ultimoDiaCompetencia } from '../utils/metaLancamentoCte';
 import { assuntoEmailProvisao, corpoEmailProvisao, gerarLaudoProvisaoHtml, nomeLaudoProvisao } from '../utils/laudoProvisaoHtml';
 import { avaliarCteParaBase } from '../services/cteBasePolicy';
 import { classificarProvisao, cnpj14, resumirProvisao, serieDaChave, SITUACOES_PROVISAO } from '../utils/lancamentosCteSap';
@@ -112,6 +112,7 @@ export default function ProvisaoCtesPainel() {
   const [editarCc, setEditarCc] = useState(false);
   const [metaPct, setMetaPct] = useState(95);
   const [corteMeta, setCorteMeta] = useState('');
+  const [janelaEntrada, setJanelaEntrada] = useState(3);
 
   const atualizarHistorico = async () => {
     try {
@@ -294,8 +295,11 @@ export default function ProvisaoCtesPainel() {
   const metaLancamento = useMemo(() => {
     if (!itens || !calculadaPara) return null;
     if (snapshot) return snapshot.resumo?.meta || null;
-    return calcularMetaLancamento(itens, calculadaPara, corteEfetivo, Number(metaPct) || 95);
-  }, [itens, calculadaPara, snapshot, corteEfetivo, metaPct]);
+    const m = calcularMetaLancamento(itens, calculadaPara, corteEfetivo, Number(metaPct) || 95);
+    // Analise de entrada (picos + janela util): complementar, nao muda o resultado da meta.
+    m.entrada = analisarEntradaCtes(itens, calculadaPara, corteEfetivo, janelaEntrada, Number(metaPct) || 95);
+    return m;
+  }, [itens, calculadaPara, snapshot, corteEfetivo, metaPct, janelaEntrada]);
 
   // Ultimo snapshot da mesma competencia, para comparar com o recalculo.
   const ultimoSalvo = useMemo(() => (!snapshot && calculadaPara ? historico.find((h) => h.competencia === calculadaPara) : null), [historico, snapshot, calculadaPara]);
@@ -627,6 +631,9 @@ export default function ProvisaoCtesPainel() {
                 )}
                 {snapshot && !metaLancamento && <span style={{ fontSize: 12, color: '#64748b' }}>Provisão salva antes da meta existir: use “Gerar novamente” para calcular.</span>}
               </div>
+              {metaLancamento && (
+                <EntradaCtesPainel entrada={metaLancamento.entrada} janela={janelaEntrada} setJanela={setJanelaEntrada} bloqueado={Boolean(snapshot)} />
+              )}
             </details>
           )}
 
@@ -841,6 +848,99 @@ export default function ProvisaoCtesPainel() {
                 <button type="button" className="btn-secondary" style={{ marginTop: 8 }} onClick={() => setVisiveisNf((v) => v + PAGINA)}>Mostrar mais</button>
               )}
             </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// Entrada dos CT-es na base por dia: picos e janela util antes do corte (nao altera a meta).
+const COR_FAIXA = { NO_PRAZO: '#1e3a8a', TARDIA: '#d97706', APOS: '#c2410c' };
+const NOME_FAIXA = { NO_PRAZO: 'Entrou no prazo', TARDIA: 'Entrada tardia', APOS: 'Após o corte' };
+function EntradaCtesPainel({ entrada: e, janela, setJanela, bloqueado }) {
+  const [verTabela, setVerTabela] = useState(false);
+  if (!e) {
+    return <div style={{ fontSize: 12, color: '#64748b', marginTop: 8 }}>Provisão salva antes da análise de entrada existir: use “Gerar novamente” para ver os picos de entrada.</div>;
+  }
+  const max = Math.max(1, ...e.dias.map((d) => d.qtd));
+  const f = e.faixas;
+  const cardF = (k, extra) => (
+    <div style={{ minWidth: 170, padding: '8px 12px', border: '1px solid #e2e8f0', borderLeft: `4px solid ${COR_FAIXA[k]}`, borderRadius: 8, background: '#fff' }}>
+      <div style={{ fontSize: 12, color: '#64748b' }}>{NOME_FAIXA[k]}{extra}</div>
+      <div style={{ fontSize: 18, fontWeight: 800 }}>{num(f[k].qtd)}</div>
+      <div style={{ fontSize: 12, color: '#475569' }}>{dinheiro(f[k].valor)} · {num(f[k].lancadosNoMes)} lançados no mês</div>
+    </div>
+  );
+  return (
+    <div style={{ marginTop: 12, borderTop: '1px dashed #cbd5e1', paddingTop: 10 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <strong style={{ fontSize: 13 }}>Entrada dos CT-es na base</strong>
+        <label className="field" style={{ width: 190 }}>Janela útil p/ lançar (dias)
+          <input type="number" min="0" max="15" step="1" value={janela} disabled={bloqueado} onChange={(ev) => setJanela(ev.target.value)} />
+        </label>
+        <span style={{ fontSize: 12, color: '#64748b' }}>
+          No prazo = entrou até {dataBr(e.limitePrazo)} · tardia = entrou nos últimos {e.janela} dia(s) até {dataBr(e.corte)}. Não muda a meta oficial.
+        </span>
+      </div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+        {cardF('NO_PRAZO', ` (até ${dataBr(e.limitePrazo)})`)}
+        {cardF('TARDIA', ` (últimos ${e.janela} dia(s))`)}
+        {cardF('APOS', '')}
+        <div style={{ minWidth: 190, padding: '8px 12px', border: `1px solid ${e.atingiuComJanela ? '#15803d' : '#b91c1c'}`, borderRadius: 8, background: e.atingiuComJanela ? '#f0fdf4' : '#fef2f2' }}>
+          <div style={{ fontSize: 12, color: '#64748b' }}>Resultado com janela (só quem teve tempo útil)</div>
+          <div style={{ fontSize: 18, fontWeight: 800, color: e.atingiuComJanela ? '#15803d' : '#b91c1c' }}>{e.pctComJanela.toFixed(1)}%</div>
+          <div style={{ fontSize: 12, color: '#475569' }}>{num(e.lancadosComJanela)} de {num(e.baseComJanela)} lançados no mês</div>
+        </div>
+      </div>
+      {e.dias.length > 0 && (
+        <>
+          <div style={{ display: 'flex', gap: 14, fontSize: 12, color: '#475569', margin: '10px 0 4px', flexWrap: 'wrap' }}>
+            {Object.keys(COR_FAIXA).map((k) => (
+              <span key={k}><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: COR_FAIXA[k], marginRight: 4 }} />{NOME_FAIXA[k]}</span>
+            ))}
+            <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: '#15803d', marginRight: 4 }} />Parte já lançada no mês</span>
+            <span>▲ pico (≥ 2× a mediana de {num(Math.round(e.mediana))}/dia)</span>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'flex-end', gap: 2, height: 150, padding: '14px 0 0', borderBottom: '1px solid #cbd5e1' }}>
+              {e.dias.map((d) => {
+                const h = Math.max(2, (d.qtd / max) * 120);
+                const hl = d.qtd ? (d.lancadosNoMes / d.qtd) * h : 0;
+                const dica = `${dataBr(d.dia)} · ${NOME_FAIXA[d.faixa]}\n${num(d.qtd)} CT-es (${dinheiro(d.valor)})\n${num(d.lancadosNoMes)} lançados no mês\n${num(d.emitidos7dAntes)} emitidos > 7 dias antes${d.atrasoMedio != null ? `\natraso médio emissão→entrada: ${d.atrasoMedio.toFixed(1)} dias` : ''}`;
+                return (
+                  <div key={d.dia} title={dica} style={{ width: 22, display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'default' }}>
+                    {d.pico && <span style={{ fontSize: 10, color: '#0f172a', lineHeight: 1 }}>▲</span>}
+                    <div style={{ width: 16, height: h, borderRadius: '4px 4px 0 0', background: COR_FAIXA[d.faixa], display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', overflow: 'hidden' }}>
+                      <div style={{ height: hl, background: '#15803d', borderTop: hl && hl < h ? '2px solid #fff' : 'none' }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ display: 'flex', gap: 2 }}>
+              {e.dias.map((d) => <div key={d.dia} style={{ width: 22, flex: '0 0 22px', fontSize: 9, color: '#64748b', textAlign: 'center' }}>{d.dia.slice(8, 10)}/{d.dia.slice(5, 7)}</div>)}
+            </div>
+          </div>
+          {e.picos.length > 0 && (
+            <div style={{ fontSize: 12, marginTop: 6 }}>
+              <strong>Picos:</strong>{' '}
+              {e.picos.slice(0, 6).map((d) => `${dataBr(d.dia)} (${num(d.qtd)} CT-es${d.emitidos7dAntes ? `, ${num(d.emitidos7dAntes)} emitidos >7 dias antes` : ''})`).join(' · ')}
+            </div>
+          )}
+          <button type="button" className="btn-secondary" style={{ marginTop: 6 }} onClick={() => setVerTabela(!verTabela)}>{verTabela ? 'Ocultar tabela' : 'Ver tabela por dia'}</button>
+          {verTabela && (
+            <table style={{ marginTop: 6, fontSize: 12 }}>
+              <thead><tr><th>Entrada</th><th>Faixa</th><th>CT-es</th><th>Valor</th><th>Lançados no mês</th><th>Emitidos &gt;7d antes</th><th>Atraso médio (dias)</th></tr></thead>
+              <tbody>
+                {e.dias.map((d) => (
+                  <tr key={d.dia} style={d.pico ? { background: '#fef3c7', fontWeight: 600 } : undefined}>
+                    <td>{dataBr(d.dia)}{d.pico ? ' ▲' : ''}</td><td>{NOME_FAIXA[d.faixa]}</td><td>{num(d.qtd)}</td><td>{dinheiro(d.valor)}</td>
+                    <td>{num(d.lancadosNoMes)}</td><td>{num(d.emitidos7dAntes)}</td><td>{d.atrasoMedio == null ? '-' : d.atrasoMedio.toFixed(1)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
         </>
       )}

@@ -114,6 +114,7 @@ export function gerarLaudoMetaHtml(m, { geradoEm = new Date().toLocaleString('pt
   td{padding:7px 10px;font-size:12px;border-bottom:1px solid #e2e8f0}
   tr:nth-child(odd) td{background:#f8fafc}
   .d{text-align:right}.tot td{background:#dbeafe!important;font-weight:700}
+  tr.pico td{background:#fef3c7!important;font-weight:600}
   .nota{font-size:12px;color:#64748b}
   .criterios{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;font-size:12px;color:#475569;line-height:1.6}
   .rodape{font-size:11px;color:#94a3b8;margin-top:24px}
@@ -147,6 +148,8 @@ export function gerarLaudoMetaHtml(m, { geradoEm = new Date().toLocaleString('pt
     <p class="nota">Estes contam contra a meta.</p>
     ${pend}
 
+    ${gerarSecaoEntradaHtml(m.entrada)}
+
     <h2>Critérios</h2>
     <div class="criterios">
       • Competência = data de emissão do CT-e. Só CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fora.<br>
@@ -157,4 +160,88 @@ export function gerarLaudoMetaHtml(m, { geradoEm = new Date().toLocaleString('pt
     <div class="rodape">Central de Fretes · Auditoria de Fretes</div>
   </div>
 </div></body></html>`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Analise de ENTRADA dos CT-es na base (complementar; NAO altera a meta acima).
+// Mostra os picos de entrada por dia e separa os CT-es da competencia em:
+//   - NO_PRAZO: entraram ate (corte - janela) -> havia tempo util para lancar;
+//   - TARDIA:   entraram nos ultimos `janela` dias antes do corte -> contam na meta, mas na pratica
+//               nao davam tempo de lancar (ex.: lote em massa no dia 28);
+//   - APOS:     entraram depois do corte (ja ficam fora da meta).
+// "Meta com janela" = lancados no mes / (NO_PRAZO + lancados no mes que entraram depois).
+const diasEntre = (a, b) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000);
+function somarDias(iso, n) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+export function analisarEntradaCtes(itens = [], competencia, corte = ultimoDiaCompetencia(competencia), janela = 3, meta = 95) {
+  const j = Math.max(0, Math.floor(Number(janela) || 0));
+  const limitePrazo = somarDias(corte, -j); // entrou ate este dia = no prazo
+  const vazio = () => ({ qtd: 0, valor: 0, lancadosNoMes: 0 });
+  const somar = (a, c, noMes) => { a.qtd += 1; a.valor += Number(c.valor_cte || 0); if (noMes) a.lancadosNoMes += 1; };
+  const faixas = { NO_PRAZO: vazio(), TARDIA: vazio(), APOS: vazio(), SEM_DATA: vazio() };
+  const porDia = new Map();
+  const tardiaPorTransp = new Map();
+  const ajustado = { base: 0, lancados: 0, valorBase: 0 };
+  for (const c of itens) {
+    const noMes = c.situacao === 'NO_MES';
+    const dia = c.created_at ? diaBrasilia(c.created_at) : '';
+    let faixa = 'SEM_DATA';
+    if (dia) faixa = dia <= limitePrazo ? 'NO_PRAZO' : (dia <= corte ? 'TARDIA' : 'APOS');
+    somar(faixas[faixa], c, noMes);
+    // Meta com janela: base = no prazo (ou sem data, conservador) + qualquer um que tenha sido lancado no mes.
+    if (faixa === 'NO_PRAZO' || faixa === 'SEM_DATA' || noMes) {
+      ajustado.base += 1; ajustado.valorBase += Number(c.valor_cte || 0);
+      if (noMes) ajustado.lancados += 1;
+    }
+    if (!dia) continue;
+    const emissao = String(c.data_emissao || '').slice(0, 10);
+    const atraso = emissao ? diasEntre(emissao, dia) : null;
+    const d = porDia.get(dia) || { dia, faixa, qtd: 0, valor: 0, lancadosNoMes: 0, emitidos7dAntes: 0, somaAtraso: 0, comAtraso: 0 };
+    d.qtd += 1; d.valor += Number(c.valor_cte || 0); if (noMes) d.lancadosNoMes += 1;
+    if (atraso != null && !Number.isNaN(atraso)) { d.somaAtraso += atraso; d.comAtraso += 1; if (atraso > 7) d.emitidos7dAntes += 1; }
+    porDia.set(dia, d);
+    if (faixa === 'TARDIA' && !noMes) {
+      const nome = c.transportadora || '(sem nome)';
+      const t = tardiaPorTransp.get(nome) || { nome, qtd: 0, valor: 0 };
+      t.qtd += 1; t.valor += Number(c.valor_cte || 0);
+      tardiaPorTransp.set(nome, t);
+    }
+  }
+  const dias = [...porDia.values()].sort((a, b) => a.dia.localeCompare(b.dia))
+    .map((d) => ({ ...d, atrasoMedio: d.comAtraso ? d.somaAtraso / d.comAtraso : null }));
+  // Pico: dia com entrada >= 2x a mediana dos dias com entrada e >= 3% do total da competencia.
+  const qtds = dias.map((d) => d.qtd).sort((a, b) => a - b);
+  const mediana = qtds.length ? (qtds.length % 2 ? qtds[(qtds.length - 1) / 2] : (qtds[qtds.length / 2 - 1] + qtds[qtds.length / 2]) / 2) : 0;
+  const minimoPico = Math.max(mediana * 2, itens.length * 0.03, 1);
+  for (const d of dias) d.pico = qtds.length > 2 && d.qtd >= minimoPico;
+  const pctComJanela = ajustado.base ? (ajustado.lancados / ajustado.base) * 100 : 0;
+  return {
+    competencia, corte, janela: j, limitePrazo, meta,
+    faixas, dias, mediana,
+    picos: dias.filter((d) => d.pico).sort((a, b) => b.qtd - a.qtd),
+    baseComJanela: ajustado.base, valorBaseComJanela: ajustado.valorBase, lancadosComJanela: ajustado.lancados,
+    pctComJanela, atingiuComJanela: pctComJanela >= meta,
+    tardiaNaoLancadaPorTransportadora: [...tardiaPorTransp.values()].sort((a, b) => b.qtd - a.qtd),
+  };
+}
+
+export function gerarSecaoEntradaHtml(e) {
+  if (!e) return '';
+  const linhaDia = (d) => `<tr${d.pico ? ' class="pico"' : ''}><td>${esc(dataBr(d.dia))}${d.pico ? ' ▲ pico' : ''}</td><td>${{ NO_PRAZO: 'No prazo', TARDIA: 'Tardia', APOS: 'Após o corte' }[d.faixa] || ''}</td><td class="d">${int(d.qtd)}</td><td class="d">${brl(d.valor)}</td><td class="d">${int(d.lancadosNoMes)}</td><td class="d">${int(d.emitidos7dAntes)}</td><td class="d">${d.atrasoMedio == null ? '-' : d.atrasoMedio.toFixed(1).replace('.', ',')}</td></tr>`;
+  const f = e.faixas;
+  return `
+    <h2>Entrada dos CT-es na base (picos e janela de ${e.janela} dia(s))</h2>
+    <p class="nota">Visão complementar: não altera a meta acima. "No prazo" = entrou até ${esc(dataBr(e.limitePrazo))}; "Tardia" = entrou entre ${esc(dataBr(somarDias(e.limitePrazo, 1)))} e ${esc(dataBr(e.corte))} (conta na meta, mas sem tempo útil para lançar); "Após o corte" já fica fora da meta.</p>
+    <div class="cards">
+      <div class="card"><div class="rot">Entraram no prazo</div><div class="val" style="color:#1e3a8a">${int(f.NO_PRAZO.qtd)}</div><div class="sub">${brl(f.NO_PRAZO.valor)} · ${int(f.NO_PRAZO.lancadosNoMes)} lançados no mês</div></div>
+      <div class="card"><div class="rot">Entrada tardia (últimos ${e.janela} dia(s))</div><div class="val" style="color:#b45309">${int(f.TARDIA.qtd)}</div><div class="sub">${brl(f.TARDIA.valor)} · ${int(f.TARDIA.lancadosNoMes)} lançados no mês</div></div>
+      <div class="card"><div class="rot">Após o corte</div><div class="val" style="color:#c2410c">${int(f.APOS.qtd)}</div><div class="sub">${brl(f.APOS.valor)}</div></div>
+      <div class="card"><div class="rot">Resultado com janela</div><div class="val" style="color:${e.atingiuComJanela ? '#15803d' : '#b91c1c'}">${pctTxt(e.pctComJanela)}</div><div class="sub">${int(e.lancadosComJanela)} de ${int(e.baseComJanela)} que tiveram tempo útil</div></div>
+    </div>
+    <table><tr><th>Entrada na base</th><th>Faixa</th><th class="d">CT-es</th><th class="d">Valor</th><th class="d">Lançados no mês</th><th class="d">Emitidos &gt;7 dias antes</th><th class="d">Atraso médio (dias)</th></tr>${e.dias.map(linhaDia).join('')}</table>
+    <p class="nota">Pico = dia com entrada ≥ 2× a mediana diária (${int(Math.round(e.mediana))}) e ≥ 3% do total. "Emitidos &gt;7 dias antes" indica lote atrasado (CT-e antigo que só chegou na base naquele dia).</p>`;
 }
