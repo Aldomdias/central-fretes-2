@@ -5,7 +5,7 @@
 
 const norm = (v) => String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const digitos = (v) => String(v ?? '').replace(/\D+/g, '');
-const PALAVRAS_GENERICAS = new Set(['LTDA', 'EIRELI', 'EPP', 'ME', 'SA', 'S', 'A', 'DE', 'DA', 'DO', 'E', 'TRANSPORTES', 'TRANSPORTE', 'LOGISTICA', 'LOG', 'TRANSPORTADORA', 'CARGAS', 'EXPRESS', 'EXPRESSO']);
+const PALAVRAS_GENERICAS = new Set(['LTDA', 'EIRELI', 'EPP', 'ME', 'SA', 'S', 'A', 'DE', 'DA', 'DO', 'E', 'TRANSPORTES', 'TRANSPORTE', 'LOGISTICA', 'LOG', 'TRANSPORTADORA', 'CARGAS', 'EXPRESS', 'EXPRESSO', 'RODOVIARIO', 'RODOVIARIOS', 'RODOVIARIA', 'TRANSP', 'CARGA']);
 const palavrasNome = (v) => norm(v).split(' ').filter((p) => p.length > 1 && !PALAVRAS_GENERICAS.has(p));
 const nomesParecidos = (a, b) => {
   const pa = palavrasNome(a);
@@ -158,7 +158,7 @@ export async function conferirLinhas(db, linhas) {
       ? candidatos.find((f) => f.cnpj_raiz_transportadora === l.cnpj_raiz || digitos(f.cnpj_transportadora).startsWith(l.cnpj_raiz))
       : candidatos.find((f) => nomesParecidos(l.transportadora_email, f.transportadora));
     const nomeAmd = fat?.transportadora || (l.cnpj_raiz && nomePorRaiz.get(l.cnpj_raiz)) || null;
-    const cart = acharCarteira(nomeAmd) || acharCarteira(l.transportadora_email);
+    const cart = carteiraPorNome.get(norm(nomeAmd)) || carteiraPorNome.get(norm(l.transportadora_email)) || acharCarteira(nomeAmd) || acharCarteira(l.transportadora_email);
     let status = 'NAO_INTEGRADA';
     if (fat) status = l.valor != null && fat.valor_fatura != null && Math.abs(Number(l.valor) - Number(fat.valor_fatura)) > 0.05 ? 'VALOR_DIVERGENTE' : 'INTEGRADA';
     return {
