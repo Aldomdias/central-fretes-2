@@ -1,5 +1,5 @@
 @echo off
-rem Sobe o runtime local (127.0.0.1) e o worker da ADA. Guia: docsada.md
+rem Sobe o runtime local (127.0.0.1) e o worker da ADA. Guia: docsda.md
 cd /d "%~dp0.."
-node scriptsada-worker.mjs iniciar
+node scriptsda-worker.mjs iniciar
 pause
