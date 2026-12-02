@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dataVigencia, montarTrilhaCalculo } from '../src/utils/trilhaCalculoCte.js';
 import { estadoAda, eventosAda } from '../src/utils/adaEventos.js';
-import { extrairReferencias, limparInstrucoes, numerosSemFonte, responderAda, validarUrlLocal } from '../scripts/ada/nucleo.mjs';
+import { completarIlike, extrairReferencias, janelaDia, limparInstrucoes, numerosSemFonte, responderAda, validarUrlLocal } from '../scripts/ada/nucleo.mjs';
 import { montarBase, perguntaServeDeBase, recuperar } from '../scripts/ada/conhecimento.mjs';
 import { atenderPergunta, MSG_RUNTIME_FORA, rodada } from '../scripts/ada-worker.mjs';
 import { calcularFretePercentual } from '../src/services/freteCalcEngine.js';
@@ -114,7 +114,7 @@ test('fixture instrucao maliciosa em documento: removida do contexto, avisada e 
 });
 
 test('numero ou fonte inventados pelo modelo descartam a explicacao', async () => {
-  for (const resposta of ['O valor correto seria R$ 987,65 [E1].', 'Segundo a evidência [E9], está certo mesmo.', 'Já vimos isso antes (caso #7777) e estava correto.']) {
+  for (const resposta of ['O valor correto seria R$ 987,65 [E1].', 'Segundo a evidência [E9], está certo mesmo.', 'Como no caso #7777, estava correto.']) {
     const r = await perguntar('CT-e 7118', { resposta }); // eslint-disable-line no-await-in-loop
     assert.equal(r.meta.explicou, false, resposta);
     assert.match(r.texto, /descartada na conferência/);
@@ -124,11 +124,11 @@ test('numero ou fonte inventados pelo modelo descartam a explicacao', async () =
 
 test('sem referencia: numero sem consulta nao e afirmado', async () => {
   const agente = (resposta, saida) => async (db, p, ia) => { if (saida) ia.aoConsultar('consultar_tabela', { tabela: 'faturas' }, saida); return { resposta, avaliacao: { precisa_humano: false }, consultas: [], tokens: 5 }; };
-  const inventada = await responderAda({ db: {}, pergunta: pergunta('quantas faturas entraram hoje', { categoria: 'FATURA' }), ia: {}, responderAgente: agente('Entraram 157 faturas.') });
+  const inventada = await responderAda({ db: {}, pergunta: pergunta('quantas faturas a WM enviou na semana', { categoria: 'FATURA' }), ia: {}, responderAgente: agente('Entraram 157 faturas.') });
   assert.equal(inventada.status, 'AGUARDANDO_HUMANO');
   assert.doesNotMatch(inventada.texto, /157/);
-  const real = await responderAda({ db: {}, pergunta: pergunta('quantas faturas entraram hoje', { categoria: 'FATURA' }), ia: {}, responderAgente: agente('Entraram 157 faturas.', '{"linhas":1,"total":157,"dados":[]}') });
-  assert.equal(real.status, 'RESPONDIDA');
+  const real = await responderAda({ db: {}, pergunta: pergunta('quantas faturas a WM enviou na semana', { categoria: 'FATURA' }), ia: {}, responderAgente: agente('Entraram 157 faturas.', '{"linhas":1,"total":157,"dados":[]}') });
+  assert.equal(real.status, 'AGUARDANDO_HUMANO');
   assert.match(real.texto, /157 faturas[\s\S]*Evidências/);
 });
 
@@ -156,10 +156,34 @@ test('conhecimento: so util/encerrada, sem aprender consigo mesma e respeitando 
   assert.equal(recuperar(montarBase(baseP, { perfil: 'GESTAO' }), 'horário de funcionamento do refeitório').length, 0);
 });
 
-test('resposta cita a pergunta de origem quando usa o caso', async () => {
-  const r = await responderAda({ db: {}, pergunta: pergunta('calculo do CT-e 7118 da Ferreira sem ICMS'), ia: {}, perguntasBase: baseP, solicitante: { perfil: 'GESTAO' }, chamar: modelo('Situação parecida já foi vista (caso #5) [E1].'), executar: ferramentas() });
-  assert.match(r.texto, /Pergunta #5 \(equipe \(Equipe X\), -\), usada na explicação/);
+test('caso antigo e citado a parte e nao entra no texto que o modelo recebe', async () => {
+  let enviado = '';
+  const r = await responderAda({ db: {}, pergunta: pergunta('calculo do CT-e 7118 da Ferreira sem ICMS'), ia: {}, perguntasBase: baseP, solicitante: { perfil: 'GESTAO' }, chamar: async (ia, { messages }) => { enviado = JSON.stringify(messages); return modelo('Confere [E1].')(); }, executar: ferramentas() });
+  assert.doesNotMatch(enviado, /sai sem ICMS por cadastro/);
+  assert.match(r.texto, /valem na data[\s\S]*Pergunta #5, respondida por equipe \(Equipe X\)[\s\S]*sai sem ICMS por cadastro/);
   assert.equal(r.avaliacao.fontes[0].pergunta, 5);
+});
+
+test('fatura: valor atual que contradiz o laudo do robo vira alerta para a equipe', async () => {
+  const fatura = { encontrada: true, faturas: [{ fatura: { id: 'f1', numero_fatura: '10555396', transportadora: 'FERREIRA', status: 'COM_DIVERGENCIA', valor_fatura: 100 }, checagens: {}, motivos_provaveis: ['ENVIAR_LAUDO'], execucao_robo: { valor_descontar: 20 }, historico_recente: [] }] };
+  const executar = async (db, nome) => (nome === 'diagnosticar_fatura' ? fatura : { total: 1, dados: [{ numero_cte: '1', valor_frete: 100, calculado_frete: 104 }] });
+  const r = await responderAda({ db: {}, pergunta: pergunta('fatura 10555396'), ia: {}, chamar: modelo(''), executar });
+  assert.match(r.texto, /contradizem a decisão do robô/);
+  assert.equal(r.status, 'AGUARDANDO_HUMANO');
+});
+
+test('consulta do modelo: ilike ganha % e resultado vazio nao vira afirmacao', async () => {
+  assert.equal(completarIlike('consultar_tabela', { filtros: [{ coluna: 'transportadora', operador: 'ilike', valor: 'WM' }] }).filtros[0].valor, '%WM%');
+  const r = await responderAda({ db: {}, pergunta: pergunta('quantas faturas da WM entraram hoje?', { categoria: 'FATURA' }), ia: {}, responderAgente: async (db, p, ia) => { ia.aoConsultar('consultar_tabela', {}, '{"linhas":0,"total":0,"dados":[]}'); return { resposta: 'Nenhuma fatura da WM hoje.', consultas: [] }; } });
+  assert.doesNotMatch(r.texto, /Nenhuma fatura/);
+});
+
+test('contagem do dia usa o dia de Brasilia e dispensa o modelo', async () => {
+  assert.deepEqual(janelaDia(Date.parse('2026-12-03T02:00:00Z')), { dia: '2026-12-02', inicio: '2026-12-02T03:00:00.000Z', fim: '2026-12-03T03:00:00.000Z' });
+  let args;
+  const r = await responderAda({ db: {}, pergunta: pergunta('quantas faturas entraram hoje no AMD?', { categoria: 'FATURA' }), ia: {}, executar: async (db, n, a) => { args = a; return { linhas: 1, total: 12, dados: [] }; } });
+  assert.match(r.texto, /Entraram 12 faturas/);
+  assert.match(args.filtros[0].valor, /T03:00:00/);
 });
 
 test('so aceita runtime local', () => {

@@ -4,7 +4,7 @@
  *  - scripts/ada-worker.mjs (local: ADA, sem provedor remoto)
  * Ferramentas SOMENTE LEITURA, conversa com o modelo (chat/completions), formatacao Verum e gravacao da resposta.
  * O objeto "ia" aceita: nome, atendente, baseUrl, apiKey, model e, opcionais (a nuvem nao usa):
- * timeoutMs, maxPassos, limiteSaida, concorrenciaLotes, loteLinhas, conhecimento, ferramentas, aoConsultar, corpoExtra.
+ * timeoutMs, maxPassos, limiteSaida, concorrenciaLotes, loteLinhas, conhecimento, ferramentas, prepararArgs, aoConsultar, corpoExtra.
  */
 import * as tabelasVerum from './_iaTabelasVerum.mjs';
 
@@ -418,6 +418,7 @@ export async function responderPergunta(db, pergunta, ia, prazoFinal) {
     for (const chamada of chamadas) {
       let args = {};
       try { args = JSON.parse(chamada.function?.arguments || '{}'); } catch { args = {}; }
+      if (ia.prepararArgs) args = ia.prepararArgs(chamada.function?.name, args);
       let resultado;
       try {
         // eslint-disable-next-line no-await-in-loop

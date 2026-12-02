@@ -10,8 +10,8 @@ pergunta e sem provedor remoto. Não há migration: o campo `ia_perguntas.atende
 | Atendente na tela, avatar e balões | Feito; visto no navegador em desktop e celular, com dados simulados |
 | Consulta, trilha do CT-e, evidências, base de conhecimento | Feito; conferido com dados reais em leitura, sem o modelo |
 | Worker e runtime | Código pronto; testado só com banco e runtime simulados |
-| **Modelo local em execução** | **Não executado.** A permissão da sessão recusou rodar o modelo. Sem medição de tempo, memória ou qualidade |
-| `iniciar`, `parar`, `status` e atendimento da fila real | Não executados |
+| Modelo local | Executado e medido na máquina real (abaixo) |
+| Ligar, desligar, status e passe do worker na fila | Executados. A fila da ADA estava vazia: nenhuma pergunta foi gravada ainda |
 
 ## Máquina
 
@@ -32,32 +32,48 @@ Arquivos em `%LOCALAPPDATA%\amd-ada`, fora do repositório, com SHA-256 igual ao
 | Arquivo | Origem | Licença | Tamanho | SHA-256 |
 |---|---|---|---|---|
 | `llama-b12927-bin-win-vulkan-x64.zip` | GitHub `ggml-org/llama.cpp`, release b12927 | MIT | 38 MB | `c46118e5519f1b5f3718f6326cf3fb68bfc1b7e0dfd103ee70ace4a95f086ad8` |
-| `Qwen3-1.7B-Q8_0.gguf` (padrão provisório) | Hugging Face `Qwen/Qwen3-1.7B-GGUF`, rev. `90862c4b` | Apache 2.0 | 1,8 GB | `061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a` |
+| `Qwen3-1.7B-Q8_0.gguf` (padrão) | Hugging Face `Qwen/Qwen3-1.7B-GGUF`, rev. `90862c4b` | Apache 2.0 | 1,8 GB | `061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a` |
 | `Qwen3-4B-Q4_K_M.gguf` | Hugging Face `Qwen/Qwen3-4B-GGUF`, rev. `bc640142` | Apache 2.0 | 2,5 GB | `7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5` |
 
-MIT e Apache 2.0 permitem uso comercial. O 1,7B é o padrão só por caber melhor na RAM; a escolha final depende da medição.
+MIT e Apache 2.0 permitem uso comercial. O 1,7B é o padrão: foi mais rápido, ocupa menos RAM e o 4B não acertou mais nos casos testados.
 O llama.cpp foi escolhido por rodar sem instalador, aceitar `chat/completions` com ferramentas e permitir `--offline`.
 
 Para instalar em outra máquina: extrair o zip em `%LOCALAPPDATA%\amd-ada\llama` e pôr o `.gguf` em
 `%LOCALAPPDATA%\amd-ada\modelos`.
 
-### Medição pendente
+### Medição na máquina real (02/12/2026, aplicativos abertos)
 
-Gera um benchmark do modelo na CPU (trocar `-ngl 0` por `-ngl 99` para a GPU integrada):
+`llama-bench`, entrada de 512 tokens e saída de 32, uma repetição, em tokens por segundo:
 
-```powershell
-& "$env:LOCALAPPDATA\amd-ada\llama\llama-bench.exe" -m "$env:LOCALAPPDATA\amd-ada\modelos\Qwen3-1.7B-Q8_0.gguf" -t 8 -ngl 0 -p 512 -n 32 -r 1
-```
+| Modelo | GPU (camadas) | Leitura | Escrita |
+|---|---|---|---|
+| 1,7B Q8 | 0 | 87 | 11,2 |
+| 1,7B Q8 | 99 | 146 | 13,4 |
+| 4B Q4_K_M | 0 | 42 | 5,3 |
+| 4B Q4_K_M | 99 | 57 | 8,6 |
 
-Depois, com o runtime ligado, respostas reais sem gravar nada na fila:
+Com 0 camadas, o build Vulkan ainda pode usar a GPU em parte da leitura. O padrão é 99 camadas.
 
-```powershell
-node scripts/ada-worker.mjs iniciar --so-runtime
-```
+| Pergunta real (sem gravar na fila) | 1,7B | 4B |
+|---|---|---|
+| CT-e 7118 | 24 s | 42 s |
+| CT-e 475052 (TAM) | 21 s | 37 s |
+| Fatura 10555396 | 37 s | 49 s |
+| Faturas que entraram hoje (sem modelo) | 1 s | 2 s |
+| Fatura inexistente (sem modelo) | 1 s | 1 s |
+| Faturas da WM hoje (modelo escolhe a consulta) | 30 s | 68 s |
 
-```powershell
-node scripts/ada-worker.mjs testar "O cálculo do CT-e 7118 da Ferreira está correto?" --categoria CTE --perfil GESTAO
-```
+Memória do processo: pico de 3,2 GB no 1,7B e 3,7 GB no 4B. **A RAM livre do Windows caiu para 0,4 a 0,5 GB** durante os testes. Para uso diário,
+fechar aplicativos ou ampliar a RAM. A porta ficou só em `127.0.0.1`.
+
+O que a medição mostrou e foi corrigido:
+- Com casos antigos no contexto, o 1,7B afirmou que faltava ICMS quando ele já estava no cálculo. Casos antigos agora saem à parte, com data, e não vão para o modelo.
+- O modelo contou "hoje" em UTC. A contagem simples do dia passou a ser feita em código.
+- O modelo esqueceu o `%` no filtro de nome e afirmou "nenhuma fatura da WM". O `%` é completado, e consulta vazia não vira afirmação.
+- A fatura 10555396 tem laudo do robô com desconto de R$ 1.554,96, mas o calculado gravado hoje está acima do cobrado. A ADA agora alerta esse conflito.
+
+A explicação ainda repete informação, e o 1,7B chama de "coincide" o que está dentro da tolerância. O 4B concluiu "não está correto" sem prova na fatura.
+Quando o modelo escolhe a consulta, a resposta sempre vai para conferência da equipe. A amostra é pequena e não garante qualidade.
 
 ## Uso
 
@@ -80,8 +96,8 @@ node scripts/ada-worker.mjs testar "O cálculo do CT-e 7118 da Ferreira está co
 1. Lê a última mensagem e extrai chave, CT-e ou fatura. Sem nada nela, usa a referência e as mensagens anteriores. Limite de 6 por resposta.
 2. Consulta com as ferramentas **somente leitura** que a nuvem já usa, agora em `api/_iaAgente.mjs` (OpenAI, Kimi e ADA usam o mesmo código).
 3. Monta o diagnóstico, os números e as evidências `[E1]` **em código**. Se houver mais de um documento com o número, pede confirmação.
-4. O modelo local só escreve uma explicação curta. Se ela citar número, evidência ou caso que não existe, é descartada e a resposta segue sem ela.
-5. Sem referência na pergunta, o modelo escolhe as consultas. Resposta com número que não veio delas não é publicada.
+4. O modelo local só escreve uma explicação curta. Se ela citar número ou evidência que não existe, é descartada e a resposta segue sem ela.
+5. Sem referência na pergunta, o modelo escolhe as consultas. Número que não veio delas não é publicado, e a resposta vai sempre para conferência.
 
 Limites: essa conferência pega números e fontes inventados, mas não uma frase errada sem número. Por isso a explicação sai
 marcada para conferência. Fatura com mais de 50 CT-es não tem os valores somados.
@@ -99,7 +115,7 @@ cálculo, pode diferir da usada na época.
 ### Base de conhecimento
 
 Entram perguntas com `util=true` ou **Encerradas** sem avaliação negativa, respondidas por Claude, OpenAI, Kimi ou equipe. Resposta
-da própria ADA só entra se alguém marcar como útil. A busca é por similaridade de texto (BM25), sem treino. A resposta mostra o número da pergunta, quem respondeu e se foi usada.
+da própria ADA só entra se alguém marcar como útil. A busca é por similaridade de texto (BM25), sem treino. A resposta mostra o número da pergunta, quem respondeu, a data e o começo da resposta.
 
 Um caso antigo pode estar vencido. Exemplo real: a pergunta #5 diz que a Ferreira calculava sem ICMS, e em 02/12 o CT-e 7118 já sai com
 ICMS. Por isso os dados atuais definem o diagnóstico, e o caso antigo é só referência.
@@ -125,9 +141,9 @@ As animações só ligam com `prefers-reduced-motion: no-preference`; essa prefe
 
 ## Validação
 
-- `node --test test/ada.test.js`: 20 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
+- `node --test test/ada.test.js`: 23 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
   tabela vencida, documento ambíguo, instrução maliciosa e runtime indisponível), worker, conhecimento e avatar.
 - `npm test`: as mesmas 23 falhas antigas do main, nenhuma nova. `vite build` concluído. O `dist/` versionado não foi alterado.
-- Dados reais, só leitura e sem modelo: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura
-  10555396. Consultas em 1,2 s a 4 s.
+- Dados reais, só leitura: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura
+  10555396. Só as consultas levam de 1,2 s a 4 s.
 - A separação de `api/ia-perguntas.js` em módulo compartilhado foi conferida por carga do módulo e build, sem chamada real a OpenAI/Kimi.

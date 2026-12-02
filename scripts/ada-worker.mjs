@@ -157,7 +157,7 @@ async function iniciar() {
     fs.writeFileSync(ARQ_CHAVE, chave, { mode: 0o600 });
     const log = fs.openSync(path.join(DIR, 'runtime.log'), 'w');
     // Chave por variavel (nao aparece na lista de processos); --offline impede qualquer download pelo runtime.
-    const filho = spawn(servidor, ['-m', modelo, '--host', '127.0.0.1', '--port', String(PORTA), '-c', process.env.ADA_CONTEXTO || '8192', '-np', '1', '-t', process.env.ADA_THREADS || '8', '-ngl', process.env.ADA_GPU_CAMADAS || '0', '--jinja', '--offline', '--cache-ram', '0', '--no-ui'],
+    const filho = spawn(servidor, ['-m', modelo, '--host', '127.0.0.1', '--port', String(PORTA), '-c', process.env.ADA_CONTEXTO || '8192', '-np', '1', '-t', process.env.ADA_THREADS || '8', '-ngl', process.env.ADA_GPU_CAMADAS || '99', '--jinja', '--offline', '--cache-ram', '0', '--no-ui'],
       { detached: true, stdio: ['ignore', log, log], windowsHide: true, cwd: path.dirname(servidor), env: { ...process.env, LLAMA_API_KEY: chave } });
     filho.unref();
     pidRuntime = filho.pid;
@@ -225,6 +225,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const comando = comandos[process.argv[2]];
   if (!comando) console.log('Uso: iniciar [--so-runtime] | parar | status | rodar | uma-vez | testar "pergunta" [--categoria X] [--referencia Y] [--perfil GESTAO]');
   else {
-    try { await comando(); if (process.argv[2] !== 'rodar') process.exit(0); } catch (e) { console.error(`Erro: ${e.message}`); process.exit(1); }
+    try { await comando(); } catch (e) { console.error(`Erro: ${e.message}`); process.exitCode = 1; }
   }
 }
