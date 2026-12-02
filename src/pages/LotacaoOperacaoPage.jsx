@@ -1503,7 +1503,10 @@ function SolicitacaoDetalhesModal({
         <div className="row-actions lotacao-auditoria-actions top-space-sm" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn-secondary" onClick={() => onCopiar(item)}>Copiar</button>
           <a className="btn-secondary link-button" href={emailHref(item)}>E-mail</a>
-          {pendente && (
+          {pendente && item.tipo !== 'CUSTO_ADICIONAL' && (
+            <span className="muted small" style={{ alignSelf: 'center' }}>Responder em Autorizações Lotação (fila única).</span>
+          )}
+          {pendente && item.tipo === 'CUSTO_ADICIONAL' && (
             <>
               <button
                 type="button"
@@ -1751,10 +1754,8 @@ function AutorizacoesOperacao({ solicitacoes, cargas, lancamentos, onAtualizar, 
                     <td style={{ minWidth: 180 }}>
                       <div className="row-actions lotacao-auditoria-actions">
                         <button type="button" className="btn-primary" onClick={() => abrirDetalhe(item)}>Detalhes</button>
-                        {pendente && (
-                          <button type="button" className="btn-secondary" onClick={() => abrirDetalhe(item)}>
-                            {isQuestionamentoAuditoria(item) ? 'Responder' : 'Tratar'}
-                          </button>
+                        {pendente && item.tipo === 'CUSTO_ADICIONAL' && (
+                          <button type="button" className="btn-secondary" onClick={() => abrirDetalhe(item)}>Tratar</button>
                         )}
                       </div>
                     </td>
@@ -2285,8 +2286,8 @@ export default function LotacaoOperacaoPage({ onRespostaConcluida, onIrAutorizac
 
       {abaAtiva === 'aprovacoes' && (
         <div className="hint-box" style={{ borderLeft: '4px solid #9b1111', marginBottom: 12 }}>
-          <strong>As aprovações da lotação agora ficam em Autorizações Lotação.</strong> Os pedidos de DIST e os excedentes da Auditoria
-          aparecem lá, na mesma fila dos excedentes do robô (mesmo registro: o que for respondido aqui ou lá vale para os dois).
+          <strong>As aprovações da lotação agora ficam em Autorizações Lotação.</strong> Pedidos de DIST e excedentes da Auditoria e do
+          Robô são respondidos lá, numa fila única. Esta lista ficou só para consulta (custos extras lançados pela Operação seguem aqui).
           {onIrAutorizacoesLotacao && (
             <div style={{ marginTop: 8 }}><button type="button" className="btn-primary" onClick={onIrAutorizacoesLotacao}>Abrir Autorizações Lotação</button></div>
           )}

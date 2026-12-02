@@ -7,23 +7,73 @@ import {
   listarQuestionamentosLotacaoPendentes,
   responderQuestionamentoComViagem,
 } from '../services/lotacaoFilaOperacaoService';
+import { decidirAutorizacao, fonteAutorizacao, listarAutorizacoes } from '../services/transporteAutorizacoesService';
 
 const dinheiro = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const data = (v) => (v ? new Date(v).toLocaleDateString('pt-BR') : '-');
 const diasDesde = (v) => (v ? Math.max(0, Math.floor((Date.now() - new Date(v).getTime()) / 86400000)) : 0);
+const numeroDaChave = (chave) => {
+  const d = String(chave || '').replace(/\D/g, '');
+  return d.length === 44 ? String(Number(d.slice(25, 34))) : '';
+};
 
-// Questionamentos "informar a DIST" e excedentes antigos da Auditoria Lotacao, na mesma fila das
-// autorizacoes de lotacao. Grava nos registros originais (ver lotacaoFilaOperacaoService).
+const TIPOS = {
+  DIST: { rotulo: 'Informar DIST', cor: '#1d4ed8' },
+  EXCEDENTE: { rotulo: 'Excedente', cor: '#9b1111' },
+};
+
+// Autorizacao (transporte_autorizacoes, canal LOTACAO) -> linha da fila.
+function linhaAutorizacao(a) {
+  const obs = String(a.observacao_auditoria || '');
+  const dist = (obs.match(/Viagem\s+(.+?)\s+\(/) || [])[1] || '';
+  const valorViagem = Number((obs.match(/valor da viagem R\$\s*([\d.,]+)/) || [])[1]?.replace(/\./g, '').replace(',', '.') || 0);
+  return {
+    chaveLinha: `aut-${a.id}`, tipo: 'EXCEDENTE', fonte: 'AUTORIZACAO', bruto: a,
+    abertoEm: a.enviado_em, abertoPor: a.enviado_por || '',
+    numeroCte: numeroDaChave(a.chave_cte), chaveCte: a.chave_cte || '', fatura: '',
+    transportadora: a.transportadora || '', origem: a.cidade_origem || '', destino: a.cidade_destino || '',
+    dist, valorCte: Number(a.valor_cte || 0), valorViagem, saldo: Number(a.valor_calculado || 0),
+    excedente: Number(a.valor_divergente || 0), pedido: obs.replace(/^\[(ROBO|AUDITORIA)\]\s*/, ''),
+  };
+}
+
+function linhaLegado(e) {
+  return {
+    chaveLinha: `leg-${e.id}`, tipo: 'EXCEDENTE', fonte: 'LEGADO', bruto: e,
+    abertoEm: e.abertoEm, abertoPor: 'Auditoria Lotacao',
+    numeroCte: e.numeroCte, chaveCte: '', fatura: e.fatura, transportadora: e.transportadora,
+    origem: e.origem, destino: e.destino, dist: e.dist, valorCte: e.valorLancado, valorViagem: e.valorViagem,
+    saldo: e.saldoAnterior, excedente: e.excedente, pedido: e.observacao,
+  };
+}
+
+function linhaQuestionamento(q) {
+  return {
+    chaveLinha: `q-${q.id}`, tipo: 'DIST', fonte: 'QUESTIONAMENTO', bruto: q,
+    abertoEm: q.abertoEm, abertoPor: q.abertoPor, numeroCte: q.numeroCte, chaveCte: q.chaveCte, fatura: q.fatura,
+    transportadora: q.transportadora, origem: q.origem, destino: q.destino, dist: '', valorCte: q.valorCte,
+    valorViagem: 0, saldo: 0, excedente: 0,
+    pedido: [q.complemento ? `Auditoria pediu complemento: ${q.complementoAuditoria || '-'}` : '', q.observacaoAuditor, q.motivo].filter(Boolean).join(' · '),
+    copias: q.ids.length,
+  };
+}
+
+// Fila unica da Operacao Lotacao (mesmo modelo do B2C/Atacado): pedidos de DIST da Auditoria Lotacao,
+// excedentes (Robo Auditor e Auditoria Lotacao) e excedentes antigos, numa tabela so.
 export default function FilaOperacaoLotacao({ usuario, onTotal }) {
-  const [questionamentos, setQuestionamentos] = useState([]);
-  const [excedentes, setExcedentes] = useState([]);
+  const usuarioNome = usuario?.nome || usuario?.email || '';
+  const [linhas, setLinhas] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
   const [mensagem, setMensagem] = useState('');
   const [processando, setProcessando] = useState('');
   const [busca, setBusca] = useState('');
+  const [filtroTipo, setFiltroTipo] = useState('');
+  const [filtroTransp, setFiltroTransp] = useState('');
   const [form, setForm] = useState({});
   const [viagens, setViagens] = useState({});
+  const [marcados, setMarcados] = useState([]);
+  const [justificativaMassa, setJustificativaMassa] = useState('');
 
   const campo = (id, k, padrao = '') => form[id]?.[k] ?? padrao;
   const editar = (id, k, v) => setForm((p) => ({ ...p, [id]: { ...p[id], [k]: v } }));
@@ -32,9 +82,18 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
     setCarregando(true);
     setErro('');
     try {
-      const [qs, ex] = await Promise.all([listarQuestionamentosLotacaoPendentes(), listarExcedentesLegadosPendentes()]);
-      setQuestionamentos(qs);
-      setExcedentes(ex);
+      const [qs, ex, auts] = await Promise.all([
+        listarQuestionamentosLotacaoPendentes(),
+        listarExcedentesLegadosPendentes(),
+        listarAutorizacoes({ canal: 'LOTACAO', status: 'PENDENTE' }),
+      ]);
+      const lista = [
+        ...qs.map(linhaQuestionamento),
+        ...auts.filter((a) => fonteAutorizacao(a) !== 'GESTAO').map(linhaAutorizacao),
+        ...ex.map(linhaLegado),
+      ].sort((a, b) => new Date(a.abertoEm || 0) - new Date(b.abertoEm || 0));
+      setLinhas(lista);
+      setMarcados((prev) => prev.filter((k) => lista.some((l) => l.chaveLinha === k)));
     } catch (error) {
       setErro(error.message || String(error));
     } finally {
@@ -43,23 +102,41 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
   };
 
   useEffect(() => { carregar(); }, []);
-  useEffect(() => { onTotal?.(questionamentos.length + excedentes.length); }, [questionamentos.length, excedentes.length]);
+  useEffect(() => { onTotal?.(linhas.length); }, [linhas.length]);
 
-  const filtrar = (lista) => {
+  const transportadoras = useMemo(() => [...new Set(linhas.map((l) => l.transportadora).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR')), [linhas]);
+  const filtradas = useMemo(() => {
     const termo = busca.trim().toLowerCase();
-    if (!termo) return lista;
-    return lista.filter((i) => [i.chaveCte, i.numeroCte, i.fatura, i.transportadora, i.origem, i.destino, i.dist, i.observacaoAuditor, i.motivo]
-      .map((v) => String(v || '').toLowerCase()).join(' ').includes(termo));
-  };
-  const qsFiltrados = useMemo(() => filtrar(questionamentos), [questionamentos, busca]);
-  const exFiltrados = useMemo(() => filtrar(excedentes), [excedentes, busca]);
+    return linhas.filter((l) => {
+      if (filtroTipo && l.tipo !== filtroTipo) return false;
+      if (filtroTransp && l.transportadora !== filtroTransp) return false;
+      if (!termo) return true;
+      return [l.chaveCte, l.numeroCte, l.fatura, l.transportadora, l.origem, l.destino, l.dist, l.pedido, l.abertoPor]
+        .map((v) => String(v || '').toLowerCase()).join(' ').includes(termo);
+    });
+  }, [linhas, busca, filtroTipo, filtroTransp]);
+  const contagem = useMemo(() => ({
+    dist: linhas.filter((l) => l.tipo === 'DIST').length,
+    excedente: linhas.filter((l) => l.tipo === 'EXCEDENTE').length,
+    valor: linhas.filter((l) => l.tipo === 'EXCEDENTE').reduce((s, l) => s + l.excedente, 0),
+  }), [linhas]);
 
-  const procurarViagens = async (item) => {
-    setProcessando(`busca-${item.id}`);
+  // Em massa so excedentes (pedido de DIST precisa escolher a viagem de cada CT-e).
+  const marcaveis = filtradas.filter((l) => l.tipo === 'EXCEDENTE');
+  const marcadosVisiveis = marcaveis.filter((l) => marcados.includes(l.chaveLinha));
+  const todosMarcados = marcaveis.length > 0 && marcadosVisiveis.length === marcaveis.length;
+  const alternar = (k) => setMarcados((p) => (p.includes(k) ? p.filter((x) => x !== k) : [...p, k]));
+  const alternarTodos = () => {
+    const ks = marcaveis.map((l) => l.chaveLinha);
+    setMarcados((p) => (todosMarcados ? p.filter((k) => !ks.includes(k)) : [...new Set([...p, ...ks])]));
+  };
+
+  const procurarViagens = async (linha) => {
+    setProcessando(`busca-${linha.chaveLinha}`);
     try {
-      const lista = await buscarViagensLotacao({ dist: campo(item.id, 'dist'), numeroCte: item.numeroCte });
-      setViagens((p) => ({ ...p, [item.id]: lista }));
-      if (lista.length === 1) editar(item.id, 'viagemId', lista[0].id);
+      const lista = await buscarViagensLotacao({ dist: campo(linha.chaveLinha, 'dist'), numeroCte: linha.numeroCte });
+      setViagens((p) => ({ ...p, [linha.chaveLinha]: lista }));
+      if (lista.length === 1) editar(linha.chaveLinha, 'viagemId', lista[0].id);
     } catch (error) {
       setMensagem(error.message || String(error));
     } finally {
@@ -67,8 +144,18 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
     }
   };
 
-  const executar = async (id, acao, sucesso) => {
-    setProcessando(id);
+  const decidirExcedente = async (linha, autorizar, justificativa) => {
+    if (linha.fonte === 'AUTORIZACAO') {
+      const valor = Number(String(campo(linha.chaveLinha, 'valor', String(linha.excedente))).replace(',', '.')) || 0;
+      if (autorizar && !(valor > 0)) throw new Error('Informe um valor autorizado maior que zero.');
+      await decidirAutorizacao({ id: linha.bruto.id, autorizar, valorAutorizado: valor, observacao: justificativa, usuarioNome, item: linha.bruto });
+      return;
+    }
+    await decidirExcedenteLegado(linha.bruto, { aprovar: autorizar, justificativa, usuario });
+  };
+
+  const executar = async (k, acao, sucesso) => {
+    setProcessando(k);
     setMensagem('');
     try {
       await acao();
@@ -81,122 +168,148 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
     }
   };
 
-  const responder = (item) => {
-    const viagem = (viagens[item.id] || []).find((v) => v.id === campo(item.id, 'viagemId'));
-    if (!viagem) { setMensagem('Busque e escolha a viagem (DIST) do CT-e.'); return; }
-    if (!campo(item.id, 'obs').trim()) { setMensagem('Informe a justificativa (obrigatoria).'); return; }
-    const passa = item.valorCte > 0 && viagem.valorViagem > 0 && item.valorCte > viagem.valorViagem;
-    if (!window.confirm(`Vincular o CT-e ${item.numeroCte || ''} a viagem ${viagem.dist} (${dinheiro(viagem.valorViagem)})?${passa ? `\n\nO CT-e (${dinheiro(item.valorCte)}) passa do valor da viagem: na proxima auditoria o excedente volta para esta fila para autorizar.` : ''}`)) return;
-    executar(item.id, () => responderQuestionamentoComViagem(item, viagem, { justificativa: campo(item.id, 'obs'), usuario }),
-      `CT-e ${item.numeroCte || ''} vinculado a ${viagem.dist}. A auditoria passa a calcular pela viagem na proxima reauditoria.`);
+  const acaoLinha = (linha, acao) => {
+    const k = linha.chaveLinha;
+    const justificativa = campo(k, 'obs').trim();
+    if (!justificativa) { setMensagem('Informe a justificativa (obrigatoria).'); return; }
+    if (acao === 'vincular') {
+      const viagem = (viagens[k] || []).find((v) => v.id === campo(k, 'viagemId'));
+      if (!viagem) { setMensagem('Busque e escolha a viagem (DIST) do CT-e.'); return; }
+      const passa = linha.valorCte > 0 && viagem.valorViagem > 0 && linha.valorCte > viagem.valorViagem;
+      if (!window.confirm(`Vincular o CT-e ${linha.numeroCte || ''} a viagem ${viagem.dist} (${dinheiro(viagem.valorViagem)})?${passa ? `\n\nO CT-e (${dinheiro(linha.valorCte)}) passa do valor da viagem: na proxima auditoria o excedente volta para esta fila.` : ''}`)) return;
+      executar(k, () => responderQuestionamentoComViagem(linha.bruto, viagem, { justificativa, usuario }),
+        `CT-e ${linha.numeroCte || ''} vinculado a ${viagem.dist}. A auditoria passa a calcular pela viagem na proxima reauditoria.`);
+      return;
+    }
+    if (acao === 'devolver') {
+      if (!window.confirm('Devolver para a Auditoria (CT-e nao e de viagem da operacao / sem DIST)?')) return;
+      executar(k, () => devolverQuestionamentoAuditoria(linha.bruto, { justificativa, usuario }), 'Devolvido para a Auditoria.');
+      return;
+    }
+    const autorizar = acao === 'autorizar';
+    executar(k, () => decidirExcedente(linha, autorizar, justificativa),
+      autorizar ? `Excedente do CT-e ${linha.numeroCte || ''} autorizado — sai da divergencia na proxima reauditoria da fatura.` : 'Excedente recusado.');
   };
 
-  const devolver = (item) => {
-    if (!campo(item.id, 'obs').trim()) { setMensagem('Informe a justificativa (obrigatoria) para devolver.'); return; }
-    if (!window.confirm('Devolver para a Auditoria (CT-e nao e de viagem da operacao / sem DIST)?')) return;
-    executar(item.id, () => devolverQuestionamentoAuditoria(item, { justificativa: campo(item.id, 'obs'), usuario }), 'Devolvido para a Auditoria.');
+  const decidirEmMassa = async (autorizar) => {
+    if (!marcadosVisiveis.length) { setMensagem('Marque ao menos um excedente.'); return; }
+    if (!justificativaMassa.trim()) { setMensagem('Informe a justificativa em massa (obrigatoria).'); return; }
+    if (!window.confirm(`${autorizar ? 'Autorizar' : 'Recusar'} ${marcadosVisiveis.length} excedente(s) com a mesma justificativa?`)) return;
+    setProcessando('massa');
+    setMensagem('');
+    let ok = 0;
+    const falhas = [];
+    for (const linha of marcadosVisiveis) {
+      try { await decidirExcedente(linha, autorizar, justificativaMassa.trim()); ok += 1; } catch (error) { falhas.push(`${linha.numeroCte || linha.chaveLinha}: ${error.message || error}`); }
+    }
+    setMensagem(`${autorizar ? 'Autorizados' : 'Recusados'} ${ok} de ${marcadosVisiveis.length}.${falhas.length ? ` Falharam: ${falhas.slice(0, 5).join(' | ')}` : ''}`);
+    setMarcados([]);
+    setJustificativaMassa('');
+    setProcessando('');
+    await carregar();
   };
-
-  const decidirExcedente = (item, aprovar) => {
-    if (!campo(item.id, 'obs').trim()) { setMensagem('Informe a justificativa (obrigatoria).'); return; }
-    executar(item.id, () => decidirExcedenteLegado(item, { aprovar, justificativa: campo(item.id, 'obs'), usuario }),
-      aprovar ? `Excedente de ${dinheiro(item.excedente)} aprovado na DIST ${item.dist}.` : 'Excedente recusado.');
-  };
-
-  if (!carregando && !erro && !questionamentos.length && !excedentes.length) return null;
 
   return (
-    <div className="table-card" style={{ marginBottom: 16 }}>
-      <div className="section-row compact-top" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <div>
-          <div className="panel-title">Informar viagem (DIST) e excedentes da Auditoria Lotacao</div>
-          <p className="compact" style={{ margin: 0 }}>
-            Pedidos que antes ficavam em Lotacao Operacao &gt; Aprovacoes. Ao informar a DIST, o CT-e passa a ser auditado pela viagem;
-            se passar do saldo, o excedente aparece abaixo, na fila de autorizacao.
-          </p>
-        </div>
-        <input style={{ flex: '1 1 220px' }} value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar CT-e, fatura, transportadora, cidade..." />
-        <button className="btn-secondary" onClick={carregar} disabled={carregando}>{carregando ? 'Atualizando...' : '↻ Atualizar'}</button>
+    <div className="table-card">
+      <div className="summary-strip audit-summary-grid" style={{ marginBottom: 8 }}>
+        <div className="summary-card audit-kpi" style={{ borderLeft: `4px solid ${TIPOS.DIST.cor}` }}><span>Informar DIST</span><strong>{contagem.dist}</strong><small>Auditoria pede a viagem do CT-e</small></div>
+        <div className="summary-card audit-kpi" style={{ borderLeft: `4px solid ${TIPOS.EXCEDENTE.cor}` }}><span>Excedentes</span><strong>{contagem.excedente}</strong><small>{dinheiro(contagem.valor)} acima do saldo da viagem</small></div>
       </div>
+      <div className="audit-action-bar" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+        <select value={filtroTipo} onChange={(e) => setFiltroTipo(e.target.value)}>
+          <option value="">Todos os tipos</option>
+          <option value="DIST">Informar DIST</option>
+          <option value="EXCEDENTE">Excedente</option>
+        </select>
+        <select value={filtroTransp} onChange={(e) => setFiltroTransp(e.target.value)}>
+          <option value="">Todas as transportadoras</option>
+          {transportadoras.map((t) => <option key={t} value={t}>{t}</option>)}
+        </select>
+        <input style={{ flex: '1 1 240px' }} value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar CT-e, DIST, fatura, cidade, solicitante..." />
+        <button className="btn-secondary" onClick={carregar} disabled={carregando}>{carregando ? 'Atualizando...' : '↻ Atualizar'}</button>
+        <span style={{ fontSize: 12 }}>{filtradas.length} de {linhas.length} na tela</span>
+      </div>
+      {marcaveis.length > 0 && (
+        <div className="audit-action-bar" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span>{marcadosVisiveis.length} excedente(s) marcado(s)</span>
+          <input style={{ flex: '1 1 320px' }} value={justificativaMassa} onChange={(e) => setJustificativaMassa(e.target.value)} placeholder="Justificativa em massa (obrigatoria) — vale para os excedentes marcados" />
+          <button className="btn-primary" disabled={processando === 'massa' || !marcadosVisiveis.length} onClick={() => decidirEmMassa(true)}>Autorizar marcados</button>
+          <button className="btn-secondary" disabled={processando === 'massa' || !marcadosVisiveis.length} onClick={() => decidirEmMassa(false)}>Recusar marcados</button>
+        </div>
+      )}
       {erro && <div className="hint-box compact error-text">{erro}</div>}
       {mensagem && <div className="hint-box compact">{mensagem}</div>}
 
-      {qsFiltrados.length > 0 && (
-        <div className="sim-analise-tabela-wrap">
-          <table className="sim-analise-tabela">
-            <thead><tr><th>Aguardando</th><th>Solicitante</th><th>CT-e / Fatura</th><th>Transportadora</th><th>Origem → Destino</th><th>Valor CT-e</th><th>Pedido da auditoria</th><th>Viagem (DIST)</th><th>Justificativa *</th><th /></tr></thead>
-            <tbody>
-              {qsFiltrados.map((item) => {
-                const lista = viagens[item.id];
-                return (
-                  <tr key={item.id}>
-                    <td style={{ whiteSpace: 'nowrap' }}><strong style={{ color: diasDesde(item.abertoEm) > 1 ? '#9b1111' : undefined }}>{diasDesde(item.abertoEm)} dia(s)</strong><small style={{ display: 'block' }}>{data(item.abertoEm)}</small></td>
-                    <td>{item.abertoPor || '-'}{item.ids.length > 1 && <small style={{ display: 'block' }}>{item.ids.length} pedidos iguais</small>}</td>
-                    <td style={{ fontSize: 11 }}><strong style={{ fontSize: 13 }}>{item.numeroCte || '-'}</strong><div>{item.chaveCte}</div>{item.fatura && <div>Fatura {item.fatura}</div>}</td>
-                    <td>{item.transportadora || '-'}</td>
-                    <td>{item.origem || '-'} → {item.destino || '-'}<small style={{ display: 'block' }}>Emissao {item.emissao || '-'}</small></td>
-                    <td><strong>{dinheiro(item.valorCte)}</strong></td>
-                    <td style={{ maxWidth: 260, fontSize: 12 }}>
-                      {item.complemento && <strong style={{ color: '#9b1111', display: 'block' }}>Auditoria pediu complemento: {item.complementoAuditoria || '-'}</strong>}
-                      {item.observacaoAuditor && <div><strong>{item.observacaoAuditor}</strong></div>}
-                      <div className="muted small">{item.motivo}</div>
-                    </td>
-                    <td style={{ minWidth: 240 }}>
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <input style={{ width: 130 }} value={campo(item.id, 'dist')} onChange={(e) => editar(item.id, 'dist', e.target.value)} placeholder="DIST (vazio = pelo CT-e)" />
-                        <button className="btn-secondary" disabled={processando === `busca-${item.id}`} onClick={() => procurarViagens(item)}>{processando === `busca-${item.id}` ? '...' : 'Buscar'}</button>
-                      </div>
-                      {Array.isArray(lista) && (lista.length ? (
-                        <select style={{ marginTop: 4, width: '100%' }} value={campo(item.id, 'viagemId')} onChange={(e) => editar(item.id, 'viagemId', e.target.value)}>
-                          <option value="">Escolha a viagem...</option>
-                          {lista.map((v) => (
-                            <option key={v.id} value={v.id}>{v.dist} · {v.transportadora} · {v.origem} → {v.destino} · {v.tipo_veiculo || ''} · {dinheiro(v.valorViagem)}</option>
-                          ))}
-                        </select>
-                      ) : <small style={{ display: 'block', color: '#9b1111' }}>Nenhuma viagem encontrada. Digite a DIST e busque de novo.</small>)}
-                    </td>
-                    <td><input value={campo(item.id, 'obs')} onChange={(e) => editar(item.id, 'obs', e.target.value)} placeholder="Justificativa (obrigatoria)" /></td>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      <button className="btn-primary" disabled={processando === item.id} onClick={() => responder(item)}>Vincular DIST</button>{' '}
-                      <button className="btn-secondary" disabled={processando === item.id} onClick={() => devolver(item)}>Devolver</button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {exFiltrados.length > 0 && (
-        <div className="sim-analise-tabela-wrap" style={{ marginTop: 12 }}>
-          <table className="sim-analise-tabela">
-            <thead><tr><th>Aberto em</th><th>DIST</th><th>CT-e / Fatura</th><th>Transportadora</th><th>Rota</th><th>Valor viagem</th><th>Saldo antes</th><th>CT-e cobrou</th><th>Excedente</th><th>Obs. auditoria</th><th>Justificativa *</th><th /></tr></thead>
-            <tbody>
-              {exFiltrados.map((item) => (
-                <tr key={item.id}>
-                  <td>{data(item.abertoEm)}</td>
-                  <td><strong>{item.dist || '-'}</strong></td>
-                  <td>{item.numeroCte || '-'}<small style={{ display: 'block' }}>{item.fatura}</small></td>
-                  <td>{item.transportadora || '-'}</td>
-                  <td>{item.origem || '-'} → {item.destino || '-'}<small style={{ display: 'block' }}>{item.tipoVeiculo}</small></td>
-                  <td>{dinheiro(item.valorViagem)}</td>
-                  <td>{dinheiro(item.saldoAnterior)}</td>
-                  <td>{dinheiro(item.valorLancado)}</td>
-                  <td><strong style={{ color: '#9b1111' }}>{dinheiro(item.excedente)}</strong></td>
-                  <td style={{ maxWidth: 240, fontSize: 12 }}>{item.observacao || '-'}</td>
-                  <td><input value={campo(item.id, 'obs')} onChange={(e) => editar(item.id, 'obs', e.target.value)} placeholder="Justificativa (obrigatoria)" /></td>
+      <div className="sim-analise-tabela-wrap">
+        <table className="sim-analise-tabela">
+          <thead>
+            <tr>
+              <th><input type="checkbox" checked={todosMarcados} onChange={alternarTodos} title="Marcar todos os excedentes visiveis" /></th>
+              <th>Tipo</th><th>Aguardando</th><th>Solicitante</th><th>CT-e / Fatura</th><th>Transportadora</th><th>Origem → Destino</th>
+              <th>Valor CT-e</th><th>Viagem (DIST)</th><th>Valor viagem / saldo</th><th>Excedente</th><th>Pedido da auditoria</th>
+              <th>Decisao</th><th>Justificativa *</th><th />
+            </tr>
+          </thead>
+          <tbody>
+            {filtradas.map((l) => {
+              const k = l.chaveLinha;
+              const lista = viagens[k];
+              const ocupado = processando === k;
+              return (
+                <tr key={k}>
+                  <td>{l.tipo === 'EXCEDENTE' && <input type="checkbox" checked={marcados.includes(k)} onChange={() => alternar(k)} />}</td>
+                  <td><strong style={{ color: TIPOS[l.tipo].cor, whiteSpace: 'nowrap' }}>{TIPOS[l.tipo].rotulo}</strong>{l.fonte === 'LEGADO' && <small style={{ display: 'block' }}>lancamento antigo</small>}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}><strong style={{ color: diasDesde(l.abertoEm) > 1 ? '#9b1111' : undefined }}>{diasDesde(l.abertoEm)} dia(s)</strong><small style={{ display: 'block' }}>{data(l.abertoEm)}</small></td>
+                  <td>{l.abertoPor || '-'}{l.copias > 1 && <small style={{ display: 'block' }}>{l.copias} pedidos iguais</small>}</td>
+                  <td style={{ fontSize: 11 }}><strong style={{ fontSize: 13 }}>{l.numeroCte || '-'}</strong>{l.chaveCte && <div>{l.chaveCte}</div>}{l.fatura && <div>Fatura {l.fatura}</div>}</td>
+                  <td>{l.transportadora || '-'}</td>
+                  <td>{l.origem || '-'} → {l.destino || '-'}</td>
+                  <td>{dinheiro(l.valorCte)}</td>
+                  <td style={{ minWidth: l.tipo === 'DIST' ? 240 : undefined }}>
+                    {l.tipo === 'EXCEDENTE' ? <strong>{l.dist || '-'}</strong> : (
+                      <>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <input style={{ width: 130 }} value={campo(k, 'dist')} onChange={(e) => editar(k, 'dist', e.target.value)} placeholder="DIST (vazio = pelo CT-e)" />
+                          <button className="btn-secondary" disabled={processando === `busca-${k}`} onClick={() => procurarViagens(l)}>{processando === `busca-${k}` ? '...' : 'Buscar'}</button>
+                        </div>
+                        {Array.isArray(lista) && (lista.length ? (
+                          <select style={{ marginTop: 4, width: '100%' }} value={campo(k, 'viagemId')} onChange={(e) => editar(k, 'viagemId', e.target.value)}>
+                            <option value="">Escolha a viagem...</option>
+                            {lista.map((v) => <option key={v.id} value={v.id}>{v.dist} · {v.transportadora} · {v.origem} → {v.destino} · {v.tipo_veiculo || ''} · {dinheiro(v.valorViagem)}</option>)}
+                          </select>
+                        ) : <small style={{ display: 'block', color: '#9b1111' }}>Nenhuma viagem encontrada. Digite a DIST e busque de novo.</small>)}
+                      </>
+                    )}
+                  </td>
+                  <td>{l.tipo === 'EXCEDENTE' ? <>{l.valorViagem > 0 ? dinheiro(l.valorViagem) : '-'}<small style={{ display: 'block' }}>saldo {dinheiro(l.saldo)}</small></> : '-'}</td>
+                  <td>{l.tipo === 'EXCEDENTE' ? <strong style={{ color: '#9b1111' }}>{dinheiro(l.excedente)}</strong> : '-'}</td>
+                  <td style={{ maxWidth: 280, fontSize: 12 }}>{l.pedido || '-'}</td>
+                  <td>
+                    {l.fonte === 'AUTORIZACAO' && <input style={{ width: 90 }} title="Valor autorizado" value={campo(k, 'valor', String(l.excedente))} onChange={(e) => editar(k, 'valor', e.target.value)} />}
+                    {l.fonte === 'LEGADO' && <small>aprova o excedente inteiro</small>}
+                    {l.tipo === 'DIST' && <small>escolha a viagem</small>}
+                  </td>
+                  <td><input value={campo(k, 'obs')} onChange={(e) => editar(k, 'obs', e.target.value)} placeholder="Justificativa (obrigatoria)" /></td>
                   <td style={{ whiteSpace: 'nowrap' }}>
-                    <button className="btn-primary" disabled={processando === item.id} onClick={() => decidirExcedente(item, true)}>Aprovar</button>{' '}
-                    <button className="btn-secondary" disabled={processando === item.id} onClick={() => decidirExcedente(item, false)}>Recusar</button>
+                    {l.tipo === 'DIST' ? (
+                      <>
+                        <button className="btn-primary" disabled={ocupado} onClick={() => acaoLinha(l, 'vincular')}>Vincular DIST</button>{' '}
+                        <button className="btn-secondary" disabled={ocupado} onClick={() => acaoLinha(l, 'devolver')}>Devolver</button>
+                      </>
+                    ) : (
+                      <>
+                        <button className="btn-primary" disabled={ocupado} onClick={() => acaoLinha(l, 'autorizar')}>Autorizar</button>{' '}
+                        <button className="btn-secondary" disabled={ocupado} onClick={() => acaoLinha(l, 'recusar')}>Recusar</button>
+                      </>
+                    )}
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {!qsFiltrados.length && !exFiltrados.length && <div className="hint-box compact">{carregando ? 'Carregando...' : 'Nada com esse filtro.'}</div>}
+              );
+            })}
+            {!filtradas.length && <tr><td colSpan={15}>{carregando ? 'Carregando...' : linhas.length ? 'Nada com esses filtros.' : 'Nada aguardando a Operacao.'}</td></tr>}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

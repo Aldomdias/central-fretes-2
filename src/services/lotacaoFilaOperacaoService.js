@@ -234,3 +234,102 @@ export async function decidirExcedenteLegado(item, { aprovar, justificativa, usu
   const quem = usuario?.nome || usuario?.email || '';
   await atualizarSolicitacaoSupabase(item.id, status, `${texto}${quem ? ` (${quem}, Autorizacoes Lotacao)` : ''}`);
 }
+
+// ============================================================
+// Excedente de lotacao = autorizacao (transporte_autorizacoes, canal LOTACAO), igual ao B2C/Atacado.
+// O excedente lancado a mao na Auditoria Lotacao passa a abrir o mesmo registro que o Robo Auditor abre:
+// a Operacao decide na fila unica e o valor autorizado soma ao calculado do CT-e na fatura.
+// ============================================================
+const brl = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+// Abre a autorizacao do excedente (uma por CT-e). Devolve { criada, jaExistia }.
+export async function criarAutorizacaoExcedenteLotacao({ chaveCte, viagem = {}, lancamento = {}, usuario = {}, observacao = '' }) {
+  const chave = digitos(chaveCte);
+  if (chave.length !== 44) throw new Error('CT-e sem chave de 44 digitos: nao da para abrir a autorizacao.');
+  const client = db();
+  const { data: existentes, error } = await client.from('transporte_autorizacoes').select('id,status')
+    .eq('ativo', true).eq('canal', 'LOTACAO').eq('chave_cte', chave).limit(1);
+  if (error) throw new Error(`Autorizacoes de lotacao: ${error.message}`);
+  if ((existentes || []).length) return { criada: false, jaExistia: existentes[0] };
+  const valorViagem = Number(viagem.valorComparacao ?? viagem.valorViagem ?? lancamento.valorAutorizadoCarga ?? 0) || 0;
+  const saldo = Number(lancamento.saldoAnterior || 0);
+  const excedente = Number(lancamento.excedente || 0);
+  const quem = usuario.nome || usuario.email || 'Auditoria Lotacao';
+  const row = {
+    canal: 'LOTACAO', origem: 'AUDITORIA', status: 'PENDENTE', chave_cte: chave,
+    transportadora: viagem.transportadora || null,
+    cidade_origem: viagem.origem || null, cidade_destino: viagem.destino || null,
+    valor_cte: Number(lancamento.valorLancado || 0), valor_calculado: saldo, valor_divergente: excedente,
+    observacao_auditoria: `[AUDITORIA] Viagem ${viagem.dist || '-'} (${viagem.origem || ''} -> ${viagem.destino || ''}, ${viagem.tipoVeiculo || viagem.tipo_veiculo || ''}): valor da viagem ${brl(valorViagem)}, saldo antes deste CT-e ${brl(saldo)}, CT-e cobrou ${brl(lancamento.valorLancado)}; excedente ${brl(excedente)}.${observacao ? ` Obs.: ${observacao}` : ''}`,
+    enviado_por: quem,
+  };
+  const { error: erroInsert } = await client.from('transporte_autorizacoes').insert(row);
+  if (erroInsert) throw new Error(`Enviar excedente para autorizacao: ${erroInsert.message}`);
+  return { criada: true };
+}
+
+const STATUS_AUTORIZACAO_PARA_AUDITORIA = { PENDENTE: 'EXCEDEU_AGUARDANDO_OPERACAO', AUTORIZADA: 'APROVADO_OPERACAO', RECUSADA: 'RECUSADO_OPERACAO' };
+
+// Autorizacoes de lotacao no formato das solicitacoes da tela Auditoria Lotacao, para a Bianca acompanhar
+// o que esta com a Operacao. Ciencia da auditoria (ciencia_auditor_em) = finalizado.
+export async function listarAutorizacoesLotacaoParaAuditoria() {
+  const { data, error } = await db().from('transporte_autorizacoes').select('*')
+    .eq('ativo', true).eq('canal', 'LOTACAO').order('enviado_em', { ascending: false }).limit(5000);
+  if (error) throw new Error(`Autorizacoes de lotacao: ${error.message}`);
+  return (data || []).map((a) => {
+    const obs = String(a.observacao_auditoria || '');
+    const dist = (obs.match(/Viagem\s+(.+?)\s+\(/) || [])[1] || '';
+    const chave = digitos(a.chave_cte);
+    const autorizado = a.status === 'AUTORIZADA';
+    const status = autorizado && a.ciencia_auditor_em ? 'FINALIZADO' : (STATUS_AUTORIZACAO_PARA_AUDITORIA[a.status] || a.status);
+    return {
+      id: `aut-${a.id}`,
+      autorizacaoId: a.id,
+      fonteFluxo: 'TRANSPORTE_AUTORIZACAO',
+      tipo: 'EXCEDENTE_AUTORIZACAO',
+      origemSolicitacao: 'AUTORIZACOES_LOTACAO',
+      dist,
+      distKey: dist ? normalizarTexto(dist) : '',
+      cte: chave ? semZeros(chave.slice(25, 34)) : '',
+      chaveCte: chave,
+      fatura: '',
+      transportadora: a.transportadora || '',
+      origem: a.cidade_origem || '',
+      destino: a.cidade_destino || '',
+      valorLancado: Number(a.valor_cte || 0),
+      saldoAnterior: Number(a.valor_calculado || 0),
+      excedente: Number(a.valor_divergente || 0),
+      valorAdicional: autorizado ? Number(a.valor_autorizado || 0) : Number(a.valor_divergente || 0),
+      valorAdicionalAprovado: autorizado ? Number(a.valor_autorizado || 0) : 0,
+      status,
+      observacao: obs,
+      resposta: a.observacao_gestor || '',
+      resposta_operacao: a.observacao_gestor || '',
+      auditedByName: a.enviado_por || '',
+      criadoEm: a.enviado_em || a.created_at,
+      created_at: a.enviado_em || a.created_at,
+      atualizadoEm: a.decidido_em || a.ciencia_auditor_em || '',
+    };
+  });
+}
+
+// Acao da Auditoria Lotacao sobre uma autorizacao: finalizar = ciencia; pedir complemento = volta para a fila.
+export async function atualizarAutorizacaoLotacaoPelaAuditoria(item, status, texto = '', usuario = {}) {
+  const st = String(status || '').toUpperCase();
+  const client = db();
+  if (['FINALIZADO', 'TRATADO', 'LIBERADO_PAGAMENTO', 'AUDITADO_OK'].includes(st)) {
+    const { error } = await client.from('transporte_autorizacoes').update({ ciencia_auditor_em: new Date().toISOString() }).eq('id', item.autorizacaoId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  if (st === STATUS_AGUARDANDO_COMPLEMENTO_OPERACAO) {
+    const quem = usuario?.nome || usuario?.email || 'Auditoria';
+    const { error } = await client.from('transporte_autorizacoes').update({
+      status: 'PENDENTE', valor_autorizado: 0, decidido_por: null, decidido_em: null, ciencia_auditor_em: null,
+      observacao_auditoria: `${item.observacao || ''}\nComplemento pedido por ${quem}: ${texto}`.trim(),
+    }).eq('id', item.autorizacaoId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  throw new Error('Essa autorizacao e decidida pela Operacao em Autorizacoes Lotacao; aqui so da para finalizar ou pedir complemento.');
+}
