@@ -17,6 +17,7 @@ import {
   ultimaRodadaIa,
   urlAnexo,
 } from '../services/iaPerguntasService';
+import AdaPainel from '../components/AdaPainel';
 
 const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
 
@@ -139,10 +140,11 @@ function CardConsumoIa() {
     const preco = Number(String(precos[atendente] ?? '').replace(',', '.'));
     return Number.isFinite(preco) && preco > 0 ? (tokens / 1e6) * preco : null;
   };
-  const nuvem = (dados?.atendentes || []).filter((a) => a.atendente !== 'CLAUDE');
+  const nuvem = (dados?.atendentes || []).filter((a) => !['CLAUDE', 'ADA'].includes(a.atendente));
   const totalTokens = nuvem.reduce((t, a) => t + a.tokens, 0);
   const custos = nuvem.map((a) => custo(a.atendente, a.tokens));
   const totalCusto = custos.some((c) => c != null) ? custos.reduce((t, c) => t + (c || 0), 0) : null;
+  const ada = (dados?.atendentes || []).find((a) => a.atendente === 'ADA');
   const claude = (dados?.atendentes || []).find((a) => a.atendente === 'CLAUDE');
   const th = { textAlign: 'left', padding: '4px 8px', borderBottom: '1px solid var(--border)', fontWeight: 600 };
   const td = { padding: '4px 8px', borderBottom: '1px solid var(--border)' };
@@ -165,6 +167,7 @@ function CardConsumoIa() {
             { titulo: 'Tokens OpenAI + Kimi', valor: fmtTokens(totalTokens) },
             { titulo: 'Valor estimado', valor: totalCusto == null ? 'defina o preço' : fmtReais(totalCusto), nota: totalCusto == null ? 'em Ver detalhes' : '' },
             { titulo: 'Atendidas pelo Claude', valor: claude?.perguntas || 0, nota: 'consumo no plano Claude' },
+            { titulo: 'Atendidas pela ADA', valor: ada?.perguntas || 0, nota: 'local, sem custo por pergunta' },
           ].map((k) => (
             <div key={k.titulo} style={{ flex: '1 1 150px', border: '1px solid var(--border)', borderRadius: 8, padding: '8px 10px' }}>
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>{k.titulo}</div>
@@ -184,9 +187,10 @@ function CardConsumoIa() {
           <table style={{ borderCollapse: 'collapse', width: '100%' }}>
             <thead><tr><th style={th}>Atendente</th><th style={th}>Modelo</th><th style={th}>Respondidas</th><th style={th}>Tokens</th><th style={th}>R$ por 1 milhão de tokens</th><th style={th}>Estimado</th></tr></thead>
             <tbody>
-              {['OPENAI', 'KIMI', 'CLAUDE'].map((chave) => {
+              {['OPENAI', 'KIMI', 'CLAUDE', 'ADA'].map((chave) => {
                 const a = dados.atendentes.find((x) => x.atendente === chave) || { perguntas: 0, tokens: 0, modelos: [] };
-                const c = chave === 'CLAUDE' ? null : custo(chave, a.tokens);
+                const semPreco = chave === 'CLAUDE' || chave === 'ADA';
+                const c = semPreco ? null : custo(chave, a.tokens);
                 return (
                   <tr key={chave}>
                     <td style={td}>{rotuloAtendente(chave)}</td>
@@ -194,7 +198,7 @@ function CardConsumoIa() {
                     <td style={td}>{a.perguntas}</td>
                     <td style={td}>{chave === 'CLAUDE' ? 'no plano' : fmtTokens(a.tokens)}</td>
                     <td style={td}>
-                      {chave === 'CLAUDE' ? '-' : (
+                      {semPreco ? '-' : (
                         <input style={{ width: 90 }} inputMode="decimal" placeholder="ex.: 15" value={precos[chave] ?? ''} onChange={(e) => definirPreco(chave, e.target.value)} />
                       )}
                     </td>
@@ -273,7 +277,7 @@ function NovaPergunta({ sessao, onCriada }) {
   return (
     <form className="panel-card" onSubmit={enviar} style={{ display: 'grid', gap: 10 }}>
       <div className="panel-title">Nova pergunta</div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(160px, 220px) minmax(180px, 1fr) minmax(160px, 260px)', gap: 10, alignItems: 'start' }}>
+      <div className="perguntas-ia-campos">
         <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
           Assunto
           <select value={categoria} onChange={(e) => setCategoria(e.target.value)}>
@@ -366,7 +370,7 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
         ))}
         {['PENDENTE', 'EM_ANALISE'].includes(pergunta.status) && (
           <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-            {pergunta.status === 'EM_ANALISE' ? 'A IA está trabalhando nesta solicitação.' : `Na fila da IA — próxima passagem por volta de ${proximaPassagem()}.`}
+            {pergunta.status === 'EM_ANALISE' ? 'A IA está trabalhando nesta solicitação.' : (pergunta.atendente === 'ADA' ? 'Na fila da ADA: responde em poucos minutos com o worker ligado.' : `Na fila da IA — próxima passagem por volta de ${proximaPassagem()}.`)}
           </div>
         )}
         {pergunta.status === 'EM_ANDAMENTO' && (
@@ -472,11 +476,13 @@ export default function PerguntasIaPage({ sessao }) {
     }
   }, [sessao, equipe, todas]);
 
+  // Com pergunta na ADA (responde em minutos), atualiza mais rapido.
+  const adaEmCurso = perguntas.some((p) => p.atendente === 'ADA' && ['PENDENTE', 'EM_ANALISE', 'EM_ANDAMENTO'].includes(p.status));
+  useEffect(() => { carregar(); }, [carregar]);
   useEffect(() => {
-    carregar();
-    const timer = window.setInterval(carregar, 60000);
+    const timer = window.setInterval(carregar, adaEmCurso ? 10000 : 60000);
     return () => window.clearInterval(timer);
-  }, [carregar]);
+  }, [carregar, adaEmCurso]);
 
   const filtradas = useMemo(() => perguntas.filter((p) => !filtroStatus || p.status === filtroStatus), [perguntas, filtroStatus]);
   const contagem = useMemo(() => perguntas.reduce((acc, p) => ({ ...acc, [p.status]: (acc[p.status] || 0) + 1 }), {}), [perguntas]);
@@ -524,9 +530,11 @@ export default function PerguntasIaPage({ sessao }) {
 
       {equipe && <CardConsumoIa />}
 
+      <AdaPainel perguntas={perguntas} onAbrir={setSelecionadaId} />
+
       <NovaPergunta sessao={sessao} onCriada={atualizarLocal} />
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 1fr) minmax(360px, 1.3fr)', gap: 14, alignItems: 'start' }}>
+      <div className="perguntas-ia-colunas">
         <div className="panel-card" style={{ display: 'grid', gap: 10 }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
             <div className="panel-title" style={{ margin: 0 }}>{equipe && todas ? 'Todas as perguntas' : 'Minhas perguntas'}</div>

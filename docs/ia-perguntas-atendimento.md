@@ -7,6 +7,7 @@ A tela **Automação → Perguntas para a IA** recebe dúvidas e pedidos da equi
 |---|---|---|
 | **Claude** (padrão) | IA do Aldo, nesta máquina, de hora em hora, com o script `scripts/ia-perguntas-atender.mjs` | Tudo: dúvidas, formatação de tabela (inclusive PDF/imagem), análises, relatórios |
 | **OpenAI** / **Kimi** | Agente da nuvem `api/ia-perguntas.js`: acionado na hora do envio e pelo cron (minuto 5 de cada hora) | Dúvidas consultando a base. Formatação de tabela em planilha no modelo Verum, com o mesmo prompt da Importação IA de tabelas; devolve os xlsx de rotas e fretes e um de conferência |
+| **ADA** (local) | Worker `scripts/ada-worker.mjs` na máquina local, sem nuvem. Ver `docs/ada.md` | Dúvidas de fatura e CT-e, com evidências e trilha do cálculo |
 
 Análise/estudo fica sempre com o Claude. O script só lista as perguntas do Claude (`--todas` mostra tudo).
 As chaves usadas são as mesmas da Importação IA de tabelas: `OPENAI_API_KEY` e `KIMI_API_KEY` no Vercel. Sem a chave,

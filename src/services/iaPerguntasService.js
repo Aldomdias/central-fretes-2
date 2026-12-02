@@ -11,14 +11,21 @@ export const CATEGORIAS_PERGUNTA = [
   { chave: 'GERAL', label: 'Outro assunto', dicaReferencia: 'Opcional' },
 ];
 
-// Quem atende: Claude (padrao, IA do Aldo de hora em hora) ou o agente da nuvem com OpenAI/Kimi.
+// Quem atende: Claude (padrao, IA do Aldo de hora em hora), o agente da nuvem com OpenAI/Kimi ou a ADA (IA local,
+// worker scripts/ada-worker.mjs, sem custo por pergunta; ver docs/ada.md).
 export const ATENDENTES_IA = [
   { chave: 'CLAUDE', label: 'Claude', descricao: 'Atende tudo: dúvidas, formatação de tabela (inclusive PDF), análises e relatórios.' },
   { chave: 'OPENAI', label: 'OpenAI', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
   { chave: 'KIMI', label: 'Kimi', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
+  { chave: 'ADA', label: 'ADA (local)', descricao: 'IA local, sem custo: dúvidas de fatura e CT-e, com evidências. Responde quando o worker da ADA está ligado.' },
 ];
 // Analise/estudo pede raciocinio sobre a base: fica com o Claude.
-export const atendentesDaCategoria = (categoria) => (categoria === 'ANALISE' ? ATENDENTES_IA.filter((a) => a.chave === 'CLAUDE') : ATENDENTES_IA);
+// Formatar tabela ainda nao esta liberado na ADA.
+export const atendentesDaCategoria = (categoria) => {
+  if (categoria === 'ANALISE') return ATENDENTES_IA.filter((a) => a.chave === 'CLAUDE');
+  return categoria === 'FORMATAR_TABELA' ? ATENDENTES_IA.filter((a) => a.chave !== 'ADA') : ATENDENTES_IA;
+};
+const atendenteValido = (categoria, chave) => (atendentesDaCategoria(categoria).some((a) => a.chave === chave) ? chave : 'CLAUDE');
 export const rotuloAtendente = (chave) => ATENDENTES_IA.find((a) => a.chave === chave)?.label || 'Claude';
 
 export const STATUS_PERGUNTA = {
@@ -105,7 +112,7 @@ export async function criarPergunta({ sessao, categoria, referencia, pergunta, a
     usuario_nome: nome,
     usuario_email: sessao?.email || '',
     categoria: categoria || 'GERAL',
-    atendente: categoria === 'ANALISE' ? 'CLAUDE' : (atendente || 'CLAUDE'),
+    atendente: atendenteValido(categoria, atendente),
     referencia: String(referencia || '').trim() || null,
     pergunta: texto,
     mensagens: [{ autor: 'usuario', nome, texto, em: agora(), anexos }],
@@ -138,7 +145,7 @@ export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [],
   const mensagens = [...(pergunta.mensagens || []), { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos }];
   const { data, error } = await cliente().from('ia_perguntas').update({
     mensagens, qtd_anexos: contarAnexos(mensagens), trabalho: null,
-    ...(atendente ? { atendente: pergunta.categoria === 'ANALISE' ? 'CLAUDE' : atendente } : {}),
+    ...(atendente ? { atendente: atendenteValido(pergunta.categoria, atendente) } : {}),
     status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null, util: null,
   }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);

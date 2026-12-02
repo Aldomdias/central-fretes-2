@@ -1,0 +1,54 @@
+.ada-avatar { display: block; flex: 0 0 auto; overflow: visible; max-width: 100%; }
+.ada-avatar .ada-olho { fill: #38a9ff; filter: drop-shadow(0 0 5px #38a9ff); transform-box: fill-box; transform-origin: center; }
+.ada-avatar .ada-olhos-erro path { fill: none; stroke: #ff5a64; stroke-width: 4; stroke-linecap: round; }
+.ada-avatar .ada-boca { fill: none; stroke: #38a9ff; stroke-width: 3.5; stroke-linecap: round; }
+.ada-avatar .ada-boca-erro { stroke: #ff5a64; }
+.ada-avatar .ada-pontos circle { fill: #38a9ff; }
+.ada-avatar .ada-olhos-erro,
+.ada-avatar .ada-boca-feliz,
+.ada-avatar .ada-boca-erro,
+.ada-avatar .ada-pontos { display: none; }
+
+.ada-resposta .ada-boca-normal, .ada-processando .ada-boca-normal, .ada-erro .ada-boca-normal, .ada-erro .ada-olhos { display: none; }
+.ada-avatar.ada-resposta .ada-boca-feliz, .ada-avatar.ada-processando .ada-pontos,
+.ada-avatar.ada-erro .ada-boca-erro, .ada-avatar.ada-erro .ada-olhos-erro { display: inline; }
+
+.ada-braco-dir { transform-origin: 161px 140px; }
+.ada-resposta .ada-braco-dir { transform: rotate(-135deg); }
+.ada-cabeca { transform-origin: 100px 118px; }
+.ada-antena { transform-box: fill-box; transform-origin: center; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ada-flutua { animation: ada-flutua 4s ease-in-out infinite; }
+  .ada-olho { animation: ada-pisca 4.6s infinite; }
+  .ada-processando .ada-olhos { animation: ada-varre 1.6s ease-in-out infinite; }
+  .ada-processando .ada-antena { animation: ada-pulsa 0.9s ease-in-out infinite; }
+  .ada-processando .ada-pontos circle { animation: ada-ponto 1.2s infinite; }
+  .ada-processando .ada-pontos circle:nth-child(2) { animation-delay: 0.2s; }
+  .ada-processando .ada-pontos circle:nth-child(3) { animation-delay: 0.4s; }
+  .ada-resposta .ada-braco-dir { animation: ada-acena 0.8s ease-in-out 6 both; }
+  .ada-erro .ada-cabeca { animation: ada-nega 0.5s ease-in-out 3; }
+}
+
+@keyframes ada-flutua { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes ada-pisca { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.08); } }
+@keyframes ada-varre { 0%, 100% { transform: translateX(-9px); } 50% { transform: translateX(9px); } }
+@keyframes ada-pulsa { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.5); } }
+@keyframes ada-ponto { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+@keyframes ada-acena { 0%, 100% { transform: rotate(-135deg); } 50% { transform: rotate(-165deg); } }
+@keyframes ada-nega { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-5deg); } 75% { transform: rotate(5deg); } }
+
+.ada-painel { display: flex; align-items: center; gap: 16px; }
+.ada-painel-texto { display: grid; gap: 8px; min-width: 0; flex: 1; font-size: 13px; }
+.ada-balao { position: relative; display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-soft); }
+.ada-balao::before { content: ''; position: absolute; left: -7px; top: 14px; width: 12px; height: 12px; background: inherit; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); transform: rotate(45deg); }
+.ada-balao-abrir { background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.ada-balao-abrir:hover { text-decoration: underline; }
+.ada-balao-fechar { flex: 0 0 auto; width: 28px; height: 28px; margin: -4px -6px -4px 0; padding: 0; background: none; border: 0; color: var(--muted); cursor: pointer; }
+.perguntas-ia-colunas { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.3fr); gap: 14px; align-items: start; }
+.perguntas-ia-campos { display: grid; grid-template-columns: minmax(160px, 220px) minmax(180px, 1fr) minmax(160px, 260px); gap: 10px; align-items: start; }
+@media (max-width: 800px) {
+  .perguntas-ia-colunas, .perguntas-ia-campos { grid-template-columns: minmax(0, 1fr); }
+  .ada-painel { gap: 12px; align-items: flex-start; }
+  .ada-painel .ada-avatar { width: 84px; height: auto; }
+}
