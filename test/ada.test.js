@@ -375,3 +375,35 @@ test('aprende com Claude, Kimi e OpenAI, sempre com a referencia; resposta da eq
   assert.equal(e.autor, 'equipe (Ana)');
   assert.equal(e.receitas.length, 0);
 });
+
+test('quadro: referencias com motivo e aviso de Sim que ficou para a equipe', async () => {
+  const { referenciasAda } = await import('../src/utils/adaConhecimento.js');
+  const b = { resposta: 'r', atendido_por: 'IA (Kimi)', mensagens: [], respondido_em: '2026-12-01T10:00:00Z' };
+  const l = referenciasAda([
+    { ...b, id: 1, numero: 1, status: 'ENCERRADA' }, { ...b, id: 2, numero: 2, status: 'RESPONDIDA' },
+    { ...b, id: 3, numero: 3, status: 'AGUARDANDO_HUMANO', util: true, avaliacao: { precisa_humano: true } },
+    { ...b, id: 4, numero: 4, status: 'RESPONDIDA', util: false }, { ...b, id: 5, numero: 5, status: 'AGUARDANDO_HUMANO' },
+  ]);
+  assert.deepEqual(l.map((x) => [x.numero, x.motivo, x.duvidosa]), [[3, 'Sim', true], [2, 'respondida', false], [1, 'encerrada', false]]);
+});
+
+test('chat: situacao da ADA vem so da fila', async () => {
+  const { situacaoAda } = await import('../src/utils/adaChat.js');
+  const t = Date.parse('2026-12-02T12:00:00Z');
+  const ha = (min) => new Date(t - min * 60000).toISOString();
+  const pend = (id, min) => ({ id, status: 'PENDENTE', criado_em: ha(min), atualizado_em: ha(min) });
+  const analise = (id, min) => ({ id, status: 'EM_ANALISE', criado_em: ha(min), atualizado_em: ha(min), em_analise_desde: ha(min) });
+  assert.equal(situacaoAda([], null, t).tipo, 'livre');
+  assert.equal(situacaoAda([pend('a', 1)], 'a', t).tipo, 'livre');
+  assert.equal(situacaoAda([pend('a', 4)], 'a', t).tipo, 'desligada');
+  assert.deepEqual([situacaoAda([analise('x', 1), pend('a', 9)], 'a', t).tipo, situacaoAda([analise('x', 1), pend('a', 9)], 'a', t).naFrente], ['ocupada', 1]);
+  assert.equal(situacaoAda([analise('x', 8)], 'x', t).tipo, 'demorando');
+  assert.equal(situacaoAda([analise('x', 25)], 'x', t).tipo, 'desligada');
+  assert.equal(situacaoAda([{ ...analise('h', 500), status: 'EM_ANDAMENTO', atendido_por: 'Maria' }], null, t).tipo, 'livre');
+});
+
+test('aviso: avaliar resposta antiga nao reacende o balao', () => {
+  const agora = Date.parse('2026-12-02T12:00:00Z');
+  const p = { id: 'a', numero: 1, atendente: 'ADA', atendido_por: 'IA (ADA)', status: 'RESPONDIDA', respondido_em: '2026-11-20T12:00:00Z', atualizado_em: '2026-12-02T11:59:00Z' };
+  assert.equal(eventosAda([p], agora).length, 0);
+});

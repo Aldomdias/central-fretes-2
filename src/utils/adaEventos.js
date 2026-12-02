@@ -15,6 +15,7 @@ export function eventosAda(perguntas = [], agora = Date.now()) {
     if (agora - atualizado > RECENTE_MS) return null;
     if (p.status === 'ERRO') return { ...base, tipo: 'erro', id: `${p.id}:E:${atualizado}`, texto: `Não consegui responder a pergunta #${p.numero}.` };
     if (!/\bADA\b/.test(String(p.atendido_por || ''))) return null;
+    if (p.respondido_em && agora - Date.parse(p.respondido_em) > RECENTE_MS) return null; // avaliar uma resposta antiga nao reacende o aviso
     if (p.status === 'RESPONDIDA') return { ...base, tipo: 'resposta', id: `${p.id}:R:${p.respondido_em || ''}`, texto: `Respondi a pergunta #${p.numero}.` };
     if (p.status === 'AGUARDANDO_HUMANO') return { ...base, tipo: 'resposta', id: `${p.id}:H:${p.respondido_em || ''}`, texto: `Respondi a pergunta #${p.numero}, e ela precisa da equipe.` };
     return null;

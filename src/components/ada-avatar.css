@@ -89,3 +89,22 @@
 @media (max-width: 800px) {
   .perguntas-ia-colunas, .perguntas-ia-campos { grid-template-columns: minmax(0, 1fr); }
 }
+.ada-chat { position: fixed; right: 16px; bottom: 64px; z-index: 9998; display: flex; flex-direction: column; width: min(420px, calc(100vw - 32px)); height: min(620px, calc(100vh - 88px)); border: 1px solid var(--border); border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: 0 16px 48px rgba(11, 18, 32, 0.28); overflow: hidden; }
+.ada-chat[hidden] { display: none; }
+.ada-chat-topo { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.ada-chat-topo h2 { margin: 0; font-size: 15px; }
+.ada-chat-topo .ada-chat-fechar { margin-left: auto; width: 32px; height: 32px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+.ada-chat-barra { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.ada-chat-barra button { flex: 0 0 auto; width: auto; white-space: nowrap; padding-inline: 10px; }
+.ada-chat-barra select { flex: 1 1 auto; min-width: 0; }
+.ada-chat-situacao { padding: 8px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.ada-chat-situacao.alerta { color: #c05621; }
+.ada-chat-corpo { flex: 1 1 auto; overflow: auto; padding: 12px; overscroll-behavior: contain; }
+.ada-chat-corpo textarea { width: 100%; min-height: 60px; box-sizing: border-box; }
+.ada-chat-novo { display: grid; gap: 10px; font-size: 13px; }
+.ada-chat-msg { max-width: 92%; overflow-wrap: anywhere; }
+.ada-chat-msg-usuario { justify-self: end; }
+.ada-chat button:focus-visible, .ada-corpo:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+@media (max-width: 800px) {
+  .ada-chat { left: 8px; right: 8px; top: 8px; bottom: 8px; width: auto; height: auto; }
+}

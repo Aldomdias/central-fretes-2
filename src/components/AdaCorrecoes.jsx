@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { decidirCorrecaoAda, listarLicoesAda } from '../services/iaPerguntasService';
+import { avaliarResposta, decidirCorrecaoAda, listarLicoesAda, listarReferenciasAda } from '../services/iaPerguntasService';
 import { correcoesPendentes, EM_CURSO } from '../utils/adaCorrecoes';
 
 const ROTULO = { PENDENTE: 'aguardando a gestão', APROVADA: 'aprovada', RECUSADA: 'recusada' };
@@ -30,23 +30,28 @@ export function LicoesAda({ sessao, versao, onMudou, onAbrir }) {
   const pendentes = correcoesPendentes(versao);
   const [aberto, setAberto] = useState(false);
   const [licoes, setLicoes] = useState([]);
+  const [referencias, setReferencias] = useState([]);
   const [erro, setErro] = useState('');
   const [ocupado, setOcupado] = useState(false);
-  const carregar = useCallback(() => listarLicoesAda().then((l) => { setLicoes(l); setErro(''); }).catch((e) => setErro(e.message)), []);
+  const carregar = useCallback(() => Promise.all([listarLicoesAda(), listarReferenciasAda()]).then(([l, r]) => { setLicoes(l); setReferencias(r); setErro(''); }).catch((e) => setErro(e.message)), []);
   useEffect(() => { if (aberto) carregar(); }, [aberto, versao, carregar]);
-  const desfazer = async (l) => {
+  const agir = async (acao) => {
     setOcupado(true);
     try {
-      await decidirCorrecaoAda({ pergunta: l.pergunta, indice: l.indice, em: l.pergunta.mensagens[l.indice].em, sessao, estado: 'RECUSADA' });
+      await acao();
       await carregar();
       onMudou?.();
     } catch (e) { setErro(e.message); } finally { setOcupado(false); }
   };
+  const desfazer = (l) => agir(() => decidirCorrecaoAda({ pergunta: l.pergunta, indice: l.indice, em: l.pergunta.mensagens[l.indice].em, sessao, estado: 'RECUSADA' }));
+  const retirar = (r) => agir(() => avaliarResposta({ pergunta: r, util: false }));
+  const dia = (v) => v.split('-').reverse().join('/');
+  const duvidosas = referencias.filter((r) => r.duvidosa).length;
   return (
     <div className="panel-card" style={{ display: 'grid', gap: 8 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <div className="panel-title" style={{ margin: 0 }}>O que a ADA aprendeu</div>
-        <button type="button" className="btn-secondary" onClick={() => setAberto((v) => !v)}>{aberto ? 'Ocultar' : 'Ver correções aprovadas'}</button>
+        <button type="button" className="btn-secondary" onClick={() => setAberto((v) => !v)}>{aberto ? 'Ocultar' : 'Ver o que ela aprendeu'}</button>
       </div>
       {pendentes.length > 0 && (
         <div style={caixa}>
@@ -55,7 +60,31 @@ export function LicoesAda({ sessao, versao, onMudou, onAbrir }) {
         </div>
       )}
       {erro && <div style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
-      {aberto && !erro && !licoes.length && <div style={{ fontSize: 13 }}>Nenhuma correção aprovada ainda.</div>}
+      {aberto && (
+        <>
+          <strong style={{ fontSize: 13 }}>Respostas de referência ({referencias.length})</strong>
+          <div style={caixa}>
+            Respostas que a ADA pode citar em perguntas parecidas. Retirar muda a avaliação para “Não”; dá para voltar na própria pergunta.
+            {duvidosas > 0 && <span style={{ color: '#c05621' }}>⚠ {duvidosas} com “Sim” ficaram para a equipe: confira se resolveram.</span>}
+          </div>
+          {!erro && !referencias.length && <div style={{ fontSize: 13 }}>Nenhuma resposta de referência.</div>}
+          <div style={{ display: 'grid', gap: 8, maxHeight: 360, overflow: 'auto' }}>
+            {referencias.map((r) => (
+              <div key={r.id} style={{ borderTop: '1px solid var(--border)', paddingTop: 8, fontSize: 13 }}>
+                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.pergunta}</div>
+                <div style={caixa}>
+                  <button type="button" className="btn-link" onClick={() => onAbrir(r.id)}>#{r.numero}</button>
+                  <span>{r.autor} · {r.em ? dia(r.em) : '-'} · motivo: {r.motivo}</span>
+                  {r.duvidosa && <span style={{ color: '#c05621' }}>⚠ com “Sim”, mas ficou para a equipe</span>}
+                  <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => retirar(r)} aria-label={`Retirar a resposta ${r.numero}`}>Retirar</button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <strong style={{ fontSize: 13 }}>Correções aprovadas ({licoes.length})</strong>
+          {!erro && !licoes.length && <div style={{ fontSize: 13 }}>Nenhuma correção aprovada ainda.</div>}
+        </>
+      )}
       {aberto && licoes.map((l) => (
         <div key={`${l.pergunta.id}-${l.indice}`} style={{ borderTop: '1px solid var(--border)', paddingTop: 8, fontSize: 13 }}>
           <div style={{ whiteSpace: 'pre-wrap' }}>{l.texto}</div>

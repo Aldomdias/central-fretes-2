@@ -70,6 +70,7 @@ import { assinarManutencao } from './services/manutencaoService';
 import ManutencaoOverlay from './components/ManutencaoOverlay';
 import SupabaseStatusBanner from './components/SupabaseStatusBanner';
 import MinhaAreaTrabalhoPage from './pages/MinhaAreaTrabalhoPage';
+import AdaGlobal from './components/AdaGlobal';
 import MenuRapido from './components/MenuRapido';
 import { aplicarPreferenciasInterface, carregarPreferenciasInterface, salvarPreferenciasInterface } from './utils/preferenciasInterface';
 
@@ -100,6 +101,7 @@ export default function App() {
   // Painel geral antigo (Central de importacoes etc.) continua acessivel pela Minha Area de Trabalho.
   const [painelGeralAberto, setPainelGeralAberto] = useState(false);
   const [menuRapidoAberto, setMenuRapidoAberto] = useState(false);
+  const [perguntaIaAberta, setPerguntaIaAberta] = useState(null); // aberta pelo chat da ADA
   const abrirMenuRapido = useCallback(() => setMenuRapidoAberto(true), []);
   const fecharMenuRapido = useCallback(() => setMenuRapidoAberto(false), []);
   const [preferenciasInterface, setPreferenciasInterface] = useState(() => carregarPreferenciasInterface(sessao));
@@ -309,7 +311,7 @@ export default function App() {
     'autorizacoes-suprimentos': <AutorizacoesTransportePage canal="SUPRIMENTOS" />,
     'gestao-contratos': <GestaoContratosPage sessao={sessao} />,
     robos: <RobosPage />,
-    'perguntas-ia': <PerguntasIaPage sessao={sessao} />,
+    'perguntas-ia': <PerguntasIaPage sessao={sessao} abrir={perguntaIaAberta} />,
     'alertas-cte-valor': <AlertasCteValorPage sessao={sessao} />,
     'consulta-tracking': <ConsultaTrackingPage />,
     'painel-black': <PainelBlackPage />,
@@ -359,6 +361,8 @@ export default function App() {
         onFechar={fecharMenuRapido}
       />
       <AtalhosFlutuantesToggle />
+      {/* ADA em todas as telas: por enquanto so Gestao. Os demais seguem com ela em Perguntas para a IA. */}
+      {sessao.perfil === 'GESTAO' && <AdaGlobal key={sessao.id} sessao={sessao} onVerNaTela={(id) => { setPerguntaIaAberta({ id }); mudarPagina('perguntas-ia'); }} />}
       <IbgeRapidoModal />
       <ChamadoRapidoModal sessao={sessao} paginaAtual={paginaAtual} />
       {(usuarioTemAcesso(sessao, 'cte') || usuarioTemAcesso(sessao, 'auditoria-cte')) && <CteRapidoModal onRecalcular={usuarioTemAcesso(sessao, 'auditoria-cte') ? () => mudarPagina('auditoria-cte') : undefined} />}

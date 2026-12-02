@@ -1,4 +1,5 @@
 import { decidirCorrecao, EM_CURSO, licoesAprovadas, novaCorrecao, respondidaPorIa } from '../utils/adaCorrecoes.js';
+import { referenciasAda } from '../utils/adaConhecimento.js';
 import { conferenciaGravada, ehTarefaConferencia, gravarConferencia, janelaDaPergunta, lerListaFaturas } from '../utils/conferenciaFaturasEmail.js';
 import { getSupabaseClient } from '../lib/supabaseClient';
 
@@ -143,7 +144,7 @@ export async function listarPerguntasDoConviteFracionado(conviteId) {
 
 // Usuario (ou a equipe) replica, questiona a resposta ou pede mais: reabre (mesmo encerrada) e volta para a fila da IA
 // com a conversa inteira.
-export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null, correcao = false }) {
+export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null, correcao = false, soSePendente = false }) {
   const conteudo = String(texto || '').trim();
   if (!conteudo) throw new Error('Escreva a mensagem.');
   const anexos = await enviarAnexos(arquivos);
@@ -152,12 +153,16 @@ export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [],
   const nova = { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos };
   if (correcao && respondidaPorIa(atual)) nova.correcao = novaCorrecao(atual);
   const mensagens = [...(atual.mensagens || []), nova];
-  const { data, error } = await cliente().from('ia_perguntas').update({
+  let gravacao = cliente().from('ia_perguntas').update({
     mensagens, qtd_anexos: contarAnexos(mensagens), trabalho: null,
     ...(atendente ? { atendente: atendenteValido(pergunta.categoria, atendente) } : {}),
     status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null, util: null,
-  }).eq('id', pergunta.id).select('*').single();
+  }).eq('id', pergunta.id);
+  // Passar adiante o que a ADA ainda nao pegou: se ela pegou no meio tempo, nao atropela.
+  if (soSePendente) gravacao = gravacao.eq('status', 'PENDENTE').eq('atendente', 'ADA');
+  const { data, error } = await gravacao.select('*').maybeSingle();
   if (error) throw erroAmigavel(error);
+  if (!data) throw new Error(soSePendente ? 'A ADA acabou de pegar esta pergunta. Aguarde a resposta dela.' : 'Pergunta não encontrada.');
   acionarAgenteNuvem(data);
   return data;
 }
@@ -241,6 +246,38 @@ export async function listarLicoesAda() {
     .contains('mensagens', JSON.stringify([{ correcao: { estado: 'APROVADA' } }])).order('criado_em', { ascending: false }).limit(500);
   if (error) throw erroAmigavel(error);
   return licoesAprovadas(data || []);
+}
+
+// Respostas que a ADA usa como referencia hoje (mesma leitura do worker).
+export async function listarReferenciasAda() {
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('id,numero,categoria,referencia,pergunta,resposta,avaliacao,mensagens,status,util,atendido_por,respondido_em,atualizado_em')
+    .not('resposta', 'is', null).order('criado_em', { ascending: false }).limit(1000);
+  if (error) throw erroAmigavel(error);
+  return referenciasAda(data || []);
+}
+
+// Chat da ADA: leitura leve (sem conversa e sem consultas) para as telas todas.
+export async function resumoPerguntasChat({ sessao, limite = 40 }) {
+  if (!sessao?.id) return [];
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('id,numero,categoria,pergunta,atendente,atendido_por,status,criado_em,atualizado_em,em_analise_desde,respondido_em')
+    .eq('usuario_id', String(sessao.id)).order('atualizado_em', { ascending: false }).limit(limite);
+  if (error) throw erroAmigavel(error);
+  return data || [];
+}
+
+export async function filaAda() {
+  const { data, error } = await cliente().from('ia_perguntas').select('id,status,criado_em,atualizado_em,em_analise_desde,atendido_por')
+    .eq('atendente', 'ADA').in('status', EM_CURSO).order('criado_em', { ascending: true }).limit(50);
+  if (error) throw erroAmigavel(error);
+  return data || [];
+}
+
+export async function buscarPergunta(id) {
+  const { data, error } = await cliente().from('ia_perguntas').select('*').eq('id', id).single();
+  if (error) throw erroAmigavel(error);
+  return data;
 }
 
 export async function avaliarResposta({ pergunta, util }) {

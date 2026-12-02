@@ -1,5 +1,7 @@
 // Base de conhecimento da ADA: perguntas ja respondidas (Claude, OpenAI, Kimi e equipe), por similaridade de texto
 // (BM25). Sem treino e sem modelo de embeddings: a base e relida da fila a cada pergunta.
+import { perguntaServeDeBase, quemRespondeu } from '../../src/utils/adaConhecimento.js';
+
 const PARADAS = new Set('a o os as um uma de da do das dos e em no na nos nas por para com que se esta este essa esse isso foi sao ser tem ao aos qual quais como ou mais meu minha me ja nao sim favor consegue preciso quero gostaria informar verificar'.split(' '));
 
 export const normalizar = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -9,19 +11,7 @@ export function termos(texto) {
     .map((t) => (t.length > 4 && /[a-z]s$/.test(t) ? t.slice(0, -1) : t));
 }
 
-// Vira conhecimento sozinha quando respondida ou encerrada; so o "Nao" tira. Nao entra o que ficou para a equipe resolver.
-// Excecao: resposta da propria ADA so com "Sim", para ela nao aprender com os proprios erros.
-export function perguntaServeDeBase(p) {
-  if (!p || p.util === false || !String(p.resposta || '').trim()) return false;
-  if (/\bADA\b/.test(String(p.atendido_por || '')) && p.util !== true) return false;
-  return p.util === true || p.status === 'ENCERRADA' || (p.status === 'RESPONDIDA' && !p.avaliacao?.precisa_humano);
-}
-
-export function quemRespondeu(p) {
-  const msg = [...(p.mensagens || [])].reverse().find((m) => m.autor !== 'usuario' && m.tipo !== 'andamento');
-  if (msg?.autor === 'humano') return `equipe (${msg.nome || '-'})`;
-  return msg?.nome || p.atendido_por || 'IA';
-}
+export { perguntaServeDeBase, quemRespondeu };
 
 // Quem pergunta so recebe conhecimento do que ja pode ver na tela: GESTAO ve todas; os demais, as proprias.
 export function podeVer(p, solicitante) {

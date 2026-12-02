@@ -1,112 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  avaliarResposta,
-  atendentesDaCategoria,
   CATEGORIAS_PERGUNTA,
   consumoIaMes,
   rotuloAtendente,
   criarPergunta,
-  encerrarPergunta,
   listarPerguntas,
-  marcarEmAndamento,
   processarAgora,
-  reenviarParaIa,
-  replicarPergunta,
-  responderComoEquipe,
   STATUS_PERGUNTA,
   ultimaRodadaIa,
-  urlAnexo,
 } from '../services/iaPerguntasService';
-import { CorrecaoMensagem, LicoesAda } from '../components/AdaCorrecoes';
-import { pareceCorrecao, respondidaPorIa } from '../utils/adaCorrecoes';
-import AdaEnviarTabela from '../components/AdaEnviarTabela';
+import { LicoesAda } from '../components/AdaCorrecoes';
+import { dataHora, DetalhePergunta, estilos, Selo, SeletorArquivos, SeletorAtendente } from '../components/PerguntaDetalhe';
 import AdaPainel from '../components/AdaPainel';
-
-const GERAR_TABELA = 'A ADA fez a triagem. Gere a tabela no modelo Verum seguindo as respostas desta conversa e não suponha o que não foi informado.';
-const PASSAR_ADIANTE = 'A ADA não resolveu. Releia a conversa inteira e responda por completo o que foi pedido, consultando o sistema.';
-const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
-
-function proximaPassagem() {
-  const d = new Date();
-  d.setMinutes(5, 0, 0);
-  if (d.getTime() <= Date.now()) d.setHours(d.getHours() + 1);
-  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-}
-
-const estilos = {
-  selo: (cor) => ({ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, color: '#fff', background: cor }),
-  bolha: (autor) => ({
-    padding: '10px 12px',
-    borderRadius: 10,
-    whiteSpace: 'pre-wrap',
-    lineHeight: 1.45,
-    fontSize: 13,
-    border: '1px solid var(--border)',
-    background: autor === 'usuario' ? 'var(--panel-soft)' : 'var(--panel)',
-    borderLeft: autor === 'ia' ? '4px solid var(--brand)' : autor === 'humano' ? '4px solid #2f855a' : '1px solid var(--border)',
-  }),
-  meta: { fontSize: 11, color: 'var(--muted)', marginBottom: 4 },
-  linha: (ativa) => ({ cursor: 'pointer', background: ativa ? 'var(--panel-soft)' : undefined }),
-};
-
-const tamanho = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((b || 0) / 1024))} KB`);
-
-function ListaAnexos({ anexos }) {
-  if (!Array.isArray(anexos) || !anexos.length) return null;
-  return (
-    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-      {anexos.map((a) => (
-        <a
-          key={a.path || a.nome}
-          href={urlAnexo(a)}
-          target="_blank"
-          rel="noreferrer"
-          download={a.nome}
-          style={{ fontSize: 12, padding: '4px 8px', border: '1px solid var(--border)', borderRadius: 6, textDecoration: 'none', color: 'var(--brand)', background: 'var(--panel)' }}
-        >
-          📎 {a.nome} <span style={{ color: 'var(--muted)' }}>({tamanho(a.tamanho)})</span>
-        </a>
-      ))}
-    </div>
-  );
-}
-
-function SeletorArquivos({ arquivos, onChange, rotulo = 'Anexar arquivos' }) {
-  return (
-    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
-      <label className="btn-secondary" style={{ cursor: 'pointer' }}>
-        {rotulo}
-        <input
-          type="file"
-          multiple
-          style={{ display: 'none' }}
-          onChange={(e) => { onChange([...arquivos, ...Array.from(e.target.files || [])]); e.target.value = ''; }}
-        />
-      </label>
-      {arquivos.map((f, i) => (
-        // eslint-disable-next-line react/no-array-index-key
-        <span key={i} style={{ padding: '2px 6px', border: '1px solid var(--border)', borderRadius: 6 }}>
-          {f.name} ({tamanho(f.size)})
-          <button type="button" className="btn-link" onClick={() => onChange(arquivos.filter((_, j) => j !== i))} aria-label={`Remover ${f.name}`}> ✕</button>
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function SeletorAtendente({ categoria, valor, onChange, rotulo = 'Quem atende' }) {
-  const opcoes = atendentesDaCategoria(categoria);
-  const atual = opcoes.some((o) => o.chave === valor) ? valor : 'CLAUDE';
-  return (
-    <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
-      {rotulo}
-      <select value={atual} onChange={(e) => onChange(e.target.value)} title={opcoes.find((o) => o.chave === atual)?.descricao}>
-        {opcoes.map((o) => <option key={o.chave} value={o.chave}>{o.label}</option>)}
-      </select>
-      <span style={{ color: 'var(--muted)' }}>{opcoes.find((o) => o.chave === atual)?.descricao}</span>
-    </label>
-  );
-}
 
 // Paineis de uso/saldo de cada provedor (o valor real cobrado fica la).
 const PAINEIS_PROVEDOR = {
@@ -241,11 +146,6 @@ function CardConsumoIa() {
   );
 }
 
-function Selo({ status }) {
-  const s = STATUS_PERGUNTA[status] || { label: status, cor: '#718096' };
-  return <span style={estilos.selo(s.cor)}>{s.label}</span>;
-}
-
 function NovaPergunta({ sessao, onCriada }) {
   const [categoria, setCategoria] = useState('FATURA');
   const [atendente, setAtendente] = useState('CLAUDE');
@@ -318,164 +218,7 @@ function NovaPergunta({ sessao, onCriada }) {
   );
 }
 
-function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
-  const [texto, setTexto] = useState('');
-  const [arquivos, setArquivos] = useState([]);
-  const [atendente, setAtendente] = useState(pergunta.atendente || 'CLAUDE');
-  const [ocupado, setOcupado] = useState(false);
-  const [erro, setErro] = useState('');
-  const dono = String(pergunta.usuario_id || '') === String(sessao?.id || '');
-  const mensagens = pergunta.mensagens?.length ? pergunta.mensagens : [{ autor: 'usuario', nome: pergunta.usuario_nome, texto: pergunta.pergunta, em: pergunta.criado_em }];
-  const av = pergunta.avaliacao || {};
-  // Ja respondida/encerrada: escrever de novo reabre a solicitacao e devolve para a IA.
-  const reabrir = ['RESPONDIDA', 'ENCERRADA', 'AGUARDANDO_HUMANO', 'ERRO'].includes(pergunta.status);
-
-  // Marcada sozinha quando o texto parece correcao; a pessoa pode mudar.
-  const [correcaoManual, setCorrecaoManual] = useState(null);
-  const temResposta = respondidaPorIa(pergunta);
-  const correcao = temResposta && (correcaoManual ?? pareceCorrecao(texto));
-
-  const executar = async (acao) => {
-    setOcupado(true);
-    setErro('');
-    try {
-      const atual = await acao();
-      setTexto('');
-      setCorrecaoManual(null);
-      setArquivos([]);
-      onAtualizada(atual);
-    } catch (err) {
-      setErro(err.message);
-    } finally {
-      setOcupado(false);
-    }
-  };
-
-  return (
-    <div className="panel-card" style={{ display: 'grid', gap: 12 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-        <div className="panel-title" style={{ margin: 0 }}>
-          #{pergunta.numero} · {CATEGORIAS_PERGUNTA.find((c) => c.chave === pergunta.categoria)?.label || pergunta.categoria}
-          {pergunta.referencia ? ` · ${pergunta.referencia}` : ''}
-        </div>
-        <span style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, color: 'var(--muted)' }}>
-          {pergunta.origem?.tipo === 'FRACIONADO_PORTAL' && <span title="O resultado aparece também no Portal de tabelas fracionado">Origem: Portal fracionado ·</span>}
-          Atendente: {rotuloAtendente(pergunta.atendente)}
-          <Selo status={pergunta.status} />
-        </span>
-      </div>
-
-      <div style={{ display: 'grid', gap: 8 }}>
-        {mensagens.map((m, i) => (
-          // eslint-disable-next-line react/no-array-index-key
-          <div key={i}>
-            <div style={estilos.meta}>
-              {m.autor === 'ia' ? (m.nome || 'IA') : m.autor === 'humano' ? `Equipe · ${m.nome || ''}` : (m.nome || 'Usuário')} · {dataHora(m.em)}
-            </div>
-            <div style={m.tipo === 'andamento' ? { ...estilos.bolha(m.autor), borderLeft: '4px solid #6b46c1' } : estilos.bolha(m.autor)}>
-              {m.tipo === 'andamento' && <strong style={{ color: '#6b46c1' }}>⏳ Em andamento · </strong>}
-              {m.texto}
-              <ListaAnexos anexos={m.anexos} />
-              <CorrecaoMensagem pergunta={pergunta} mensagem={m} indice={i} sessao={sessao} ocupado={ocupado} executar={executar} />
-            </div>
-          </div>
-        ))}
-        {['PENDENTE', 'EM_ANALISE'].includes(pergunta.status) && (
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-            {pergunta.status === 'EM_ANALISE' ? 'A IA está trabalhando nesta solicitação.' : (pergunta.atendente === 'ADA' ? 'Na fila da ADA: responde em poucos minutos com o worker ligado.' : `Na fila da IA — próxima passagem por volta de ${proximaPassagem()}.`)}
-          </div>
-        )}
-        {pergunta.status === 'EM_ANDAMENTO' && (
-          <div style={{ fontSize: 12, color: '#6b46c1' }}>
-            Em andamento desde {dataHora(pergunta.em_analise_desde)}{pergunta.atendido_por ? ` · ${pergunta.atendido_por}` : ''}. A resposta aparece aqui quando concluir.
-          </div>
-        )}
-        {pergunta.status === 'ERRO' && <div style={{ fontSize: 12, color: '#c53030' }}>A IA não conseguiu responder: {pergunta.erro}</div>}
-      </div>
-
-      {(dono || equipe) && <AdaEnviarTabela pergunta={pergunta} sessao={sessao} />}
-
-      {equipe && pergunta.avaliacao && (
-        <div style={{ fontSize: 12, border: '1px dashed var(--border)', borderRadius: 8, padding: 10, display: 'grid', gap: 4 }}>
-          <strong>Avaliação da IA</strong>
-          <span>Tipo: {av.tipo || '-'} · Prioridade: {av.prioridade || '-'} · Precisa da equipe: {av.precisa_humano ? 'sim' : 'não'}</span>
-          {av.resumo && <span>Resumo: {av.resumo}</span>}
-          {av.acao_sugerida && <span>Ação sugerida: {av.acao_sugerida}</span>}
-          {Array.isArray(pergunta.consultas) && pergunta.consultas.length > 0 && (
-            <details>
-              <summary>{pergunta.consultas.length} consulta(s) feitas · {pergunta.tokens || 0} tokens · {pergunta.modelo || ''}</summary>
-              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                {pergunta.consultas.map((c, i) => (
-                  // eslint-disable-next-line react/no-array-index-key
-                  <li key={i}><code>{c.ferramenta}</code> {JSON.stringify(c.args)}{c.erro ? ` — erro: ${c.erro}` : ''}</li>
-                ))}
-              </ul>
-            </details>
-          )}
-        </div>
-      )}
-
-      {pergunta.respondido_em && (dono || equipe) && pergunta.util == null && (
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-          A resposta ajudou?{pergunta.atendente !== 'ADA' ? ' (Sem avaliação, ensina a ADA; com Não, deixa de ensinar)' : ''}
-          <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: true }))}>Sim</button>
-          <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: false }))}>Não</button>
-        </div>
-      )}
-      {pergunta.util != null && <div style={{ fontSize: 12, color: 'var(--muted)' }}>Avaliação: {pergunta.util ? 'ajudou' : 'não ajudou'}{(dono || equipe) && <button type="button" className="btn-link" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: !pergunta.util }))}> Mudar para {pergunta.util ? '“Não”' : '“Sim”'}</button>}</div>}
-
-      {(dono || equipe) && (
-        <div style={{ display: 'grid', gap: 8 }}>
-          {reabrir && (
-            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-              Quer questionar a resposta ou pedir mais alguma coisa? Escreva abaixo (pode anexar arquivos): a solicitação é reaberta e volta para a IA com toda a conversa.
-            </div>
-          )}
-          <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={reabrir ? 'Novo questionamento ou complemento...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
-          {temResposta && texto.trim() && (
-            <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
-              <input type="checkbox" checked={correcao} onChange={(e) => setCorrecaoManual(e.target.checked)} />
-              É uma correção: ensinar a ADA para os próximos casos (vale depois da aprovação da gestão)
-            </label>
-          )}
-          <SeletorArquivos arquivos={arquivos} onChange={setArquivos} />
-          <div style={{ maxWidth: 320 }}>
-            <SeletorAtendente categoria={pergunta.categoria} valor={atendente} onChange={setAtendente} rotulo="Enviar para" />
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos, atendente, correcao }))}>
-              {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
-            </button>
-            {pergunta.atendente === 'ADA' && reabrir && [['OPENAI', 'OpenAI'], ['KIMI', 'Kimi'], ['CLAUDE', 'Claude']].map(([chave, nome]) => (
-              <button key={chave} type="button" className="btn-secondary" disabled={ocupado} title={`Envia a conversa inteira para ${nome}. A resposta ensina a ADA, a menos que seja avaliada com Não.`} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: chave, correcao: Boolean(texto.trim()) && correcao, texto: [texto.trim(), pergunta.categoria === 'FORMATAR_TABELA' ? GERAR_TABELA : PASSAR_ADIANTE].filter(Boolean).join('\n\n') }))}>
-                {pergunta.categoria === 'FORMATAR_TABELA' ? 'Gerar a tabela com' : 'Não resolveu: passar para'} {nome}
-              </button>
-            ))}
-            {equipe && (
-              <button type="button" className="btn-secondary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto, arquivos }))}>
-                Responder como equipe e encerrar
-              </button>
-            )}
-            {equipe && !['EM_ANDAMENTO', 'ENCERRADA'].includes(pergunta.status) && (
-              <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => marcarEmAndamento({ pergunta, sessao, texto }))} title="Avisa o solicitante que já começou (usa o texto digitado, se houver)">
-                Marcar em andamento
-              </button>
-            )}
-            {equipe && ['ERRO', 'AGUARDANDO_HUMANO', 'RESPONDIDA'].includes(pergunta.status) && (
-              <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => reenviarParaIa({ pergunta }))}>Reenviar para a IA</button>
-            )}
-            {pergunta.status !== 'ENCERRADA' && (
-              <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => encerrarPergunta({ pergunta }))}>Encerrar</button>
-            )}
-          </div>
-        </div>
-      )}
-      {erro && <div style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
-    </div>
-  );
-}
-
-export default function PerguntasIaPage({ sessao }) {
+export default function PerguntasIaPage({ sessao, abrir = null }) {
   const equipe = sessao?.perfil === 'GESTAO';
   const [todas, setTodas] = useState(equipe);
   const [filtroStatus, setFiltroStatus] = useState('');
@@ -486,6 +229,9 @@ export default function PerguntasIaPage({ sessao }) {
   const [rodada, setRodada] = useState(null);
   const [processando, setProcessando] = useState(false);
   const [aviso, setAviso] = useState('');
+
+  // Pergunta aberta pelo chat da ADA (App.jsx).
+  useEffect(() => { if (abrir?.id) setSelecionadaId(abrir.id); }, [abrir]);
 
   const carregar = useCallback(async () => {
     setCarregando(true);
@@ -556,7 +302,8 @@ export default function PerguntasIaPage({ sessao }) {
       {equipe && <CardConsumoIa />}
       {equipe && <LicoesAda sessao={sessao} versao={perguntas} onMudou={carregar} onAbrir={setSelecionadaId} />}
 
-      <AdaPainel perguntas={perguntas} onAbrir={setSelecionadaId} />
+      {/* Gestão usa a ADA global (App.jsx); aqui ela duplicaria. */}
+      {!equipe && <AdaPainel perguntas={perguntas} onAbrir={setSelecionadaId} />}
 
       <NovaPergunta sessao={sessao} onCriada={atualizarLocal} />
 

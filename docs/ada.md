@@ -104,6 +104,16 @@ Em "Formatar tabela", a ADA lê a planilha anexada e responde em segundos, **sem
 Não converte, não gera arquivo e não grava no cadastro. PDF, imagem, arquivo acima de 40 MB e proposta em blocos de texto ela
 não lê: pede a planilha ou passa para outra IA. Planilha com mais de 60 mil linhas é lida em parte, e ela avisa.
 
+## Chat em todas as telas (só Gestão)
+
+`AdaGlobal.jsx`, montado uma vez em `App.jsx`. Clique no robô ou **Alt+A** abre e fecha; Esc fecha. Usa a mesma fila `ia_perguntas`, sem rota nem
+acesso novo: histórico das próprias conversas, anexos, Sim/Não, correções e passar para OpenAI, Kimi ou Claude, sempre por clique. Os avisos do
+robô passam a ser só das conversas da própria pessoa. Os demais perfis seguem com a ADA em Perguntas para a IA.
+
+A ADA não publica sinal de vida: desligada (fila parada há 3 min), demorando (6 min) e posição na fila são deduzidas da fila (`src/utils/adaChat.js`).
+Com a fila vazia não dá para saber se ela está ligada, e o chat diz apenas que ela depende do computador. Pergunta na fila pode ser passada adiante;
+se a ADA pegar no mesmo instante, a passagem é recusada. O robô não para sobre controles e some enquanto o chat está aberto.
+
 ## Como responde
 
 1. Lê a última mensagem e extrai chave, CT-e ou fatura. Sem nada nela, usa a referência e as mensagens anteriores. Limite de 6 por resposta.
@@ -133,6 +143,9 @@ da própria ADA só entra se alguém marcar como útil. A busca é por similarid
 
 Um caso antigo pode estar vencido. Exemplo real: a pergunta #5 diz que a Ferreira calculava sem ICMS, e em 02/12 o CT-e 7118 já sai com
 ICMS. Por isso os dados atuais definem o diagnóstico, e o caso antigo é só referência.
+
+O quadro **O que a ADA aprendeu** (gestão) lista essas respostas com autor, data e motivo (Sim, encerrada ou respondida) e permite retirar, o que muda
+a avaliação para "Não". Sinaliza as que têm "Sim" mas ficaram para a equipe. A regra é uma só para o quadro e o worker (`src/utils/adaConhecimento.js`).
 
 ### Correções da conversa
 

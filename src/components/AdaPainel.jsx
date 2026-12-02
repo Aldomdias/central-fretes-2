@@ -15,14 +15,30 @@ const sortear = (min, max) => min + Math.random() * Math.max(0, max - min);
 const semMovimento = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const digitando = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
 
+const CONTROLES = 'button,a,input,select,textarea,label,summary,[role="button"],[role="tab"],[contenteditable="true"]';
+// Ha controle da tela embaixo do robo se ele ficar neste retangulo?
+function cobreControle(x, y, largura, altura, eu) {
+  for (let px = x + 4; px <= x + largura; px += 16) {
+    for (let py = y + 4; py <= y + altura; py += 16) {
+      for (const el of document.elementsFromPoint(px, py)) {
+        if (eu?.contains(el)) continue;
+        if (el.closest(CONTROLES) || window.getComputedStyle(el).cursor === 'pointer') return true;
+      }
+    }
+  }
+  return false;
+}
+
 // ADA solta na tela: anda, voa baixo, para e olha em volta. Da para arrastar, clicar e guardar.
 // Os avisos do balao continuam vindo so do que esta gravado nas perguntas.
-export default function AdaPainel({ perguntas, onAbrir }) {
+// onFalar (ADA global, em todas as telas): clicar abre o chat; ela anda pouco e nao para em cima de controle.
+export default function AdaPainel({ perguntas, onAbrir, onFalar = null, oculta = false }) {
+  const global = Boolean(onFalar);
   const [dispensados, setDispensados] = useState(() => ler(CHAVE, []));
   const [guardada, setGuardada] = useState(() => ler(CHAVE_GUARDADA, false) === true);
   const [falando, setFalando] = useState(false); // apresentacao, ao clicar sem aviso
   const { estado, balao } = useMemo(() => estadoAda(eventosAda(perguntas), new Set(dispensados)), [perguntas, dispensados]);
-  const tamanho = window.innerWidth < 800 ? 64 : 92;
+  const tamanho = global || window.innerWidth < 800 ? 64 : 92;
   const altura = tamanho * 1.25;
   // Direita (computador) ou rodape (celular) reservados para os botoes flutuantes do sistema.
   const limites = useCallback(() => ({ x: Math.max(MARGEM, window.innerWidth - tamanho - (window.innerWidth < 800 ? MARGEM : 350)), y: Math.max(MARGEM, window.innerHeight - altura - (window.innerWidth < 800 ? 150 : MARGEM)) }), [tamanho, altura]);
@@ -38,8 +54,9 @@ export default function AdaPainel({ perguntas, onAbrir }) {
   }, []);
 
   useEffect(() => {
-    if (guardada) return undefined;
+    if (guardada || oculta) return undefined;
     let espera;
+    const livre = (x, y) => !cobreControle(x, y, tamanho, altura, ref.current);
     const proximo = () => {
       let pausa = sortear(2500, 6000);
       if (!parar.current && !document.hidden && !digitando() && !semMovimento()) {
@@ -48,12 +65,22 @@ export default function AdaPainel({ perguntas, onAbrir }) {
         const de = { x: r?.left ?? l.x, y: r?.top ?? l.y };
         const noAr = de.y < l.y - 4;
         const sorte = Math.random();
-        if (estado === 'resposta' && balao && !noAr) {
+        if (global && (noAr || (sorte >= 0.35 && estado !== 'processando'))) {
+          // Passo curto e so por caminho livre; sem caminho, fica onde esta.
+          const x = sortear(Math.max(MARGEM, de.x - 160), Math.min(l.x, de.x + 160));
+          const caminho = [0.25, 0.5, 0.75, 1].every((f) => livre(de.x + (x - de.x) * f, de.y));
+          if (caminho && Math.abs(x - de.x) > 20) {
+            const ms = (Math.abs(x - de.x) / VELOCIDADE) * 1000;
+            setPos({ x, y: de.y, ms, acao: 'andando', lado: x >= de.x ? 1 : -1 });
+            pausa = ms + sortear(4000, 12000);
+            setTimeout(() => setPos((p) => (p.x === x && p.ms === ms ? { ...p, ms: 0, acao: 'parada' } : p)), ms);
+          }
+        } else if (estado === 'resposta' && balao && !noAr) {
           setPos((p) => ({ ...p, x: de.x, y: de.y, ms: 0, acao: 'parada' })); // fica para mostrar o aviso
-        } else if (!noAr && estado !== 'processando' && sorte < 0.2) {
+        } else if (!noAr && estado !== 'processando' && sorte < 0.2 && !global) {
           setPos((p) => ({ ...p, acao: 'pulo' }));
           pausa = 1400;
-        } else if (!noAr && estado !== 'processando' && sorte < 0.35) {
+        } else if (!noAr && (global || (estado !== 'processando' && sorte < 0.35))) {
           setPos((p) => ({ ...p, acao: 'olha' }));
           pausa = 3000;
         } else {
@@ -70,10 +97,20 @@ export default function AdaPainel({ perguntas, onAbrir }) {
       espera = setTimeout(proximo, pausa);
     };
     espera = setTimeout(proximo, 1200);
+    // Vale tambem sem movimento: parado em cima de um controle, procura a vaga livre mais perto.
+    const vigia = !global ? null : setInterval(() => {
+      const r = ref.current?.getBoundingClientRect();
+      if (!r || parar.current || document.hidden || livre(r.left, r.top)) return;
+      const l = limites();
+      const vagas = [];
+      for (let y = l.y; y > MARGEM; y -= 48) for (let x = l.x; x >= MARGEM; x -= 32) vagas.push([x, y, Math.hypot(x - r.left, y - r.top)]);
+      const vaga = vagas.sort((a, b) => a[2] - b[2]).find(([x, y]) => livre(x, y));
+      if (vaga) setPos((p) => ({ ...p, x: vaga[0], y: vaga[1], ms: semMovimento() ? 0 : 400, acao: 'parada' }));
+    }, 1500);
     const ajustar = () => { const l = limites(); setPos((p) => ({ ...p, x: Math.min(p.x, l.x), y: l.y, ms: 0, acao: 'parada' })); };
     window.addEventListener('resize', ajustar);
-    return () => { clearTimeout(espera); window.removeEventListener('resize', ajustar); };
-  }, [guardada, estado, balao, limites]);
+    return () => { clearTimeout(espera); clearInterval(vigia); window.removeEventListener('resize', ajustar); };
+  }, [guardada, oculta, estado, balao, limites, global, tamanho, altura]);
 
   const dispensar = () => {
     if (!balao) { setFalando(false); return; }
@@ -87,7 +124,8 @@ export default function AdaPainel({ perguntas, onAbrir }) {
     gravar(CHAVE_GUARDADA, v);
     setPos({ x: l.x, y: l.y, ms: 0, acao: 'parada', lado: -1 });
   };
-  const aoClicar = () => { if (balao) onAbrir(balao.perguntaId); else setFalando((v) => !v); };
+  const abrirAviso = () => { onAbrir(balao.perguntaId); if (global && balao.tipo === 'resposta') dispensar(); };
+  const aoClicar = () => { if (balao) abrirAviso(); else if (onFalar) onFalar(); else setFalando((v) => !v); };
 
   const pegar = (e) => {
     if (e.button) return;
@@ -113,8 +151,9 @@ export default function AdaPainel({ perguntas, onAbrir }) {
     setTimeout(() => { arraste.current = null; }, 0); // o clique que segue o arraste nao abre nada
   };
 
+  if (oculta) return null;
   if (guardada) {
-    return createPortal(<button type="button" className="btn-secondary ada-chamar" onClick={() => guardar(false)}>Chamar a ADA</button>, document.body);
+    return createPortal(<button type="button" className="btn-secondary ada-chamar" onClick={() => guardar(false)}>{global && balao?.tipo === 'resposta' ? 'ADA respondeu' : 'Chamar a ADA'}</button>, document.body);
   }
   const texto = balao?.texto || (falando ? APRESENTACAO : '');
   const aDireita = pos.x < window.innerWidth / 2;
@@ -134,7 +173,8 @@ export default function AdaPainel({ perguntas, onAbrir }) {
         onPointerUp={soltar}
         onPointerCancel={soltar}
         onClick={() => { if (!arraste.current?.moveu) aoClicar(); }}
-        aria-label={balao ? `ADA: ${balao.texto} Abrir.` : 'ADA: falar com a assistente'}
+        aria-label={balao ? `ADA: ${balao.texto} Abrir.` : global ? 'ADA: abrir o chat (Alt+A)' : 'ADA: falar com a assistente'}
+        title={global ? 'Falar com a ADA (Alt+A)' : undefined}
       >
         <AdaAvatar estado={estado} tamanho={tamanho} />
       </button>
@@ -143,7 +183,7 @@ export default function AdaPainel({ perguntas, onAbrir }) {
         {texto && (
           <div className={`ada-balao ${aDireita ? 'ada-balao-dir' : 'ada-balao-esq'}`}>
             {balao
-              ? <button type="button" className="ada-balao-abrir" onClick={() => onAbrir(balao.perguntaId)}>{texto}</button>
+              ? <button type="button" className="ada-balao-abrir" onClick={abrirAviso}>{texto}</button>
               : <span>{texto}</span>}
             <button type="button" className="ada-balao-fechar" onClick={dispensar} aria-label="Dispensar aviso">✕</button>
           </div>
