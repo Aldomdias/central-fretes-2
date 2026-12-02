@@ -14,6 +14,8 @@ export const STATUS_ENTREGA = {
 export const ORIGEM_COMPROVANTE = 'COMPROVANTE';
 // Baixa em massa por planilha, aprovada pela gestao.
 export const ORIGEM_BAIXA_MANUAL = 'BAIXA_MANUAL';
+// NF entregue informada pela API do Transporte (tabela nfs_entregues_transporte).
+export const ORIGEM_API_TRANSPORTE = 'API_TRANSPORTE';
 
 export const ROTULO_ENTREGA = {
   ENTREGUE: 'Entregue',
@@ -97,6 +99,28 @@ export async function buscarStatusEntregaCtes(registros = []) {
     for (const l of linhasNfe) {
       const id = porNfe.get(soDigitos(l.chave_nfe));
       if (id) aplicar(id, l);
+    }
+  }
+  // API do Transporte (NFs entregues, sincronizada pelo cron /api/sync-nfs-entregues): casa pela chave da NF.
+  const nfesSemEntrega = [...porNfe.entries()]
+    .filter(([, id]) => resultado.get(id)?.status !== STATUS_ENTREGA.ENTREGUE)
+    .map(([nfe]) => nfe);
+  if (nfesSemEntrega.length) {
+    try {
+      const supabase = getSupabaseClient();
+      for (let i = 0; i < nfesSemEntrega.length; i += LOTE) {
+        const { data, error } = await supabase.from('nfs_entregues_transporte')
+          .select('chave_nf,data_entrega')
+          .in('chave_nf', nfesSemEntrega.slice(i, i + LOTE))
+          .not('data_entrega', 'is', null);
+        if (error) throw error;
+        (data || []).forEach((l) => {
+          const id = porNfe.get(soDigitos(l.chave_nf));
+          if (id) resultado.set(id, { status: STATUS_ENTREGA.ENTREGUE, dataEntrega: l.data_entrega, origem: ORIGEM_API_TRANSPORTE });
+        });
+      }
+    } catch (error) {
+      console.warn('[Entrega] API do Transporte indisponivel.', error?.message || error);
     }
   }
   // Comprovante aprovado pelo auditor vale como entrega mesmo sem data no tracking.
