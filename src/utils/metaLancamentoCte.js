@@ -245,3 +245,46 @@ export function gerarSecaoEntradaHtml(e) {
     <table><tr><th>Entrada na base</th><th>Faixa</th><th class="d">CT-es</th><th class="d">Valor</th><th class="d">Lançados no mês</th><th class="d">Emitidos &gt;7 dias antes</th><th class="d">Atraso médio (dias)</th></tr>${e.dias.map(linhaDia).join('')}</table>
     <p class="nota">Pico = dia com entrada ≥ 2× a mediana diária (${int(Math.round(e.mediana))}) e ≥ 3% do total. "Emitidos &gt;7 dias antes" indica lote atrasado (CT-e antigo que só chegou na base naquele dia).</p>`;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Provisao salva: o historico guarda um a um os CT-es NAO lancados no mes e, dos lancados no mes, so o
+// total por dia de entrada. Aqui os lancados sao remontados a partir desse total (o valor do dia e'
+// dividido por igual), o que basta para refazer meta/corte/janela com os mesmos totais.
+// Devolve null quando o salvo nao fecha (sem detalhe por dia ou quantidade divergente).
+export function reconstruirItensMeta(metaSalva, itensSalvos = []) {
+  if (!metaSalva?.entrada?.dias) return null;
+  const naoLancados = itensSalvos.filter((c) => c.situacao !== 'NO_MES');
+  const porDia = new Map();
+  for (const c of naoLancados) {
+    const dia = c.created_at ? diaBrasilia(c.created_at) : '';
+    const a = porDia.get(dia) || { qtd: 0, valor: 0 };
+    a.qtd += 1; a.valor += Number(c.valor_cte || 0);
+    porDia.set(dia, a);
+  }
+  const lancados = [];
+  const semData = metaSalva.entrada.faixas?.SEM_DATA || { qtd: 0, valor: 0, lancadosNoMes: 0 };
+  for (const d of [...metaSalva.entrada.dias, { ...semData, dia: '' }]) {
+    const n = Number(d.lancadosNoMes || 0);
+    const salvos = porDia.get(d.dia) || { qtd: 0, valor: 0 };
+    if (salvos.qtd + n !== Number(d.qtd || 0)) return null;
+    const valor = n ? (Number(d.valor || 0) - salvos.valor) / n : 0;
+    for (let i = 0; i < n; i += 1) lancados.push({ situacao: 'NO_MES', created_at: d.dia ? `${d.dia}T15:00:00Z` : null, valor_cte: valor });
+  }
+  const todos = [...naoLancados, ...lancados];
+  return todos.length === Number(metaSalva.total?.qtd || 0) ? todos : null;
+}
+
+export function recalcularMetaSalva(metaSalva, itens, { corte, janela, meta }) {
+  if (!metaSalva || !itens) return metaSalva || null;
+  const m = calcularMetaLancamento(itens, metaSalva.competencia, corte, meta);
+  m.entrada = analisarEntradaCtes(itens, metaSalva.competencia, corte, janela, meta);
+  // O atraso na entrada nao depende de meta/corte/janela: mantem o que foi salvo.
+  const salvos = new Map(metaSalva.entrada.dias.map((d) => [d.dia, d]));
+  const atraso = (d) => {
+    const s = salvos.get(d.dia);
+    return s ? { ...d, emitidos7dAntes: s.emitidos7dAntes, somaAtraso: s.somaAtraso, comAtraso: s.comAtraso, atrasoMedio: s.atrasoMedio } : d;
+  };
+  m.entrada.dias = m.entrada.dias.map(atraso);
+  m.entrada.picos = m.entrada.picos.map(atraso);
+  return m;
+}

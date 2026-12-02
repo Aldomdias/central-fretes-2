@@ -8,7 +8,7 @@ import { carregarParametrosRemotos, salvarPendentesEscrituracao } from '../servi
 import { carregarParametros, criarIndices } from '../utils/robos/lancamentoComum';
 import { carregarSessao } from '../utils/authLocal';
 import { montarEml } from '../utils/emailLaudoTransportador';
-import { analisarEntradaCtes, calcularMetaLancamento, gerarLaudoMetaHtml, ultimoDiaCompetencia } from '../utils/metaLancamentoCte';
+import { analisarEntradaCtes, calcularMetaLancamento, recalcularMetaSalva, reconstruirItensMeta, gerarLaudoMetaHtml, ultimoDiaCompetencia } from '../utils/metaLancamentoCte';
 import { assuntoEmailProvisao, corpoEmailProvisao, gerarLaudoProvisaoHtml, nomeLaudoProvisao } from '../utils/laudoProvisaoHtml';
 import { avaliarCteParaBase } from '../services/cteBasePolicy';
 import { FLAGS_CP_PADRAO, grupoCpDaNf, grupoCpDoCte, GRUPOS_CP, textoGruposCp } from '../utils/provisaoGruposCp';
@@ -284,6 +284,10 @@ export default function ProvisaoCtesPainel() {
       const linhasNf = linhas.filter((l) => l.tipo !== 'CTE').map((l) => l.dados);
       setNfs(cabecalho.tracking_resumo ? linhasNf : null);
       setTrackingCanceladas(cabecalho.tracking_resumo?.canceladas || 0);
+      const metaSalva = cabecalho.resumo?.meta;
+      setMetaPct(metaSalva?.meta ?? 95);
+      setCorteMeta(metaSalva?.corte || '');
+      setJanelaEntrada(metaSalva?.entrada?.janela ?? 3);
       setCompetencia(cabecalho.competencia);
       setCalculadaPara(cabecalho.competencia);
       setFiltro('PROVISAO'); setFiltroNf('PENDENTE');
@@ -333,16 +337,23 @@ export default function ProvisaoCtesPainel() {
 
   const porEmpresa = useMemo(() => (itens ? resumirPorEmpresa(itens.filter((c) => c.provisao), nfsPendentes, centrosAtivos) : []), [itens, nfsPendentes, centrosAtivos]);
 
-  // Meta de lancamento: no calculo usa todos os CT-es; na provisao salva usa a meta guardada no salvamento.
+  // Meta de lancamento: no calculo usa todos os CT-es; na provisao salva parte da meta guardada e refaz a
+  // conta na tela quando mudam meta/corte/janela (o que esta salvo no historico nao e' alterado).
+  const itensMetaSalva = useMemo(() => (snapshot ? reconstruirItensMeta(snapshot.resumo?.meta, itens || []) : null), [snapshot, itens]);
+  const metaSalvaTravada = Boolean(snapshot) && !itensMetaSalva;
   const corteEfetivo = corteMeta || (calculadaPara ? ultimoDiaCompetencia(calculadaPara) : '');
   const metaLancamento = useMemo(() => {
     if (!itens || !calculadaPara) return null;
-    if (snapshot) return snapshot.resumo?.meta || null;
+    if (snapshot) {
+      return recalcularMetaSalva(snapshot.resumo?.meta || null, itensMetaSalva, {
+        corte: corteEfetivo, janela: janelaEntrada, meta: Number(metaPct) || 95,
+      });
+    }
     const m = calcularMetaLancamento(itens, calculadaPara, corteEfetivo, Number(metaPct) || 95);
     // Analise de entrada (picos + janela util): complementar, nao muda o resultado da meta.
     m.entrada = analisarEntradaCtes(itens, calculadaPara, corteEfetivo, janelaEntrada, Number(metaPct) || 95);
     return m;
-  }, [itens, calculadaPara, snapshot, corteEfetivo, metaPct, janelaEntrada]);
+  }, [itens, itensMetaSalva, calculadaPara, snapshot, corteEfetivo, metaPct, janelaEntrada]);
 
   // Ultimo snapshot da mesma competencia, para comparar com o recalculo.
   const ultimoSalvo = useMemo(() => (!snapshot && calculadaPara ? historico.find((h) => h.competencia === calculadaPara) : null), [historico, snapshot, calculadaPara]);
@@ -683,10 +694,10 @@ export default function ProvisaoCtesPainel() {
               <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: 13 }}>Meta de lançamento (laudo separado)</summary>
               <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap', marginTop: 8 }}>
                 <label className="field" style={{ width: 110 }}>Meta (%)
-                  <input type="number" min="0" max="100" step="0.5" value={metaPct} disabled={Boolean(snapshot)} onChange={(e) => setMetaPct(e.target.value)} />
+                  <input type="number" min="0" max="100" step="0.5" value={metaPct} disabled={metaSalvaTravada} onChange={(e) => setMetaPct(e.target.value)} />
                 </label>
                 <label className="field" style={{ width: 170 }}>Corte (CT-es na base até)
-                  <input type="date" value={corteEfetivo} disabled={Boolean(snapshot)} onChange={(e) => setCorteMeta(e.target.value)} />
+                  <input type="date" value={corteEfetivo} disabled={metaSalvaTravada} onChange={(e) => setCorteMeta(e.target.value)} />
                 </label>
                 <button type="button" className="btn-secondary" disabled={!metaLancamento} onClick={baixarLaudoMeta}>Laudo meta (HTML)</button>
                 {metaLancamento && (
@@ -695,10 +706,17 @@ export default function ProvisaoCtesPainel() {
                     {' '}· bruto {metaLancamento.pctBruto.toFixed(1)}% · {num(metaLancamento.chegaramDepois.qtd)} CT-es chegaram depois do corte
                   </span>
                 )}
+                {snapshot && metaLancamento && (
+                  <span style={{ fontSize: 12, color: '#64748b' }}>
+                    {metaSalvaTravada
+                      ? 'Esta provisão salva não tem o detalhe por dia: use “Gerar novamente” para mudar meta, corte e janela.'
+                      : 'Provisão salva: mudar aqui só refaz a conta na tela e no laudo; o salvo no histórico não muda.'}
+                  </span>
+                )}
                 {snapshot && !metaLancamento && <span style={{ fontSize: 12, color: '#64748b' }}>Provisão salva antes da meta existir: use “Gerar novamente” para calcular.</span>}
               </div>
               {metaLancamento && (
-                <EntradaCtesPainel entrada={metaLancamento.entrada} janela={janelaEntrada} setJanela={setJanelaEntrada} bloqueado={Boolean(snapshot)} />
+                <EntradaCtesPainel entrada={metaLancamento.entrada} janela={janelaEntrada} setJanela={setJanelaEntrada} bloqueado={metaSalvaTravada} />
               )}
             </details>
           )}
