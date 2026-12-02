@@ -28,7 +28,7 @@ export function numeroSemZeros(numero) {
 function dataIso(v) {
   if (v === null || v === undefined || v === '') return null;
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
-  if (typeof v === 'number' && v > 20000 && v < 80000) return new Date(Date.UTC(1899, 11, 30) + v * 86400000).toISOString();
+  if (typeof v === 'number' && v > 20000 && v < 80000) return new Date(Date.UTC(1899, 11, 30, 3) + v * 86400000).toISOString();
   const t = String(v).trim();
   let m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2}))?/);
   if (m) return new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]), Number(m[4] || 12) + 3, Number(m[5] || 0))).toISOString();
@@ -59,7 +59,8 @@ const pegar = (linha, nomes) => {
 
 export function normalizarLinhaEmail(linha = {}) {
   const numero = String(pegar(linha, ['NUMERO_FATURA', 'NUMERO', 'FATURA', 'N_FATURA', 'NUM_FATURA', 'DOCUMENTO'])).trim();
-  const cnpj = digitos(pegar(linha, ['CNPJ', 'CNPJ_TRANSPORTADORA', 'CNPJ_EMITENTE']));
+  let cnpj = digitos(pegar(linha, ['CNPJ', 'CNPJ_TRANSPORTADORA', 'CNPJ_EMITENTE']));
+  if (cnpj.length >= 12 && cnpj.length < 14) cnpj = cnpj.padStart(14, '0'); // Excel numerico perde o zero a esquerda
   const caixaBruta = norm(pegar(linha, ['CAIXA', 'EMAIL_CAIXA', 'MAILBOX']));
   return {
     recebido_em: dataIso(pegar(linha, ['RECEBIDO_EM', 'DATA_EMAIL', 'DATA_RECEBIMENTO', 'DATA', 'RECEBIDO'])),
@@ -193,4 +194,132 @@ export async function reconferirPendentes(db) {
     }).eq('id', n.id);
   }
   return { conferidas: data.length, integradas };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Entrega da lista (anexo na pergunta, upload no painel ou script local): le, confere com a AMD e grava a rodada.
+
+export const ehTarefaConferencia = (p) => p?.categoria === 'TAREFA_FIXA' && p?.origem?.tarefa_id === 'CONFERENCIA_FATURAS_EMAIL';
+
+// Janela escrita no texto da pergunta (--inicio AAAA-MM-DD --fim AAAA-MM-DD).
+export function janelaDaPergunta(texto) {
+  const m = String(texto || '').match(/--inicio\s+(\d{4}-\d{2}-\d{2})\s+--fim\s+(\d{4}-\d{2}-\d{2})/);
+  return m ? { inicio: m[1], fim: m[2] } : null;
+}
+
+// Le CSV, XLSX ou JSON (ArrayBuffer/Uint8Array/Buffer). CSV fica como texto: datas dd/mm, zeros e CNPJ nao mudam.
+export function lerListaFaturas(XLSX, conteudo, nome = '') {
+  const bytes = conteudo instanceof Uint8Array ? conteudo : new Uint8Array(conteudo);
+  const texto = () => {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return new TextDecoder('windows-1252').decode(bytes); }
+  };
+  let brutas;
+  if (/\.json$/i.test(nome)) {
+    const j = JSON.parse(texto());
+    brutas = Array.isArray(j) ? j : (j.faturas || j.linhas || []);
+  } else {
+    const wb = /\.(csv|txt)$/i.test(nome) ? XLSX.read(texto(), { type: 'string', raw: true }) : XLSX.read(bytes, { type: 'array' });
+    brutas = wb.SheetNames.flatMap((aba) => XLSX.utils.sheet_to_json(wb.Sheets[aba], { defval: '', raw: true }));
+  }
+  return brutas.map(normalizarLinhaEmail).filter((l) => l.numero_fatura);
+}
+
+// Mesma fatura em varios e-mails (reenvio, fatura + DOCCOB): fica a primeira recepcao, tipos e caixas juntos.
+export function consolidarLinhas(linhas) {
+  const unicas = new Map();
+  for (const linha of linhas) {
+    const l = { ...linha, chave: chaveConferencia(linha) };
+    const atual = unicas.get(l.chave);
+    if (!atual) { unicas.set(l.chave, l); continue; }
+    if (l.recebido_em && (!atual.recebido_em || l.recebido_em < atual.recebido_em)) { atual.recebido_em = l.recebido_em; atual.remetente = l.remetente; atual.assunto = l.assunto; }
+    atual.tipo = [...new Set(`${atual.tipo},${l.tipo}`.split(',').filter(Boolean))].join(',');
+    atual.caixa = [...new Set(`${atual.caixa || ''},${l.caixa || ''}`.split(',').filter(Boolean))].join(',');
+    ['valor', 'vencimento', 'cnpj', 'cnpj_raiz', 'transportadora_email'].forEach((k) => { if (atual[k] == null && l[k] != null) atual[k] = l[k]; });
+  }
+  return [...unicas.values()];
+}
+
+export async function gravarConferencia(db, linhas, { inicio, fim, pergunta = null, caixas = [], executadoPor = 'IA (Claude)' }) {
+  const unicas = consolidarLinhas(linhas.filter((l) => l.numero_fatura));
+  if (!unicas.length) throw new Error('Nenhuma linha com número de fatura no arquivo.');
+  if (!inicio || !fim || inicio > fim) throw new Error('Informe a janela de datas (início e fim) da conferência.');
+  const conferidas = await conferirLinhas(db, unicas);
+
+  // Grava sem desfazer o tratamento do auditor (status IGNORADA e observacao ficam).
+  const chaves = conferidas.map((c) => c.chave);
+  const existentes = new Map();
+  for (let i = 0; i < chaves.length; i += 100) {
+    // eslint-disable-next-line no-await-in-loop
+    const { data, error } = await db.from('conferencia_faturas_email').select('chave,status,observacao').in('chave', chaves.slice(i, i + 100));
+    if (error) throw new Error(`Leitura: ${error.message}`);
+    (data || []).forEach((d) => existentes.set(d.chave, d));
+  }
+  const contar = (s) => conferidas.filter((c) => c.status === s).length;
+  const { data: rodada, error: eRod } = await db.from('conferencia_faturas_rodadas').insert({
+    janela_inicio: inicio, janela_fim: fim, pergunta_numero: pergunta ? Number(pergunta) : null, caixas: caixas.join(', ') || null,
+    total: conferidas.length, integradas: contar('INTEGRADA'), nao_integradas: contar('NAO_INTEGRADA'), divergentes: contar('VALOR_DIVERGENTE'),
+    executado_por: executadoPor,
+  }).select('id').single();
+  if (eRod) throw new Error(`Rodada: ${eRod.message} (aplicar a migration 20261202_003_conferencia_faturas_email.sql)`);
+
+  const registros = conferidas.map((c) => {
+    const ant = existentes.get(c.chave);
+    return {
+      ...c,
+      rodada_id: rodada.id,
+      status: ant?.status === 'IGNORADA' && c.status !== 'INTEGRADA' ? 'IGNORADA' : c.status,
+      observacao: c.observacao || ant?.observacao || null,
+    };
+  });
+  for (let i = 0; i < registros.length; i += 200) {
+    // eslint-disable-next-line no-await-in-loop
+    const { error } = await db.from('conferencia_faturas_email').upsert(registros.slice(i, i + 200), { onConflict: 'chave' });
+    if (error) {
+      // Rodada pela metade nao pode contar como dia conferido.
+      // eslint-disable-next-line no-await-in-loop
+      await db.from('conferencia_faturas_rodadas').delete().eq('id', rodada.id);
+      throw new Error(`Gravação: ${error.message}`);
+    }
+  }
+  const rec = await reconferirPendentes(db);
+
+  // Relatorio: pendentes atuais (inclui dias anteriores) por auditor.
+  const reais = (v) => (v == null ? '-' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
+  const dataBr = (v) => (v ? String(v).slice(0, 10).split('-').reverse().join('/') : '-');
+  const { data } = await db.from('conferencia_faturas_email').select('*').in('status', ['NAO_INTEGRADA', 'VALOR_DIVERGENTE']).order('recebido_em');
+  const pendentes = data || [];
+  const porAuditor = new Map();
+  pendentes.forEach((p) => { const k = p.auditor_nome || 'Sem auditor na carteira'; porAuditor.set(k, [...(porAuditor.get(k) || []), p]); });
+  const linhaTxt = (p) => `- ${p.transportadora_amd || p.transportadora_email || '-'} · fatura ${p.numero_fatura} · ${reais(p.valor)} · venc. ${dataBr(p.vencimento)} · recebida ${dataBr(p.recebido_em)} (${p.caixa || '-'}${p.tipo ? `, ${p.tipo}` : ''})${p.status === 'VALOR_DIVERGENTE' ? ` · na AMD: ${reais(p.valor_amd)}` : ''}`;
+  const n = registros.reduce((acc, r) => ({ ...acc, [r.status]: (acc[r.status] || 0) + 1 }), {});
+  const texto = [
+    `Conferência faturas do e-mail x AMD — janela ${dataBr(inicio)} a ${dataBr(fim)}${caixas.length ? ` (caixas: ${caixas.join(', ')})` : ''}.`,
+    `- Faturas encontradas nos e-mails: ${registros.length} · integradas: ${n.INTEGRADA || 0} · NÃO integradas: ${n.NAO_INTEGRADA || 0} · valor diferente: ${n.VALOR_DIVERGENTE || 0}${n.IGNORADA ? ` · já tratadas: ${n.IGNORADA}` : ''}.`,
+    rec.integradas ? `- ${rec.integradas} pendência(s) de dias anteriores já entraram na AMD.` : '',
+    `- Pendentes no total (incluindo dias anteriores): ${pendentes.length}.`,
+    ...[...porAuditor.entries()].flatMap(([aud, lista]) => [`**${aud}** (${lista.length})`, ...lista.map(linhaTxt)]),
+    'Painel com o detalhe e para marcar o que já foi tratado: Automação → Robôs → Faturas do e-mail x AMD.',
+  ].filter(Boolean).join('\n');
+  await db.from('conferencia_faturas_rodadas').update({ resumo: texto.slice(0, 8000) }).eq('id', rodada.id);
+  return { registros, pendentes, porAuditor, texto };
+}
+
+// A pergunta so esta cumprida se ha rodada gravada dela ou de uma janela que cobre a dela.
+export async function conferenciaGravada(db, pergunta) {
+  const { data, error } = await db.from('conferencia_faturas_rodadas').select('pergunta_numero,janela_inicio,janela_fim').order('janela_fim', { ascending: false }).limit(200);
+  if (error) throw new Error(error.message);
+  const j = janelaDaPergunta(pergunta.pergunta);
+  return (data || []).some((r) => r.pergunta_numero === pergunta.numero || (j && r.janela_inicio <= j.inicio && r.janela_fim >= j.fim));
+}
+
+// Janela do dia: comeca depois do ultimo dia gravado. Sem nenhuma gravacao, comeca no primeiro pedido (dia nao entregue acumula).
+export async function janelaPendente(db, hoje, defasagem = 2) {
+  const { data: ultima } = await db.from('conferencia_faturas_rodadas').select('janela_fim').order('janela_fim', { ascending: false }).limit(1).maybeSingle();
+  if (ultima?.janela_fim) return janelaConferencia(hoje, ultima.janela_fim, defasagem);
+  const { data: primeira } = await db.from('ia_perguntas').select('pergunta').eq('categoria', 'TAREFA_FIXA').eq('origem->>tarefa_id', 'CONFERENCIA_FATURAS_EMAIL')
+    .order('criado_em', { ascending: true }).limit(1).maybeSingle();
+  const j = janelaDaPergunta(primeira?.pergunta);
+  if (!j) return janelaConferencia(hoje, null, defasagem);
+  const vespera = new Date(new Date(`${j.inicio}T12:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10);
+  return janelaConferencia(hoje, vespera, defasagem);
 }

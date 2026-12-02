@@ -15,6 +15,7 @@
 //
 // Conexao: VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY do .env (mesmo acesso da tela).
 import { createClient } from '@supabase/supabase-js';
+import { conferenciaGravada, ehTarefaConferencia } from '../src/utils/conferenciaFaturasEmail.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -162,6 +163,10 @@ async function responder(numero) {
   if (!texto) throw new Error('Informe --texto ou --texto-arquivo.');
   const status = String(op.status || 'RESPONDIDA').toUpperCase();
   if (!['RESPONDIDA', 'AGUARDANDO_HUMANO', 'ENCERRADA'].includes(status)) throw new Error('--status deve ser RESPONDIDA, AGUARDANDO_HUMANO ou ENCERRADA.');
+  if (status !== 'AGUARDANDO_HUMANO') {
+    const { data: tarefa } = await db.from('ia_perguntas').select('numero,categoria,origem,pergunta').eq('numero', Number(numero)).maybeSingle();
+    if (ehTarefaConferencia(tarefa) && !(await conferenciaGravada(db, tarefa))) throw new Error('Grave a lista antes (scripts/conferencia-faturas-email.mjs gravar ...) ou use --status AGUARDANDO_HUMANO.');
+  }
   const consultas = op['consultas-arquivo'] ? JSON.parse(fs.readFileSync(op['consultas-arquivo'], 'utf8')) : null;
   if (consultas && (!Array.isArray(consultas) || consultas.some((c) => !c?.ferramenta || typeof c.args !== 'object'))) throw new Error('--consultas-arquivo deve ser uma lista de {ferramenta, args, linhas}.');
   const anexos = await subirAnexos(p, op.anexo);
