@@ -143,7 +143,7 @@ As animações só ligam com `prefers-reduced-motion: no-preference`; essa prefe
 
 - `node --test test/ada.test.js`: 23 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
   tabela vencida, documento ambíguo, instrução maliciosa e runtime indisponível), worker, conhecimento e avatar.
-- `npm test`: as mesmas 23 falhas antigas do main, nenhuma nova. `vite build` concluído. O `dist/` versionado não foi alterado.
+- `npm test`: as mesmas 23 falhas antigas do main, nenhuma nova. `vite build` concluído..
 - Dados reais, só leitura: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura
   10555396. Só as consultas levam de 1,2 s a 4 s.
 - A separação de `api/ia-perguntas.js` em módulo compartilhado foi conferida por carga do módulo e build, sem chamada real a OpenAI/Kimi.

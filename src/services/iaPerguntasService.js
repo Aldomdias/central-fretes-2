@@ -9,6 +9,8 @@ export const CATEGORIAS_PERGUNTA = [
   { chave: 'TABELA', label: 'Tabela de frete', dicaReferencia: 'Transportadora / origem' },
   { chave: 'AMD', label: 'Cálculo AMD', dicaReferencia: 'CT-e, fatura ou transportadora' },
   { chave: 'GERAL', label: 'Outro assunto', dicaReferencia: 'Opcional' },
+  // Criada sozinha pelo agendador (tarefas fixas da IA); nao aparece em "Nova pergunta".
+  { chave: 'TAREFA_FIXA', label: 'Tarefa fixa', dicaReferencia: '', interna: true },
 ];
 
 // Quem atende: Claude (padrao, IA do Aldo de hora em hora), o agente da nuvem com OpenAI/Kimi ou a ADA (IA local,
@@ -58,8 +60,10 @@ const agora = () => new Date().toISOString();
 
 // OpenAI/Kimi atendem na nuvem: aciona o agente na hora (sem esperar o cron). Falha aqui nao atrapalha: o cron pega depois.
 function acionarAgenteNuvem(pergunta) {
-  if (!pergunta || !['OPENAI', 'KIMI'].includes(pergunta.atendente)) return;
-  try { fetch('/api/ia-perguntas?agora=1').catch(() => {}); } catch { /* sem rede */ }
+  if (!pergunta || pergunta.atendente === 'ADA') return; // a ADA atende pelo worker local
+  // Claude atende fora do sistema: o servidor manda o e-mail avisando que ha chamado.
+  const rota = ['OPENAI', 'KIMI'].includes(pergunta.atendente) ? 'agora=1' : 'avisar=1';
+  try { fetch(`/api/ia-perguntas?${rota}`, { keepalive: true }).catch(() => {}); } catch { /* sem rede */ }
 }
 
 const BUCKET_ANEXOS = 'ia-perguntas-anexos';
@@ -195,6 +199,9 @@ export async function encerrarPergunta({ pergunta }) {
 export async function reenviarParaIa({ pergunta }) {
   const { data, error } = await cliente().from('ia_perguntas').update({ status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora() }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
+  // Reenvio sem mensagem nova tambem avisa (erro aqui = migration 20261202_004 ainda nao aplicada; nao impede o reenvio).
+  await cliente().from('ia_perguntas').update({ aviso_claude_msgs: 0 }).eq('id', pergunta.id);
+  acionarAgenteNuvem(data);
   return data;
 }
 

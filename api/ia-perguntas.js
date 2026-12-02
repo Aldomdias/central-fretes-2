@@ -16,6 +16,8 @@
  */
 import { createClient } from '@supabase/supabase-js';
 import { agoraIso, avisarAndamento, conversaDe, finalizar, formatarTabela, responderPergunta } from './_iaAgente.mjs';
+import { avisarChamadosClaude } from './_avisoClaude.mjs';
+import { janelaConferencia } from '../src/utils/conferenciaFaturasEmail.js';
 
 export const config = { maxDuration: 300 };
 
@@ -50,18 +52,89 @@ function configProvedor(atendente) {
   return { atendente, nome: p.nome, apiKey: p.chave(), baseUrl: p.baseUrl(), model: p.modelo(), variavel: p.variavel };
 }
 
+// Cria na fila a pergunta de cada tarefa fixa ativa, uma vez por dia, a partir da hora configurada (Brasilia),
+// nos dias da semana configurados. A conferencia de faturas leva a janela de datas calculada.
+async function gerarTarefasFixas(db) {
+  const { data: tarefas, error } = await db.from('ia_tarefas_fixas').select('*').eq('ativo', true);
+  if (error || !tarefas?.length) return [];
+  const agoraBr = new Date(Date.now() - 3 * 3600000);
+  const hoje = agoraBr.toISOString().slice(0, 10);
+  const geradas = [];
+  for (const t of tarefas) {
+    const ultimaDia = t.ultima_geracao_em ? new Date(new Date(t.ultima_geracao_em).getTime() - 3 * 3600000).toISOString().slice(0, 10) : '';
+    if (ultimaDia === hoje || agoraBr.getUTCHours() < Number(t.hora ?? 8) || !(t.dias_semana || []).includes(agoraBr.getUTCDay())) continue;
+    // Trava: so uma chamada gera (a que conseguir gravar a data de hoje).
+    // eslint-disable-next-line no-await-in-loop
+    const { data: travou } = await db.from('ia_tarefas_fixas').update({ ultima_geracao_em: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', t.id).or(`ultima_geracao_em.is.null,ultima_geracao_em.lt.${hoje}T03:00:00Z`).select('id').maybeSingle();
+    if (!travou) continue;
+    let extra = '';
+    let referencia = t.titulo;
+    if (t.id === 'CONFERENCIA_FATURAS_EMAIL') {
+      // eslint-disable-next-line no-await-in-loop
+      const { data: ultima } = await db.from('conferencia_faturas_rodadas').select('janela_fim').order('executado_em', { ascending: false }).limit(1).maybeSingle();
+      const j = janelaConferencia(hoje, ultima?.janela_fim || null, t.config?.defasagem_dias || 2);
+      const br = (d) => d.split('-').reverse().join('/');
+      referencia = `${t.titulo} · ${br(j.inicio)} a ${br(j.fim)}`;
+      extra = `\n\nJANELA: e-mails recebidos de ${br(j.inicio)} a ${br(j.fim)} (horário de Brasília).\nCAIXAS: ${(t.config?.caixas || []).join(', ')}\nAo gravar use: --inicio ${j.inicio} --fim ${j.fim}`;
+    }
+    const texto = `${t.instrucoes}${extra}`;
+    const linha = {
+      usuario_id: null, usuario_nome: 'Tarefa fixa (agendada)', usuario_email: '',
+      categoria: 'TAREFA_FIXA', atendente: t.atendente || 'CLAUDE', referencia, pergunta: texto,
+      mensagens: [{ autor: 'usuario', nome: 'Tarefa fixa (agendada)', texto, em: new Date().toISOString(), anexos: [] }],
+      origem: { tipo: 'TAREFA_FIXA', tarefa_id: t.id, dia: hoje },
+    };
+    // eslint-disable-next-line no-await-in-loop
+    let { data: p, error: eP } = await db.from('ia_perguntas').insert(linha).select('numero').single();
+    if (eP && /origem/.test(eP.message)) {
+      const { origem, ...semOrigem } = linha; // migration 006 ainda nao aplicada
+      // eslint-disable-next-line no-await-in-loop
+      ({ data: p, error: eP } = await db.from('ia_perguntas').insert(semOrigem).select('numero').single());
+    }
+    if (eP) { geradas.push(`${t.id}: ${eP.message}`); continue; }
+    // eslint-disable-next-line no-await-in-loop
+    await db.from('ia_tarefas_fixas').update({ ultima_pergunta_numero: p.numero }).eq('id', t.id);
+    geradas.push(`${t.id}: #${p.numero}`);
+  }
+  return geradas;
+}
+
 export default async function handler(req, res) {
   const urlReq = String(req.url || '');
   const manual = /[?&]agora=1\b/.test(urlReq);
+  const soAvisar = /[?&]avisar=1\b/.test(urlReq); // tela: acabou de entrar chamado do Claude
   const continuar = (urlReq.match(/[?&]continuar=([0-9a-f-]{36})/) || [])[1] || '';
   const profundidade = Number(req.headers['x-ia-encadeamento'] || 0);
   const segredo = process.env.CRON_SECRET;
-  if (!manual && segredo && req.headers.authorization !== `Bearer ${segredo}`) return res.status(401).json({ erro: 'Nao autorizado.' });
+  if (!manual && !soAvisar && segredo && req.headers.authorization !== `Bearer ${segredo}`) return res.status(401).json({ erro: 'Nao autorizado.' });
   const inicio = Date.now();
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const chave = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !chave) return res.status(500).json({ erro: 'SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY nao configuradas.' });
   const db = createClient(url, chave, { auth: { persistSession: false } });
+
+  if (soAvisar) {
+    try {
+      const r = await avisarChamadosClaude(db);
+      return res.status(200).json({ ok: true, avisados: r.avisados.length });
+    } catch (e) {
+      console.error(e);
+      return res.status(502).json({ erro: 'Nao foi possivel enviar o aviso; o cron tenta de novo.' });
+    }
+  }
+
+  // Tarefas fixas (ex.: conferencia diaria das faturas do e-mail x AMD as 8h): entram sozinhas na fila.
+  let tarefasGeradas = [];
+  if (!continuar) {
+    try { tarefasGeradas = await gerarTarefasFixas(db); } catch (e) { tarefasGeradas = [`erro: ${e.message}`]; }
+  }
+
+  // Chamados do Claude ainda sem aviso (inclui a tarefa fixa recem-criada e o que falhou antes).
+  let avisoClaude = null;
+  if (!continuar) {
+    try { avisoClaude = await avisarChamadosClaude(db); } catch (e) { console.error(e); avisoClaude = { erro: 'falha no aviso' }; }
+  }
 
   // So as perguntas destinadas a OpenAI/Kimi. As do Claude (padrao) sao atendidas pelo script local.
   const presaDesde = new Date(Date.now() - 12 * 60000).toISOString();
@@ -149,7 +222,7 @@ export default async function handler(req, res) {
       finalizado_em: agoraIso(), respondidas, erros, tokens: tokensTotal, detalhe: detalhe.join(' | ').slice(0, 2000),
     }).eq('id', rodadaId);
   }
-  return res.status(200).json({ ok: true, pendentes: fila?.length || 0, respondidas, erros, tokens: tokensTotal, encadeou, detalhe });
+  return res.status(200).json({ ok: true, pendentes: fila?.length || 0, respondidas, erros, tokens: tokensTotal, encadeou, tarefas_fixas: tarefasGeradas, aviso_claude: avisoClaude, detalhe });
 }
 
 // Para teste local (scripts de teste com banco/IA simulados).

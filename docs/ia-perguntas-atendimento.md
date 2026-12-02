@@ -90,3 +90,21 @@ fretes. A resposta com os anexos aparece sozinha no portal, no card do convite, 
 Trabalhe com o anexo e/ou com a base: realizado em `realizado_local_ctes` (filtrar por uf, canal e período, sem ilike em
 cidade), faturas e tabelas. A entrega é um xlsx com as abas de dados mais o texto com as conclusões. Deixe as premissas
 explícitas.
+
+### Tarefa fixa: conferência diária "faturas do e-mail x AMD"
+Toda segunda a sexta, a partir das 8h, o agendador (`api/ia-perguntas.js`, tabela `ia_tarefas_fixas`) cria na fila uma
+pergunta "Tarefa fixa" para o Claude. Ela já vem com a **janela de datas** (2 dias antes; segunda-feira cobre o fim de
+semana) e as **caixas** (faturas e EDI, editáveis no painel).
+
+1. `pegar <n>`. Depois, nas caixas indicadas, levante **todas** as faturas de frete recebidas na janela: corpo do e-mail,
+   anexos PDF/XML e arquivos DOCCOB/EDI. Uma linha por fatura, com: `recebido_em`, `caixa` (FATURAS/EDI), `tipo`
+   (FATURA/DOCCOB/BOLETO), `remetente`, `assunto`, `transportadora`, `cnpj`, `numero_fatura`, `valor`, `vencimento`.
+   Pode repetir a mesma fatura (fatura + DOCCOB): o script junta.
+2. Grave em CSV ou JSON e rode o comando abaixo, usando o `--inicio`/`--fim` que vem na pergunta:
+   `node scripts/conferencia-faturas-email.mjs gravar arquivo.csv --pergunta <n> --inicio AAAA-MM-DD --fim AAAA-MM-DD`.
+   O script compara com a AMD (número + raiz do CNPJ; sem CNPJ, número + nome), atribui o auditor (o da fatura ou o da
+   carteira), reconfere as pendências antigas e gera `resposta.md` e o xlsx. No fim, ele imprime o comando `responder`.
+3. Responda com o comando impresso. O painel **Automação → Robôs → Faturas do e-mail x AMD** mostra as pendências por
+   auditor, e cada auditor marca o que já tratou.
+
+Não marque nada como tratado pelo auditor nem altere faturas: a IA só levanta e confere.
