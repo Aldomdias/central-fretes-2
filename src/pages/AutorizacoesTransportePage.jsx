@@ -265,12 +265,14 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
       <div className="page-header">
         <h1>Autorizacoes de transporte — {rotulo(canal)}</h1>
         <p>
-          Fila de CT-es com divergencia enviados pela auditoria e lancamento antecipado de saldo autorizado (chave do CT-e ou da nota).
+          {canal === 'LOTACAO'
+            ? 'Fila unica da Operacao Lotacao: pedidos da Auditoria para informar a viagem (DIST) do CT-e e excedentes do saldo da viagem (Robo Auditor e Auditoria Lotacao).'
+            : 'Fila de CT-es com divergencia enviados pela auditoria e lancamento antecipado de saldo autorizado (chave do CT-e ou da nota).'}
           O valor autorizado soma ao calculado na auditoria e tira a divergencia — o motor de calculo nao muda.
         </p>
       </div>
       <div className="tabs-row">
-        {[['fila', `Fila (${pendentes.length + (canal === 'LOTACAO' ? totalFilaOperacao : 0)})`], ['lancar', 'Lancar saldo autorizado'], ['historico', `Historico (${decididas.length})`]].map(([id, label]) => (
+        {[['fila', `Fila (${canal === 'LOTACAO' ? totalFilaOperacao : pendentes.length})`], ['lancar', 'Lancar saldo autorizado'], ['historico', `Historico (${decididas.length})`]].map(([id, label]) => (
           <button key={id} className={`toggle-btn ${aba === id ? 'active' : ''}`} onClick={() => setAba(id)}>{label}</button>
         ))}
         <input ref={arquivoRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: 'none' }} onChange={importarPlanilha} />
@@ -278,7 +280,7 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
         <button className="btn-secondary" onClick={() => carregar(true)} disabled={carregando} title="Recarrega a fila e busca o pedido e a chave da NF que faltarem">{carregando ? 'Atualizando...' : '↻ Atualizar e buscar pedido/NF'}</button>
       </div>
       <div className="summary-strip audit-summary-grid">
-        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #9b1111' }}><span>Aguardando decisao</span><strong>{pendentes.length + (canal === 'LOTACAO' ? totalFilaOperacao : 0)}</strong>{canal === 'LOTACAO' && totalFilaOperacao > 0 && <small>{totalFilaOperacao} pedem a DIST/excedente antigo</small>}</div>
+        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #9b1111' }}><span>Aguardando decisao</span><strong>{canal === 'LOTACAO' ? totalFilaOperacao : pendentes.length}</strong></div>
         <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #14733b' }}><span>Total autorizado</span><strong>{dinheiro(totalAutorizado)}</strong></div>
       </div>
       {erro && <div className="hint-box compact error-text">{erro}</div>}
@@ -286,7 +288,7 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
 
       {aba === 'fila' && canal === 'LOTACAO' && <FilaOperacaoLotacao usuario={sessao} onTotal={setTotalFilaOperacao} />}
 
-      {aba === 'fila' && (
+      {aba === 'fila' && canal !== 'LOTACAO' && (
         <div className="table-card">
           {pendentes.length > 0 && (
             <div className="audit-action-bar" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
