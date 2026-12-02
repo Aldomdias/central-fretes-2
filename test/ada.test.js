@@ -348,13 +348,20 @@ test('continuacao da contagem (pergunta #22): por transportadora, reenvio e nome
   assert.equal((await falar('quantas faturas com divergência vencem hoje')).meta.caminho, 'agente');
 });
 
-test('consulta que a OpenAI usou e foi aprovada vira exemplo para a ADA; sem aprovacao nao', async () => {
+test('consulta que a OpenAI usou e vira exemplo para a ADA sem precisar de avaliacao; com Nao deixa de ser', async () => {
   const caso = (util) => ({ id: 'o', numero: 50, usuario_id: 'u1', util, status: 'RESPONDIDA', atendido_por: 'IA (OpenAI)', pergunta: 'qual fatura da WM com divergencia vence hoje', resposta: 'Sao 3', mensagens: [{ autor: 'usuario', texto: 'qual fatura da WM com divergencia vence hoje' }], consultas: [{ ferramenta: 'consultar_tabela', args: { tabela: 'faturas', filtros: [{ coluna: 'data_vencimento' }] }, linhas: 3 }, { ferramenta: 'consultar_tabela', args: { tabela: 'x' }, erro: 'falhou' }] });
   const ver = async (util) => { let c = ''; await responderAda({ db: {}, pergunta: pergunta('qual fatura da WM com divergencia vence amanha'), ia: {}, solicitante: { id: 'u1' }, perguntasBase: [caso(util)], responderAgente: async (_d, _p, ia) => { c = ia.conhecimento; return { resposta: 'ok', consultas: [] }; } }); return c; };
   const ok = await ver(true);
   assert.match(ok, /CONSULTAS QUE RESOLVERAM[\s\S]*data_vencimento/);
   assert.doesNotMatch(ok, /"tabela":"x"/);
-  assert.doesNotMatch(await ver(null), /CONSULTAS QUE RESOLVERAM/);
+  assert.match(await ver(null), /CONSULTAS QUE RESOLVERAM/);
+  assert.doesNotMatch(await ver(false), /CONSULTAS QUE RESOLVERAM/);
+  const p = (x) => perguntaServeDeBase({ resposta: 'r', status: 'RESPONDIDA', atendido_por: 'IA (Kimi)', ...x });
+  assert.equal(p({}), true);
+  assert.equal(p({ atendido_por: 'IA (ADA)' }), false); // nao aprende sozinha com o proprio erro
+  assert.equal(p({ atendido_por: 'IA (ADA)', util: true }), true);
+  for (const status of ['AGUARDANDO_HUMANO', 'PENDENTE', 'ERRO', 'EM_ANALISE']) assert.equal(p({ status }), false);
+  assert.equal(p({ avaliacao: { precisa_humano: true } }), false);
 });
 
 test('modelo so escolhe a ferramenta de vencimento; o codigo escreve o resultado', async () => {

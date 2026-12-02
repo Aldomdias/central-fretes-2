@@ -9,11 +9,12 @@ export function termos(texto) {
     .map((t) => (t.length > 4 && /[a-z]s$/.test(t) ? t.slice(0, -1) : t));
 }
 
-// Vira conhecimento: util=true, ou ENCERRADA sem avaliacao negativa. A propria ADA so entra se aprovada (util=true).
+// Vira conhecimento sozinha quando respondida ou encerrada; so o "Nao" tira. Nao entra o que ficou para a equipe resolver.
+// Excecao: resposta da propria ADA so com "Sim", para ela nao aprender com os proprios erros.
 export function perguntaServeDeBase(p) {
   if (!p || p.util === false || !String(p.resposta || '').trim()) return false;
   if (/\bADA\b/.test(String(p.atendido_por || '')) && p.util !== true) return false;
-  return p.util === true || p.status === 'ENCERRADA';
+  return p.util === true || p.status === 'ENCERRADA' || (p.status === 'RESPONDIDA' && !p.avaliacao?.precisa_humano);
 }
 
 export function quemRespondeu(p) {

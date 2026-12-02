@@ -115,7 +115,8 @@ cálculo, pode diferir da usada na época.
 
 ### Base de conhecimento
 
-Entram perguntas com `util=true` ou **Encerradas** sem avaliação negativa, respondidas por Claude, OpenAI, Kimi ou equipe. Resposta
+Entram sozinhas as perguntas **Respondidas** ou **Encerradas** por Claude, OpenAI, Kimi ou equipe; a avaliação "Não" tira na hora. Não entra o que ficou aguardando a equipe
+(`precisa_humano`), em erro ou reaberto. Risco aceito pelo Aldo em 02/12/2026: sem avaliação, uma resposta errada pode virar referência até alguém marcar "Não". Resposta
 da própria ADA só entra se alguém marcar como útil. A busca é por similaridade de texto (BM25), sem treino. A resposta mostra o número da pergunta, quem respondeu, a data e o começo da resposta.
 
 Um caso antigo pode estar vencido. Exemplo real: a pergunta #5 diz que a Ferreira calculava sem ICMS, e em 02/12 o CT-e 7118 já sai com
@@ -147,7 +148,7 @@ A mesma contagem é a ferramenta `faturas_por_vencimento`, disponível para ADA,
 
 - Botões **"Não resolveu: passar para OpenAI / Kimi / Claude"** nas perguntas da ADA. É manual: só aí a conversa inteira vai para a nuvem. O prompt da nuvem manda
   responder o pedido original e refazer as consultas, porque a resposta anterior da ADA pode estar errada.
-- Resposta da OpenAI, Kimi ou Claude marcada como útil (ou encerrada sem avaliação negativa) entra na base. As consultas que funcionaram nela viram **exemplo de
+- Resposta da OpenAI, Kimi ou Claude entra na base, salvo avaliação "Não". As consultas que funcionaram nela viram **exemplo de
   consulta** para o modelo local em perguntas parecidas, respeitando quem pode ver o caso. Os valores antigos não são reaproveitados.
 - Toda referência usada sai na resposta com número, autor e data. O Claude precisa enviar `--consultas-arquivo`; sem isso, dele fica só o texto. Resposta da equipe também
   é só texto.

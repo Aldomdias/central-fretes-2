@@ -411,14 +411,14 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
         </div>
       )}
 
-      {pergunta.respondido_em && dono && pergunta.util == null && (
+      {pergunta.respondido_em && (dono || equipe) && pergunta.util == null && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-          A resposta ajudou?{pergunta.atendente !== 'ADA' ? ' (Sim também ensina a ADA)' : ''}
+          A resposta ajudou?{pergunta.atendente !== 'ADA' ? ' (Sem avaliação, ensina a ADA; com Não, deixa de ensinar)' : ''}
           <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: true }))}>Sim</button>
           <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: false }))}>Não</button>
         </div>
       )}
-      {pergunta.util != null && <div style={{ fontSize: 12, color: 'var(--muted)' }}>Avaliação do usuário: {pergunta.util ? 'ajudou' : 'não ajudou'}</div>}
+      {pergunta.util != null && <div style={{ fontSize: 12, color: 'var(--muted)' }}>Avaliação: {pergunta.util ? 'ajudou' : 'não ajudou'}{(dono || equipe) && <button type="button" className="btn-link" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: !pergunta.util }))}> Mudar para {pergunta.util ? '“Não”' : '“Sim”'}</button>}</div>}
 
       {(dono || equipe) && (
         <div style={{ display: 'grid', gap: 8 }}>
@@ -443,7 +443,7 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
               {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
             </button>
             {pergunta.atendente === 'ADA' && reabrir && pergunta.categoria !== 'FORMATAR_TABELA' && [['OPENAI', 'OpenAI'], ['KIMI', 'Kimi'], ['CLAUDE', 'Claude']].map(([chave, nome]) => (
-              <button key={chave} type="button" className="btn-secondary" disabled={ocupado} title={`Envia a conversa inteira para ${nome}. Se a resposta for marcada como útil, ensina a ADA.`} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: chave, correcao: Boolean(texto.trim()) && correcao, texto: [texto.trim(), PASSAR_ADIANTE].filter(Boolean).join('\n\n') }))}>
+              <button key={chave} type="button" className="btn-secondary" disabled={ocupado} title={`Envia a conversa inteira para ${nome}. A resposta ensina a ADA, a menos que seja avaliada com Não.`} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: chave, correcao: Boolean(texto.trim()) && correcao, texto: [texto.trim(), PASSAR_ADIANTE].filter(Boolean).join('\n\n') }))}>
                 Não resolveu: passar para {nome}
               </button>
             ))}
