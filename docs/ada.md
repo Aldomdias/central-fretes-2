@@ -123,14 +123,14 @@ ICMS. Por isso os dados atuais definem o diagnóstico, e o caso antigo é só re
 
 ### Correções da conversa
 
-- Depois de uma resposta da ADA, a mensagem com cara de correção vem com **"É uma correção"** marcada; a pessoa pode mudar. Fica em
+- Depois de uma resposta de IA, a mensagem com cara de correção vem com **"É uma correção"** marcada; a pessoa pode mudar. Fica em
   `ia_perguntas.mensagens[].correcao` (sem migration), como PENDENTE, e a pergunta vai para a equipe.
 - A gestão aprova na conversa (só para a transportadora do CT-e ou para todas) ou recusa. "O que a ADA aprendeu" lista as aprovadas e permite desfazer.
   Com a pergunta na fila ou em análise, não dá para decidir, para uma gravação não apagar a outra.
 - A correção aprovada aparece como orientação, com autor e aprovador, nas perguntas parecidas de **qualquer** usuário.
 - **Não muda valores nem diagnóstico.** Com CT-e ou fatura, também não vai para o modelo: no teste real o 1,7B inventou "ICMS destacado, conforme
   orientação da equipe". Sem referência, ela vai para o modelo, porque ajuda a escolher a consulta.
-- Só vale para a ADA. Claude, OpenAI e Kimi não leem essas correções. A trava de gestão é da tela: com as políticas abertas (abaixo), não é barreira real.
+- Vale para correção de resposta de qualquer IA, mas só a ADA usa: Claude, OpenAI e Kimi não leem essas correções. A trava de gestão é da tela: com as políticas abertas (abaixo), não é barreira real.
 
 ### Contagem por vencimento
 
@@ -143,12 +143,14 @@ vencimento, lançamento ou pagamento quando a pergunta pede, a resposta não é 
 Pedido de planilha gera um Excel (faturas, por transportadora, por auditor) anexado à resposta. O bucket de anexos é público (abaixo).
 A mesma contagem é a ferramenta `faturas_por_vencimento`, disponível para ADA, OpenAI e Kimi.
 
-### Passar para a OpenAI e aprender com ela
+### Passar para outra IA e aprender com todas
 
-- Botão **"Não resolveu: passar para a OpenAI"** nas perguntas da ADA. É manual: só aí a conversa inteira vai para a nuvem. O prompt da nuvem manda
+- Botões **"Não resolveu: passar para OpenAI / Kimi / Claude"** nas perguntas da ADA. É manual: só aí a conversa inteira vai para a nuvem. O prompt da nuvem manda
   responder o pedido original e refazer as consultas, porque a resposta anterior da ADA pode estar errada.
 - Resposta da OpenAI, Kimi ou Claude marcada como útil (ou encerrada sem avaliação negativa) entra na base. As consultas que funcionaram nela viram **exemplo de
   consulta** para o modelo local em perguntas parecidas, respeitando quem pode ver o caso. Os valores antigos não são reaproveitados.
+- Toda referência usada sai na resposta com número, autor e data. O Claude precisa enviar `--consultas-arquivo`; sem isso, dele fica só o texto. Resposta da equipe também
+  é só texto.
 
 ## Permissões (bloqueio aberto)
 
@@ -172,7 +174,7 @@ Com `prefers-reduced-motion` ele não anda; essa preferência não foi simulada 
 
 ## Validação
 
-- `node --test test/ada.test.js`: 30 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
+- `node --test test/ada.test.js`: 31 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
   tabela vencida, documento ambíguo, instrução maliciosa e runtime indisponível), worker, conhecimento e avatar.
 - `npm test`: as mesmas 23 falhas antigas do main, nenhuma nova. `vite build` concluído..
 - Dados reais, só leitura: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura

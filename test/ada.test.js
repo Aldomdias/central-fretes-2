@@ -363,3 +363,15 @@ test('modelo so escolhe a ferramenta de vencimento; o codigo escreve o resultado
   assert.match(r.texto, /^1 faturas em aberto com vencimento de 05\/12\/2026 a 08\/12\/2026/);
   assert.doesNotMatch(r.texto, /inventado/);
 });
+
+test('aprende com Claude, Kimi e OpenAI, sempre com a referencia; resposta da equipe nao herda consultas de outra IA', () => {
+  const caso = (nome, autor = 'ia') => ({ id: nome, numero: 60, util: true, atendido_por: nome, pergunta: 'x', resposta: 'ok', mensagens: [{ autor: 'usuario', texto: 'x' }, { autor, nome, texto: 'ok' }], consultas: [{ ferramenta: 'consultar_tabela', args: { tabela: 'faturas' }, linhas: 2 }] });
+  for (const nome of ['IA (Claude)', 'IA (Kimi)', 'IA (OpenAI)']) {
+    const [b] = montarBase([caso(nome)], { perfil: 'GESTAO' });
+    assert.equal(b.autor, nome);
+    assert.equal(b.receitas.length, 1);
+  }
+  const [e] = montarBase([caso('Ana', 'humano')], { perfil: 'GESTAO' });
+  assert.equal(e.autor, 'equipe (Ana)');
+  assert.equal(e.receitas.length, 0);
+});

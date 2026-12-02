@@ -31,6 +31,7 @@ node scripts/ia-perguntas-atender.mjs responder 12 --texto-arquivo _saida/ia-per
   - `--status AGUARDANDO_HUMANO` quando depende de alguém da equipe, como uma decisão, um dado que falta ou uma correção no sistema;
   - `--tipo DUVIDA|PROBLEMA_DADOS|BUG_SISTEMA|MELHORIA|TAREFA|OUTRO`, `--prioridade BAIXA|MEDIA|ALTA`;
   - `--acao "..."`: o que a equipe deve fazer. `--resumo "..."`: uma linha de resumo.
+  - `--consultas-arquivo consultas.json`: as consultas que resolveram, em `[{"ferramenta":"consultar_tabela","args":{...},"linhas":12}]` (`args` com tabela, colunas, filtros). **Enviar sempre que consultar o banco**: depois de aprovada, a resposta ensina a ADA.
 - Se não der para concluir na passagem, use `devolver <n>` para a pergunta voltar para a fila.
 - Quando o usuário replica, a pergunta volta para **PENDENTE** com a conversa inteira. Leia tudo antes de responder.
 

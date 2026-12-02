@@ -18,10 +18,10 @@ import {
   urlAnexo,
 } from '../services/iaPerguntasService';
 import { CorrecaoMensagem, LicoesAda } from '../components/AdaCorrecoes';
-import { pareceCorrecao, respondidaPelaAda } from '../utils/adaCorrecoes';
+import { pareceCorrecao, respondidaPorIa } from '../utils/adaCorrecoes';
 import AdaPainel from '../components/AdaPainel';
 
-const PASSAR_OPENAI = 'A ADA não resolveu. Releia a conversa inteira e responda por completo o que foi pedido, consultando o sistema.';
+const PASSAR_ADIANTE = 'A ADA não resolveu. Releia a conversa inteira e responda por completo o que foi pedido, consultando o sistema.';
 const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
 
 function proximaPassagem() {
@@ -330,8 +330,8 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
 
   // Marcada sozinha quando o texto parece correcao; a pessoa pode mudar.
   const [correcaoManual, setCorrecaoManual] = useState(null);
-  const daAda = respondidaPelaAda(pergunta);
-  const correcao = daAda && (correcaoManual ?? pareceCorrecao(texto));
+  const temResposta = respondidaPorIa(pergunta);
+  const correcao = temResposta && (correcaoManual ?? pareceCorrecao(texto));
 
   const executar = async (acao) => {
     setOcupado(true);
@@ -428,7 +428,7 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             </div>
           )}
           <textarea rows={3} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={reabrir ? 'Novo questionamento ou complemento...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
-          {daAda && texto.trim() && (
+          {temResposta && texto.trim() && (
             <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
               <input type="checkbox" checked={correcao} onChange={(e) => setCorrecaoManual(e.target.checked)} />
               É uma correção: ensinar a ADA para os próximos casos (vale depois da aprovação da gestão)
@@ -442,11 +442,11 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos, atendente, correcao }))}>
               {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
             </button>
-            {pergunta.atendente === 'ADA' && reabrir && pergunta.categoria !== 'FORMATAR_TABELA' && (
-              <button type="button" className="btn-secondary" disabled={ocupado} title="Envia a conversa inteira para a OpenAI (nuvem). Se a resposta for marcada como útil, ensina a ADA." onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: 'OPENAI', texto: [texto.trim(), PASSAR_OPENAI].filter(Boolean).join('\n\n') }))}>
-                Não resolveu: passar para a OpenAI
+            {pergunta.atendente === 'ADA' && reabrir && pergunta.categoria !== 'FORMATAR_TABELA' && [['OPENAI', 'OpenAI'], ['KIMI', 'Kimi'], ['CLAUDE', 'Claude']].map(([chave, nome]) => (
+              <button key={chave} type="button" className="btn-secondary" disabled={ocupado} title={`Envia a conversa inteira para ${nome}. Se a resposta for marcada como útil, ensina a ADA.`} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: chave, correcao: Boolean(texto.trim()) && correcao, texto: [texto.trim(), PASSAR_ADIANTE].filter(Boolean).join('\n\n') }))}>
+                Não resolveu: passar para {nome}
               </button>
-            )}
+            ))}
             {equipe && (
               <button type="button" className="btn-secondary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto, arquivos }))}>
                 Responder como equipe e encerrar
@@ -550,7 +550,7 @@ export default function PerguntasIaPage({ sessao }) {
       {aviso && <div className="panel-card" style={{ fontSize: 13 }}>{aviso}</div>}
 
       {equipe && <CardConsumoIa />}
-      {equipe && <LicoesAda sessao={sessao} versao={perguntas} onMudou={carregar} />}
+      {equipe && <LicoesAda sessao={sessao} versao={perguntas} onMudou={carregar} onAbrir={setSelecionadaId} />}
 
       <AdaPainel perguntas={perguntas} onAbrir={setSelecionadaId} />
 

@@ -217,7 +217,7 @@ export const completarIlike = (nome, args) => (nome !== 'consultar_tabela' || !A
 
 // O que outra IA consultou e resolveu (resposta aprovada) vira exemplo de consulta para o modelo local.
 const exemplosDe = (casos) => {
-  const linhas = casos.filter((c) => c.receitas.length).map((c) => `- Pergunta parecida: ${limparInstrucoes(String(c.pergunta).slice(0, 200)).limpo}\n${c.receitas.map((r) => `  ${r.ferramenta} ${JSON.stringify(r.args).slice(0, 500)}`).join('\n')}`);
+  const linhas = casos.filter((c) => c.receitas.length).map((c) => `- Pergunta #${c.numero}, resolvida por ${c.autor} em ${c.em || '-'}: ${limparInstrucoes(String(c.pergunta).slice(0, 200)).limpo}\n${c.receitas.map((r) => `  ${r.ferramenta} ${JSON.stringify(r.args).slice(0, 500)}`).join('\n')}`);
   return linhas.length ? `\n\nCONSULTAS QUE RESOLVERAM PERGUNTAS PARECIDAS (use como modelo, trocando datas e nomes; os valores antigos não valem):\n${linhas.join('\n')}` : '';
 };
 
@@ -239,7 +239,7 @@ const ACAO = {
   ENTRADA_INSUFICIENTE: 'Completar os dados do CT-e e recalcular.', TABELA_FORA_VIGENCIA: 'Conferir a vigência da tabela aplicada.',
   SEM_RESULTADO: 'Processar o CT-e na auditoria.',
 };
-const listaCasos = (casos) => `Casos parecidos já respondidos (valem na data; o cadastro pode ter mudado):\n${casos.map((c) => `- Pergunta #${c.numero}, respondida por ${c.autor} em ${c.em || '-'}: ${limparInstrucoes(String(c.resposta).replace(/\s+/g, ' ').slice(0, 300)).limpo}${String(c.resposta).length > 300 ? '…' : ''}`).join('\n')}`;
+const listaCasos = (casos) => `Referências de casos já resolvidos (valem na data; o cadastro pode ter mudado):\n${casos.map((c) => `- Pergunta #${c.numero}, respondida por ${c.autor} em ${c.em || '-'}${c.receitas.length ? ' (com consultas registradas)' : ''}: ${limparInstrucoes(String(c.resposta).replace(/\s+/g, ' ').slice(0, 300)).limpo}${String(c.resposta).length > 300 ? '…' : ''}`).join('\n')}`;
 
 const listaLicoes = (licoes) => `Orientações aprovadas pela equipe (não alteram os valores apurados):\n${licoes.map((l) => `- ${l.limpo} (pergunta #${l.numero}, por ${l.autor || '-'}, aprovada por ${l.aprovador || '-'} em ${l.em || '-'}${l.transportadora ? `, só ${l.transportadora}` : ''})`).join('\n')}`;
 
@@ -278,7 +278,7 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     return { ...l, limpo, achou };
   }).filter((l) => !l.achou);
   const textoLicoes = licoes.length ? `\n\nORIENTAÇÕES DA EQUIPE:\n${licoes.map((l) => `- ${l.limpo}`).join('\n')}` : '';
-  const fontesUsadas = [...casos.map((c) => ({ pergunta: c.numero, score: c.score })), ...licoes.map((l) => ({ correcao: l.numero, em: l.em }))];
+  const fontesUsadas = [...casos.map((c) => ({ pergunta: c.numero, autor: c.autor, em: c.em, score: c.score, exemplo: c.receitas.length > 0 })), ...licoes.map((l) => ({ correcao: l.numero, em: l.em }))];
 
   // Contagem do dia: pergunta comum, respondida sem modelo.
   const contagem = !ctes.length && !faturas.length ? String(ultima).match(CONTAGEM) : null;
@@ -345,7 +345,7 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
           `${pronto.total} faturas${situacao}${escolhida.transportadora ? ` de ${escolhida.transportadora}` : ''} com vencimento ${escolhida.de ? `de ${dia(escolhida.de)} a` : 'até'} ${dia(escolhida.ate)}, somando ${reais(pronto.valor_total)}. [E1]`,
           ...bloco('Por transportadora:', pronto.por_transportadora), ...bloco('Por auditor:', pronto.por_auditor),
           '', 'Atenção: o período e a transportadora foram entendidos pelo modelo local. Confira se são os que você pediu.',
-          '', `Evidências:\n[E1] faturas_por_vencimento ${JSON.stringify(escolhida)}`, ...(licoes.length ? ['', listaLicoes(licoes)] : []),
+          '', `Evidências:\n[E1] faturas_por_vencimento ${JSON.stringify(escolhida)}`, ...(licoes.length ? ['', listaLicoes(licoes)] : []), ...(casos.length ? ['', listaCasos(casos)] : []),
         ].join('\n'),
         consultas: [{ ferramenta: 'faturas_por_vencimento', args: escolhida, linhas: pronto.linhas }], tokens: r.tokens || 0, status: 'AGUARDANDO_HUMANO',
         avaliacao: { tipo: 'DUVIDA', prioridade: 'MEDIA', precisa_humano: true, acao_sugerida: 'Conferir o período entendido.', resumo: `Faturas${situacao} por vencimento`, fontes: fontesUsadas }, meta: { caminho: 'ferramenta' },

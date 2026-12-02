@@ -1,4 +1,4 @@
-import { decidirCorrecao, EM_CURSO, licoesAprovadas, novaCorrecao, respondidaPelaAda } from '../utils/adaCorrecoes.js';
+import { decidirCorrecao, EM_CURSO, licoesAprovadas, novaCorrecao, respondidaPorIa } from '../utils/adaCorrecoes.js';
 import { getSupabaseClient } from '../lib/supabaseClient';
 
 export const CATEGORIAS_PERGUNTA = [
@@ -150,7 +150,7 @@ export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [],
   // Le a conversa atual: a tela pode estar atrasada e apagaria uma decisao de correcao ou uma resposta recente.
   const atual = await conversaAtual(pergunta.id);
   const nova = { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos };
-  if (correcao && respondidaPelaAda(atual)) nova.correcao = novaCorrecao(atual);
+  if (correcao && respondidaPorIa(atual)) nova.correcao = novaCorrecao(atual);
   const mensagens = [...(atual.mensagens || []), nova];
   const { data, error } = await cliente().from('ia_perguntas').update({
     mensagens, qtd_anexos: contarAnexos(mensagens), trabalho: null,

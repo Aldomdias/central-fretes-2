@@ -37,7 +37,7 @@ export function montarBase(perguntas = [], solicitante = null, ignorarId = null)
     return {
       id: p.id, numero: p.numero, categoria: p.categoria, pergunta: p.pergunta, resposta: p.resposta, autor: quemRespondeu(p),
       em: String(p.respondido_em || p.atualizado_em || '').slice(0, 10),
-      receitas: (p.consultas || []).filter((c) => ['consultar_tabela', 'faturas_por_vencimento'].includes(c.ferramenta) && !c.erro && Number(c.linhas) > 0 && c.args).slice(-2).map((c) => ({ ferramenta: c.ferramenta, args: c.args })),
+      receitas: (/^equipe/.test(quemRespondeu(p)) ? [] : p.consultas || []).filter((c) => ['consultar_tabela', 'faturas_por_vencimento'].includes(c.ferramenta) && !c.erro && Number(c.linhas) > 0 && c.args).slice(-2).map((c) => ({ ferramenta: c.ferramenta, args: c.args })),
       consultas: (p.consultas || []).map((c) => c.ferramenta).filter(Boolean), freq, tamanho: lista.length,
     };
   });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { decidirCorrecaoAda, listarLicoesAda } from '../services/iaPerguntasService';
-import { EM_CURSO } from '../utils/adaCorrecoes';
+import { correcoesPendentes, EM_CURSO } from '../utils/adaCorrecoes';
 
 const ROTULO = { PENDENTE: 'aguardando a gestão', APROVADA: 'aprovada', RECUSADA: 'recusada' };
 const caixa = { fontSize: 12, marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', color: 'var(--muted)' };
@@ -26,7 +26,8 @@ export function CorrecaoMensagem({ pergunta, mensagem, indice, sessao, ocupado, 
 }
 
 // O que a ADA ja aprendeu (so gestao), com opcao de desfazer.
-export function LicoesAda({ sessao, versao, onMudou }) {
+export function LicoesAda({ sessao, versao, onMudou, onAbrir }) {
+  const pendentes = correcoesPendentes(versao);
   const [aberto, setAberto] = useState(false);
   const [licoes, setLicoes] = useState([]);
   const [erro, setErro] = useState('');
@@ -47,6 +48,12 @@ export function LicoesAda({ sessao, versao, onMudou }) {
         <div className="panel-title" style={{ margin: 0 }}>O que a ADA aprendeu</div>
         <button type="button" className="btn-secondary" onClick={() => setAberto((v) => !v)}>{aberto ? 'Ocultar' : 'Ver correções aprovadas'}</button>
       </div>
+      {pendentes.length > 0 && (
+        <div style={caixa}>
+          <strong>Correções aguardando aprovação:</strong>
+          {pendentes.map((p) => <button type="button" key={p.id} className="btn-secondary" onClick={() => onAbrir(p.id)}>#{p.numero}</button>)}
+        </div>
+      )}
       {erro && <div style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
       {aberto && !erro && !licoes.length && <div style={{ fontSize: 13 }}>Nenhuma correção aprovada ainda.</div>}
       {aberto && licoes.map((l) => (

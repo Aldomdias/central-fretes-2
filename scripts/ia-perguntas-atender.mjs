@@ -10,6 +10,7 @@
 //   node scripts/ia-perguntas-atender.mjs responder <numero> (--texto "..." | --texto-arquivo resposta.md)
 //        [--anexo arquivo.xlsx]... [--status RESPONDIDA|AGUARDANDO_HUMANO] [--tipo DUVIDA|PROBLEMA_DADOS|BUG_SISTEMA|MELHORIA|TAREFA|OUTRO]
 //        [--prioridade BAIXA|MEDIA|ALTA] [--acao "acao sugerida para a equipe"] [--resumo "1 linha"]
+//        [--consultas-arquivo consultas.json]  -> o que foi consultado; ensina a ADA: [{"ferramenta":"consultar_tabela","args":{...},"linhas":12}]
 //   node scripts/ia-perguntas-atender.mjs devolver <numero>      -> volta para PENDENTE (desiste do atendimento)
 //
 // Conexao: VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY do .env (mesmo acesso da tela).
@@ -161,11 +162,14 @@ async function responder(numero) {
   if (!texto) throw new Error('Informe --texto ou --texto-arquivo.');
   const status = String(op.status || 'RESPONDIDA').toUpperCase();
   if (!['RESPONDIDA', 'AGUARDANDO_HUMANO', 'ENCERRADA'].includes(status)) throw new Error('--status deve ser RESPONDIDA, AGUARDANDO_HUMANO ou ENCERRADA.');
+  const consultas = op['consultas-arquivo'] ? JSON.parse(fs.readFileSync(op['consultas-arquivo'], 'utf8')) : null;
+  if (consultas && (!Array.isArray(consultas) || consultas.some((c) => !c?.ferramenta || typeof c.args !== 'object'))) throw new Error('--consultas-arquivo deve ser uma lista de {ferramenta, args, linhas}.');
   const anexos = await subirAnexos(p, op.anexo);
   const mensagens = [...conversaDe(p), { autor: 'ia', nome: NOME_IA, texto, em: agora(), anexos }];
   const { error } = await db.from('ia_perguntas').update({
     mensagens,
     resposta: texto,
+    consultas, // sem isso ficariam as consultas de outra IA que tentou antes
     status,
     avaliacao: {
       tipo: String(op.tipo || (['FORMATAR_TABELA', 'ANALISE'].includes(p.categoria) ? 'TAREFA' : 'DUVIDA')).toUpperCase(),
