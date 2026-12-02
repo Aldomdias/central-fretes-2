@@ -16,6 +16,7 @@
  */
 import { createClient } from '@supabase/supabase-js';
 import * as tabelasVerum from './_iaTabelasVerum.mjs';
+import { avisarChamadosClaude } from './_avisoClaude.mjs';
 import { janelaConferencia } from '../src/utils/conferenciaFaturasEmail.js';
 
 export const config = { maxDuration: 300 };
@@ -630,20 +631,37 @@ async function gerarTarefasFixas(db) {
 export default async function handler(req, res) {
   const urlReq = String(req.url || '');
   const manual = /[?&]agora=1\b/.test(urlReq);
+  const soAvisar = /[?&]avisar=1\b/.test(urlReq); // tela: acabou de entrar chamado do Claude
   const continuar = (urlReq.match(/[?&]continuar=([0-9a-f-]{36})/) || [])[1] || '';
   const profundidade = Number(req.headers['x-ia-encadeamento'] || 0);
   const segredo = process.env.CRON_SECRET;
-  if (!manual && segredo && req.headers.authorization !== `Bearer ${segredo}`) return res.status(401).json({ erro: 'Nao autorizado.' });
+  if (!manual && !soAvisar && segredo && req.headers.authorization !== `Bearer ${segredo}`) return res.status(401).json({ erro: 'Nao autorizado.' });
   const inicio = Date.now();
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const chave = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !chave) return res.status(500).json({ erro: 'SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY nao configuradas.' });
   const db = createClient(url, chave, { auth: { persistSession: false } });
 
+  if (soAvisar) {
+    try {
+      const r = await avisarChamadosClaude(db);
+      return res.status(200).json({ ok: true, avisados: r.avisados.length });
+    } catch (e) {
+      console.error(e);
+      return res.status(502).json({ erro: 'Nao foi possivel enviar o aviso; o cron tenta de novo.' });
+    }
+  }
+
   // Tarefas fixas (ex.: conferencia diaria das faturas do e-mail x AMD as 8h): entram sozinhas na fila.
   let tarefasGeradas = [];
   if (!continuar) {
     try { tarefasGeradas = await gerarTarefasFixas(db); } catch (e) { tarefasGeradas = [`erro: ${e.message}`]; }
+  }
+
+  // Chamados do Claude ainda sem aviso (inclui a tarefa fixa recem-criada e o que falhou antes).
+  let avisoClaude = null;
+  if (!continuar) {
+    try { avisoClaude = await avisarChamadosClaude(db); } catch (e) { console.error(e); avisoClaude = { erro: 'falha no aviso' }; }
   }
 
   // So as perguntas destinadas a OpenAI/Kimi. As do Claude (padrao) sao atendidas pelo script local.
@@ -732,7 +750,7 @@ export default async function handler(req, res) {
       finalizado_em: agoraIso(), respondidas, erros, tokens: tokensTotal, detalhe: detalhe.join(' | ').slice(0, 2000),
     }).eq('id', rodadaId);
   }
-  return res.status(200).json({ ok: true, pendentes: fila?.length || 0, respondidas, erros, tokens: tokensTotal, encadeou, tarefas_fixas: tarefasGeradas, detalhe });
+  return res.status(200).json({ ok: true, pendentes: fila?.length || 0, respondidas, erros, tokens: tokensTotal, encadeou, tarefas_fixas: tarefasGeradas, aviso_claude: avisoClaude, detalhe });
 }
 
 // Para teste local (scripts de teste com banco/IA simulados).
