@@ -821,6 +821,8 @@ export function totalAdicionalAutorizadoCarga(solicitacoes = [], carga) {
   return (solicitacoes || [])
     .filter((item) => (
       chaveDist(item.distKey || item.dist_key || item.dist) === distKey
+      // Autorizacao de CT-e (Autorizacoes Lotacao) vale so para o proprio CT-e: ver adicionalCteLancado.
+      && item.fonteFluxo !== 'TRANSPORTE_AUTORIZACAO'
       && ['APROVADO', 'APROVADO_OPERACAO'].includes(String(item.status || '').toUpperCase())
     ))
     .reduce((acc, item) => {
@@ -834,9 +836,27 @@ export function totalAutorizadoCarga(solicitacoes = [], carga) {
   return (Number(carga.valorComparacao) || 0) + totalAdicionalAutorizadoCarga(solicitacoes, carga);
 }
 
+const numeroCteComparavel = (valor) => normalizarCte(valor).replace(/^0+(?=\d)/, '');
+
+// Valor autorizado para CT-es ja lancados nesta viagem: abate so o que o proprio CT-e passou, sem dar folga
+// aos outros CT-es da DIST. Finalizado pela auditoria continua valendo.
+export function adicionalCteLancado(lancamentos = [], solicitacoes = [], carga) {
+  if (!carga) return 0;
+  const distKey = chaveDist(carga.dist);
+  const lancadoPorCte = new Map();
+  (lancamentos || []).filter((l) => chaveDist(l.distKey || l.dist_key || l.dist) === distKey).forEach((l) => {
+    const cte = numeroCteComparavel(l.cte || l.cteKey);
+    if (cte) lancadoPorCte.set(cte, (lancadoPorCte.get(cte) || 0) + (Number(l.valorLancado) || 0));
+  });
+  return (solicitacoes || []).filter((s) => s.fonteFluxo === 'TRANSPORTE_AUTORIZACAO'
+    && chaveDist(s.distKey || s.dist) === distKey
+    && ['APROVADO_OPERACAO', 'FINALIZADO'].includes(String(s.status || '').toUpperCase()))
+    .reduce((acc, s) => acc + Math.min(Number(s.valorAdicionalAprovado) || 0, lancadoPorCte.get(numeroCteComparavel(s.cte)) || 0), 0);
+}
+
 export function saldoDisponivelCarga(lancamentos = [], solicitacoes = [], carga) {
   if (!carga) return 0;
-  return totalAutorizadoCarga(solicitacoes, carga) - totalLancadoCarga(lancamentos, carga);
+  return totalAutorizadoCarga(solicitacoes, carga) + adicionalCteLancado(lancamentos, solicitacoes, carga) - totalLancadoCarga(lancamentos, carga);
 }
 
 export function lancamentosDaCarga(lancamentos = [], carga) {
