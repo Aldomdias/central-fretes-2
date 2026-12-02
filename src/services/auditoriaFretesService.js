@@ -634,7 +634,8 @@ export async function buscarReferenciaCtes(chaves = [], { comDetalhes = false, l
     };
     for (const linha of data || []) {
       // Calculado pela DIST = lotacao, inclusive resultados gravados antes de o motor corrigir o canal.
-      const row = linha.origem_dist ? { ...linha, canal: 'LOTACAO' } : linha;
+      // DIST encontrada ou canal INTERCOMPANY (padronizado como lotação): exibe LOTACAO
+      const row = (linha.origem_dist || linha.canal === 'INTERCOMPANY') ? { ...linha, canal: 'LOTACAO' } : linha;
       const chave = normalizarChaveCte(row.chave_cte);
       if (chave) referencia.set(chave, maisRecente(referencia.get(chave), row));
       const numero = normalizarChaveCte(row.numero_cte);

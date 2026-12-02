@@ -1505,7 +1505,9 @@ function calcularLotacaoSoPelaDist(cte, contexto, mapaVinculos, calcularFraciona
 }
 
 function ehCanalLotacao(cte = {}) {
-  return ['LOTACAO', 'LOTAÇÃO'].includes(canalCategoria(pick(cte, ['canal', 'canal_original'])));
+  const cat = canalCategoria(pick(cte, ['canal', 'canal_original']));
+  // INTERCOMPANY = padronizado como lotação: só DIST, sem fracionado, sem DIST → Operação
+  return ['LOTACAO', 'LOTAÇÃO', 'INTERCOMPANY'].includes(cat);
 }
 
 // Tabela de lotação primeiro; depois o fracionado. Se nenhum dos dois calculou
@@ -1520,7 +1522,9 @@ export function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcula
 // mesmo que a base traga B2C/A DEFINIR. O canal da base fica no detalhe.
 function aplicarCanalLotacaoPelaDist(resultado) {
   const det = resultado?.detalhes_calculo;
-  if (det?.modalidade !== 'LOTACAO' || !det.dist || resultado.canal === 'LOTACAO') return resultado;
+  if (det?.modalidade !== 'LOTACAO' || resultado.canal === 'LOTACAO') return resultado;
+  // Converte quando casou com a DIST OU quando o canal original era INTERCOMPANY (padronizado como lotação)
+  if (!det.dist && resultado.canal !== 'INTERCOMPANY') return resultado;
   return { ...resultado, canal: 'LOTACAO', detalhes_calculo: { ...det, canal_base: resultado.canal || '' } };
 }
 
@@ -1561,11 +1565,11 @@ function decidirLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracion
 
 // CT-e de lotação (não fracionado): transportadora com tabela de lotação, que aparece no fluxo, ou canal
 // de lotação. B2C nunca (ex.: TransGP/Movvi B2C não vão para a Operação Lotação). Sem DIST na tabela nem no fluxo, quem informa a viagem é a Operação.
-// Fora: INTERCOMPANY (transferência não tem DIST no fluxo) e transportadora com tabela fracionada cadastrada
+// Fora: transportadora com tabela fracionada cadastrada
 // (SEM_ORIGEM/SEM_ROTA: o fracionado achou a transportadora, o problema é a rota) — ex.: Brasil Web, S3 Cargo.
 function cteDeLotacao(cte, contexto, mapaVinculos, porTabela, resultado = null) {
   const canal = canalCategoria(pick(cte, ['canal', 'canal_original']));
-  if (canal === 'INTERCOMPANY' || canal === 'B2C') return false;
+  if (canal === 'B2C') return false; // INTERCOMPANY agora tratado por ehCanalLotacao, não chega aqui
   if (porTabela) return true;
   if (transportadoraOperaLotacao(cte, contexto, mapaVinculos)) return true;
   if (['SEM_ORIGEM', 'SEM_ROTA'].includes(resultado?.status_calculo)) return false;
