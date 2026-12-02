@@ -172,7 +172,7 @@ Com `prefers-reduced-motion` ele não anda; essa preferência não foi simulada 
 
 ## Validação
 
-- `node --test test/ada.test.js`: 29 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
+- `node --test test/ada.test.js`: 30 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
   tabela vencida, documento ambíguo, instrução maliciosa e runtime indisponível), worker, conhecimento e avatar.
 - `npm test`: as mesmas 23 falhas antigas do main, nenhuma nova. `vite build` concluído..
 - Dados reais, só leitura: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura

@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx';
 import { conversaDe, digitos, executarFerramenta, FERRAMENTAS, norm, responderPergunta, TABELAS } from '../../api/_iaAgente.mjs';
 import { DIAGNOSTICO_CTE, montarTrilhaCalculo, reais, trilhaEmTexto } from '../../src/utils/trilhaCalculoCte.js';
 import { licoesAprovadas } from '../../src/utils/adaCorrecoes.js';
-import { agruparFaturas, contarVencimento, filtroQueFaltou, interpretarConversa, situacaoPedida } from './contagens.mjs';
+import { agruparFaturas, contarVencimento, faturasPorVencimento, filtroQueFaltou, interpretarConversa, situacaoPedida } from './contagens.mjs';
 import { montarBase, recuperar, recuperarLicoes } from './conhecimento.mjs';
 
 const MAX_REFERENCIAS = 6;
@@ -324,13 +324,33 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   // Sem CT-e/fatura citados: o modelo local decide o que consultar, com as mesmas ferramentas somente leitura.
   if (!ctes.length && !faturas.length) {
     const fontes = [];
+    // Escolhida a ferramenta de vencimento, o codigo escreve o resultado: o modelo errava ao redigir a lista.
+    let escolhida = null;
     const r = await responderAgente(db, { ...pergunta, mensagens: conversa.map((m) => ({ ...m, anexos: [] })) }, {
       ...ia, ferramentas: FERRAMENTAS_ADA, maxPassos: ia.maxPassos || 5, limiteSaida: 3500,
       conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${exemplosDe(casos)}`,
-      prepararArgs: (nome, args) => (nome === 'faturas_por_vencimento' ? { ...args, situacao: situacaoPedida(doUsuario.join('
-')) } : completarIlike(nome, args)),
-      aoConsultar: (nome, args, saida) => fontes.push({ nome, args, saida }),
-    }, Date.now() + (ia.prazoMs || 8 * 60000));
+      prepararArgs: (nome, args) => (nome === 'faturas_por_vencimento' ? { ...args, situacao: situacaoPedida(doUsuario.join(' ')) } : completarIlike(nome, args)),
+      aoConsultar: (nome, args, saida) => {
+        fontes.push({ nome, args, saida });
+        if (nome === 'faturas_por_vencimento' && /"total":\d/.test(saida)) { escolhida = args; throw new Error('ADA_RESULTADO_PRONTO'); }
+      },
+    }, Date.now() + (ia.prazoMs || 8 * 60000)).catch((e) => { if (escolhida) return { resposta: '', consultas: fontes.map((f) => ({ ferramenta: f.nome, args: f.args })) }; throw e; });
+    const pronto = escolhida ? await faturasPorVencimento(col.usar, escolhida) : null;
+    if (pronto && !pronto.erro) {
+      const dia = (d) => String(d).split('-').reverse().join('/');
+      const situacao = { TODAS: '', ABERTAS: ' em aberto', NAO_LANCADAS: ' em aberto e não lançadas', LANCADAS: ' lançadas' }[escolhida.situacao] || '';
+      const bloco = (titulo, lista) => ['', titulo, ...[...lista].sort((a, b) => b.qtd - a.qtd || b.valor - a.valor).slice(0, 15).map((g) => `- ${g.nome}: ${g.qtd} fatura${g.qtd > 1 ? 's' : ''}, ${reais(g.valor)}`), ...(lista.length > 15 ? [`(as 15 com mais faturas, de ${lista.length} listadas)`] : [])];
+      return {
+        texto: [
+          `${pronto.total} faturas${situacao}${escolhida.transportadora ? ` de ${escolhida.transportadora}` : ''} com vencimento ${escolhida.de ? `de ${dia(escolhida.de)} a` : 'até'} ${dia(escolhida.ate)}, somando ${reais(pronto.valor_total)}. [E1]`,
+          ...bloco('Por transportadora:', pronto.por_transportadora), ...bloco('Por auditor:', pronto.por_auditor),
+          '', 'Atenção: o período e a transportadora foram entendidos pelo modelo local. Confira se são os que você pediu.',
+          '', `Evidências:\n[E1] faturas_por_vencimento ${JSON.stringify(escolhida)}`, ...(licoes.length ? ['', listaLicoes(licoes)] : []),
+        ].join('\n'),
+        consultas: [{ ferramenta: 'faturas_por_vencimento', args: escolhida, linhas: pronto.linhas }], tokens: r.tokens || 0, status: 'AGUARDANDO_HUMANO',
+        avaliacao: { tipo: 'DUVIDA', prioridade: 'MEDIA', precisa_humano: true, acao_sugerida: 'Conferir o período entendido.', resumo: `Faturas${situacao} por vencimento`, fontes: fontesUsadas }, meta: { caminho: 'ferramenta' },
+      };
+    }
     const texto = limparModelo(r.resposta);
     const semFonte = numerosSemFonte(texto, [...fontes.map((f) => f.saida), textoPergunta, anexoLimpo, new Date().toISOString().slice(0, 10)].join('\n'));
     // Consulta vazia nao prova ausencia (o filtro pode estar errado).

@@ -356,3 +356,10 @@ test('consulta que a OpenAI usou e foi aprovada vira exemplo para a ADA; sem apr
   assert.doesNotMatch(ok, /"tabela":"x"/);
   assert.doesNotMatch(await ver(null), /CONSULTAS QUE RESOLVERAM/);
 });
+
+test('modelo so escolhe a ferramenta de vencimento; o codigo escreve o resultado', async () => {
+  const dados = [{ id: '1', numero_fatura: '1', transportadora: 'A', valor_fatura: 10, status: 'RECEBIDA', data_vencimento: '2026-12-05' }];
+  const r = await responderAda({ db: {}, pergunta: pergunta('qual transportadora com faturas em aberto entre 05/12 e 08/12'), ia: {}, executar: async () => ({ linhas: 1, dados }), responderAgente: async (_d, _p, ia) => { ia.aoConsultar('faturas_por_vencimento', { de: '2026-12-05', ate: '2026-12-08', situacao: 'ABERTAS' }, '{"linhas":1,"total":1}'); return { resposta: 'inventado' }; } });
+  assert.match(r.texto, /^1 faturas em aberto com vencimento de 05\/12\/2026 a 08\/12\/2026/);
+  assert.doesNotMatch(r.texto, /inventado/);
+});
