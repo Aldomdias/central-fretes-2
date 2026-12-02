@@ -11,6 +11,7 @@ import { montarEml } from '../utils/emailLaudoTransportador';
 import { analisarEntradaCtes, calcularMetaLancamento, gerarLaudoMetaHtml, ultimoDiaCompetencia } from '../utils/metaLancamentoCte';
 import { assuntoEmailProvisao, corpoEmailProvisao, gerarLaudoProvisaoHtml, nomeLaudoProvisao } from '../utils/laudoProvisaoHtml';
 import { avaliarCteParaBase } from '../services/cteBasePolicy';
+import { FLAGS_CP_PADRAO, grupoCpDaNf, grupoCpDoCte, GRUPOS_CP, textoGruposCp } from '../utils/provisaoGruposCp';
 import { classificarProvisao, cnpj14, resumirProvisao, serieDaChave, SITUACOES_PROVISAO } from '../utils/lancamentosCteSap';
 import {
   agruparNfsTracking, carregarCentrosCusto, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
@@ -90,10 +91,11 @@ const linhaTotal = (colunas, valores) => colunas.map((_, i) => (i === 0 ? 'Total
 export default function ProvisaoCtesPainel() {
   const [aberto, setAberto] = useState(true);
   const [competencia, setCompetencia] = useState(competenciaAnterior());
-  const [itens, setItens] = useState(null);
-  const [nfs, setNfs] = useState(null);
+  const [itensTodos, setItens] = useState(null); // com CP / CPS LOG; `itens` respeita as flags
+  const [nfsTodas, setNfs] = useState(null);
+  const [flagsCp, setFlagsCp] = useState(FLAGS_CP_PADRAO); // liga/desliga sem recalcular
   const [trackingCanceladas, setTrackingCanceladas] = useState(0);
-  const [foraTomador, setForaTomador] = useState(null); // CT-es com tomador fora do grupo (nao entram)
+  const [foraPolitica, setForaTomador] = useState(null); // CT-es com tomador fora do grupo (nao entram)
   const [snapshot, setSnapshot] = useState(null); // cabecalho do snapshot aberto (null = calculo ao vivo)
   const [calculadaPara, setCalculadaPara] = useState('');
   const [progresso, setProgresso] = useState('');
@@ -113,6 +115,37 @@ export default function ProvisaoCtesPainel() {
   const [metaPct, setMetaPct] = useState(95);
   const [corteMeta, setCorteMeta] = useState('');
   const [janelaEntrada, setJanelaEntrada] = useState(3);
+
+  // Provisao salva e' um retrato: as flags de CP / CPS LOG so valem no calculo ao vivo.
+  const itens = useMemo(() => (snapshot || !itensTodos ? itensTodos : itensTodos.filter((c) => !c.grupo_cp || flagsCp[c.grupo_cp])), [itensTodos, snapshot, flagsCp]);
+  const nfs = useMemo(() => (snapshot || !nfsTodas ? nfsTodas : nfsTodas.filter((n) => !n.grupo_cp || flagsCp[n.grupo_cp])), [nfsTodas, snapshot, flagsCp]);
+  // Quanto cada grupo pesa na provisao e no "a provisionar" do tracking.
+  const resumoCp = useMemo(() => {
+    if (snapshot || !itensTodos) return null;
+    const m = Object.fromEntries(Object.keys(GRUPOS_CP).map((k) => [k, { emitidos: 0, valorEmitido: 0, qtd: 0, valor: 0, qtdNf: 0, estimado: 0 }]));
+    itensTodos.forEach((c) => {
+      const g = m[c.grupo_cp];
+      if (!g) return;
+      const v = Number(c.valor_cte || 0);
+      g.emitidos += 1; g.valorEmitido += v;
+      if (c.provisao) { g.qtd += 1; g.valor += v; }
+    });
+    (nfsTodas || []).forEach((n) => {
+      const g = m[n.grupo_cp];
+      if (g && SITUACOES_PENDENTES.has(n.situacao)) { g.qtdNf += 1; g.estimado += Number(n.frete_estimado || 0); }
+    });
+    return m;
+  }, [itensTodos, nfsTodas, snapshot]);
+  const foraTomador = useMemo(() => {
+    if (!foraPolitica || !resumoCp) return foraPolitica;
+    const extras = Object.entries(GRUPOS_CP).filter(([k]) => !flagsCp[k] && resumoCp[k].emitidos)
+      .map(([k, g]) => ({ nome: `${g.rotulo} (excluído)`, qtd: resumoCp[k].emitidos, valor: resumoCp[k].valorEmitido }));
+    return {
+      qtd: foraPolitica.qtd + extras.reduce((a, x) => a + x.qtd, 0),
+      valor: foraPolitica.valor + extras.reduce((a, x) => a + x.valor, 0),
+      porTomador: [...foraPolitica.porTomador, ...extras].sort((a, b) => b.valor - a.valor),
+    };
+  }, [foraPolitica, resumoCp, flagsCp]);
 
   const atualizarHistorico = async () => {
     try {
@@ -142,7 +175,7 @@ export default function ProvisaoCtesPainel() {
     const foraDoMes = agrupadas.flatMap((n) => [...n.chaves_cte]).filter((c) => !valorPorChave.has(c));
     const extra = await buscarCtesNaBase(foraDoMes, setProgresso);
     extra.forEach((v, k) => valorPorChave.set(k, v));
-    setNfs(classificarNfsTracking(agrupadas, valorPorChave, filiais, competenciaCalc));
+    setNfs(classificarNfsTracking(agrupadas, valorPorChave, filiais, competenciaCalc).map((n) => ({ ...n, grupo_cp: grupoCpDaNf(n) })));
     setTrackingCanceladas(canceladas);
   };
 
@@ -174,14 +207,17 @@ export default function ProvisaoCtesPainel() {
       const filiais = await filiaisPorCnpj();
       const todosCtes = await carregarCtesCompetencia(competencia, setProgresso);
       // So CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu) — mesma regra da base de CT-es.
-      const opcoesTomador = { ocultarEbazar: true };
+      // CP Comercial e CPS LOG sao carregados marcados (grupo_cp) e ficam fora por padrao, via flag na tela.
+      const opcoesTomador = { ocultarEbazar: true, incluirCpsLog: true, incluirCpComercial: true };
       const ctes = [];
       const fora = { qtd: 0, valor: 0, porTomador: new Map() };
       todosCtes.forEach((c) => {
+        const grupo = grupoCpDoCte(c);
         const avaliacao = avaliarCteParaBase(c, opcoesTomador);
-        if (avaliacao.aceito) { ctes.push(c); return; }
+        const tomadorCp = (grupo === 'CP' || grupo === 'CPS') && avaliacao.codigo !== 'ebazar';
+        if (avaliacao.aceito || tomadorCp) { ctes.push({ ...c, grupo_cp: grupo }); return; }
         fora.qtd += 1; fora.valor += Number(c.valor_cte || 0);
-        const nome = avaliacao.codigo === 'ebazar' ? 'EBAZAR (excluído)' : avaliacao.codigo === 'cps_log' ? 'CPS LOG (excluído)'
+        const nome = avaliacao.codigo === 'ebazar' ? 'EBAZAR (excluído)'
           : String(c.tomador_servico || '').trim() || '(tomador vazio)';
         const t = fora.porTomador.get(nome) || { nome, qtd: 0, valor: 0 };
         t.qtd += 1; t.valor += Number(c.valor_cte || 0);
@@ -212,6 +248,7 @@ export default function ProvisaoCtesPainel() {
       const pendentes = [];
       const vistos = new Set();
       classificados.forEach((c) => {
+        if (c.grupo_cp) return; // CP (tomador ou transportadora) e CPS LOG nunca vao para a fila do robo
         const chave = String(c.chave_cte || '').replace(/\D/g, '');
         if (c.situacao !== 'NAO_LANCADO' || chave.length !== 44 || vistos.has(chave)) return;
         vistos.add(chave);
@@ -257,6 +294,12 @@ export default function ProvisaoCtesPainel() {
     } finally {
       setProgresso('');
     }
+  };
+
+  // Texto das flags para os relatorios (provisao salva antes das flags: nao informa).
+  const textoCp = () => {
+    const f = snapshot ? snapshot.resumo?.flagsCp : flagsCp;
+    return f ? textoGruposCp(f) : '';
   };
 
   const excluirSnapshot = async (s) => {
@@ -335,7 +378,7 @@ export default function ProvisaoCtesPainel() {
       await salvarSnapshotProvisao({
         competencia: calculadaPara,
         descricao: descricao.trim() || null,
-        resumo: { total: resumo.total, porTransportadora: resumo.porTransportadora, foraTomador, meta: metaLancamento },
+        resumo: { total: resumo.total, porTransportadora: resumo.porTransportadora, foraTomador, meta: metaLancamento, flagsCp },
         tracking_resumo: resumoTrackingCarregado || null,
         centros_custo: centros,
         qtd_provisao: resumo.total.provisao.qtd,
@@ -408,6 +451,7 @@ export default function ProvisaoCtesPainel() {
           `Gerado em ${new Date().toLocaleString('pt-BR')}${snapshot ? ` · provisão salva em ${dataHoraBr(snapshot.criado_em)}${snapshot.descricao ? ` (${snapshot.descricao})` : ''}` : ' · cálculo com os dados de hoje'}`,
           'Competência = data de emissão do CT-e. Provisão = CT-es lançados no SAP depois do mês + não lançados.',
           'Só CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fora (provisão e tracking).',
+          ...(textoCp() ? [textoCp()] : []),
         ],
         blocos,
       },
@@ -445,6 +489,7 @@ export default function ProvisaoCtesPainel() {
     porTransportadora: resumo.porTransportadora,
     tracking: resumoTracking,
     foraTomador,
+    gruposCp: textoCp(),
   });
 
   const baixar = (conteudo, nome, tipo) => {
@@ -529,6 +574,7 @@ export default function ProvisaoCtesPainel() {
         titulo: `Laudo — Tracking x CT-e · competência ${competenciaBr(calculadaPara)}`,
         informacoes: [
           `Gerado em ${new Date().toLocaleString('pt-BR')}${snapshot ? ` · a partir da provisão salva em ${dataHoraBr(snapshot.criado_em)}` : ''}`,
+          ...(textoCp() ? [textoCp()] : []),
           `NFs canceladas/devolvidas desconsideradas: ${num(resumoTracking.canceladas || 0)}`,
           'NF = linha do tracking com data na competência, agrupada pela chave da NF.',
           '"Fora da base" = o tracking tem a chave do CT-e, mas o documento não está na base de CT-es (pode não ter vindo da Sefaz).',
@@ -594,6 +640,26 @@ export default function ProvisaoCtesPainel() {
             {resumo && <button type="button" className="btn-primary" onClick={baixarEmail}>E-mail pronto (.eml)</button>}
             <button type="button" className="btn-secondary" onClick={() => setEditarCc((v) => !v)}>Centros de custo</button>
           </div>
+
+          {!snapshot && (
+            <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, marginBottom: 10 }}>
+              {Object.entries(GRUPOS_CP).map(([k, g]) => {
+                const d = resumoCp?.[k];
+                return (
+                  <label key={k} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="checkbox" checked={Boolean(flagsCp[k])} disabled={Boolean(progresso)}
+                      onChange={(e) => { const v = e.target.checked; setFlagsCp((f) => ({ ...f, [k]: v })); setTransportadora(''); setVisiveis(PAGINA); setVisiveisNf(PAGINA); }}
+                    />
+                    <span>
+                      {g.flag}
+                      {d && <span style={{ color: '#64748b' }}>{' '}({num(d.qtd)} CT-es na provisão · {dinheiro(d.valor)}{nfsTodas && incluirTracking ? ` + ${num(d.qtdNf)} NFs · ${dinheiro(d.estimado)}` : ''})</span>}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
 
           {editarCc && (
             <div className="hint-box compact" style={{ marginBottom: 10 }}>
@@ -691,7 +757,7 @@ export default function ProvisaoCtesPainel() {
           {resumo && foraTomador?.qtd > 0 && (
             <details className="hint-box compact" style={{ marginBottom: 8 }}>
               <summary style={{ cursor: 'pointer' }}>
-                {num(foraTomador.qtd)} CT-e(s) · {dinheiro(foraTomador.valor)} ficaram fora da provisão: EBAZAR, tomador fora do grupo (só CPX, ITR, GP Pneus, GRIP e Cantu) ou vazio.
+                {num(foraTomador.qtd)} CT-e(s) · {dinheiro(foraTomador.valor)} ficaram fora da provisão: EBAZAR, CP Comercial, CPS LOG, tomador fora do grupo (só CPX, ITR, GP Pneus, GRIP e Cantu) ou vazio.
               </summary>
               <div style={{ marginTop: 6, fontSize: 12 }}>
                 {foraTomador.porTomador.slice(0, 30).map((t) => <div key={t.nome}>{t.nome}: {num(t.qtd)} · {dinheiro(t.valor)}</div>)}
