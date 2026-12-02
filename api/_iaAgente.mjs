@@ -465,6 +465,17 @@ function contextoFormatacao(p) {
   return { canal, contexto: { pedido_do_usuario: textos.slice(0, 3000), referencia: p.referencia || '', canal } };
 }
 
+// Anexos da ultima mensagem do usuario que tem arquivo (a triagem da ADA le a planilha inteira).
+export async function anexosDoPedido(db, p) {
+  const comAnexo = conversaDe(p).filter((m) => m.autor === 'usuario' && (m.anexos || []).length);
+  const arquivos = [];
+  for (const a of comAnexo[comAnexo.length - 1]?.anexos || []) {
+    // eslint-disable-next-line no-await-in-loop
+    arquivos.push({ nome: a.nome, bytes: await baixarAnexo(db, a) });
+  }
+  return arquivos;
+}
+
 async function linhasDaFormatacao(db, p) {
   // Planilhas da ultima mensagem do usuario que tem anexo (num questionamento novo vale o arquivo novo).
   const doUsuario = conversaDe(p).filter((m) => m.autor === 'usuario' && (m.anexos || []).some((a) => tabelasVerum.ehPlanilha(a.nome)));

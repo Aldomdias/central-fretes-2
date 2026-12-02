@@ -248,13 +248,6 @@ test('worker so pega pergunta da ADA e grava a resposta como IA (ADA)', async ()
   assert.equal(linhas[1].status, 'PENDENTE');
 });
 
-test('formatar tabela na ADA e recusado com orientacao', async () => {
-  const linhas = [naFila({ categoria: 'FORMATAR_TABELA' })];
-  await rodada(bancoFila(linhas), { nome: 'ADA', model: 'local' }, { noAr: async () => true, log: mudo });
-  assert.equal(linhas[0].status, 'AGUARDANDO_HUMANO');
-  assert.match(linhas[0].resposta, /Claude, OpenAI ou Kimi/);
-});
-
 test('avatar: estado e balao saem so do que esta gravado e o dispensado nao volta', () => {
   const agora = Date.parse('2026-12-02T12:00:00Z');
   const p = (status, extra = {}) => ({ id: status, numero: 1, atendente: 'ADA', status, atualizado_em: '2026-12-02T11:59:00Z', atendido_por: 'IA (ADA)', ...extra });

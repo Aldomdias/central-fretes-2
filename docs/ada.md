@@ -90,7 +90,19 @@ Quando o modelo escolhe a consulta, a resposta sempre vai para conferência da e
 | `ADA_MODELO` | Arquivo `.gguf` (padrão `Qwen3-1.7B-Q8_0.gguf`) |
 | `ADA_DIR`, `ADA_PORTA`, `ADA_THREADS`, `ADA_CONTEXTO`, `ADA_GPU_CAMADAS`, `ADA_INTERVALO_S` | Ajustes de execução |
 | `ADA_CONHECIMENTO=todos` | Libera a base de conhecimento inteira para qualquer solicitante (ver Permissões) |
-| `ADA_FORMATAR_TABELA=1` | Aceita formatar tabela no modelo Verum (experimental). Desligado: a tela não oferece e o worker recusa com orientação |
+| `ADA_FORMATAR_TABELA=1` | Formatação pelo modelo local (experimental). Desligado: faz a triagem |
+
+## Triagem de tabela
+
+Em "Formatar tabela", a ADA lê a planilha anexada e responde em segundos, **sem usar o modelo** (`scripts/ada/tabelas.mjs`):
+
+- reconhece o formato: Verum/MD, template Cantu percentual ou por faixa, portal fracionado, taxas, generalidades, lotação, faixas em linha e matriz própria;
+- mostra o que leu e o que entendeu, com a fonte (pedido, ficha, planilha);
+- confere rota x frete, praça x cidade, IBGE x UF, faixas de peso e preço que cai quando o peso sobe;
+- pede de uma vez o que falta. Nunca supõe origem, canal, vigência, excedente ou mínimo. As respostas na conversa são relidas.
+
+Não converte, não gera arquivo e não grava no cadastro. PDF, imagem, arquivo acima de 40 MB e proposta em blocos de texto ela
+não lê: pede a planilha ou passa para outra IA. Planilha com mais de 60 mil linhas é lida em parte, e ela avisa.
 
 ## Como responde
 

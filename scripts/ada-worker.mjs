@@ -17,8 +17,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agoraIso, amostraAnexos, avisarAndamento, chamarModelo, conversaDe, finalizar, formatarTabela, subirArquivos } from '../api/_iaAgente.mjs';
+import { agoraIso, amostraAnexos, anexosDoPedido, avisarAndamento, chamarModelo, conversaDe, finalizar, formatarTabela, subirArquivos } from '../api/_iaAgente.mjs';
 import { responderAda, validarUrlLocal } from './ada/nucleo.mjs';
+import { respostaTriagem } from './ada/tabelas.mjs';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.ADA_DIR || path.join(process.env.LOCALAPPDATA || path.join(process.env.HOME || '.', '.local'), 'amd-ada');
@@ -86,15 +87,15 @@ async function baseDeConhecimento(db) {
 }
 
 // Atende UMA pergunta (ja travada). Separado do laco para teste com banco/runtime simulados.
-export async function atenderPergunta(db, p, ia, { responder = responderAda, chamar = chamarModelo, formatar = formatarTabela } = {}) {
+export async function atenderPergunta(db, p, ia, { responder = responderAda, chamar = chamarModelo, formatar = formatarTabela, anexosDe = anexosDoPedido } = {}) {
   let mensagens = conversaDe(p);
   if (p.categoria === 'FORMATAR_TABELA') {
     if (process.env.ADA_FORMATAR_TABELA !== '1') {
-      await finalizar(db, p, ia, {
-        texto: 'Formatação de tabela no modelo Verum ainda não está liberada na ADA (falta validar o modelo local em tabelas). Reabra escolhendo Claude, OpenAI ou Kimi.', status: 'AGUARDANDO_HUMANO',
-        avaliacao: { tipo: 'TAREFA', prioridade: 'MEDIA', precisa_humano: true, acao_sugerida: 'Reabrir com Claude, OpenAI ou Kimi.', resumo: 'Formatação não liberada na ADA' },
-      }, mensagens);
-      return 'formatacao recusada';
+      // Triagem em codigo, sem o modelo: reconhece, confere e pede o que falta.
+      const texto = mensagens.filter((m) => m.autor === 'usuario').map((m) => m.texto).join('\n');
+      const r = respostaTriagem(await anexosDe(db, p), { texto, referencia: p.referencia || '' });
+      await finalizar(db, p, ia, r, mensagens);
+      return r.avaliacao.resumo;
     }
     mensagens = await avisarAndamento(db, p, ia, 'Recebi a tabela e comecei a formatar no modelo Verum com o modelo local. Pode demorar.');
     const r = await formatar(db, { ...p, mensagens }, ia, Date.now() + 60 * 60000);
@@ -122,9 +123,11 @@ export async function rodada(db, ia, { noAr = runtimeNoAr, atender = atenderPerg
     const { data: travada } = await db.from('ia_perguntas').update({ status: 'EM_ANALISE', em_analise_desde: agoraIso(), tentativas: Number(p.tentativas || 0) + 1 })
       .eq('id', p.id).eq('status', p.status).eq('atendente', 'ADA').select('id').maybeSingle();
     if (!travada) continue;
+    // A triagem de tabela nao usa o modelo: funciona mesmo com o runtime fora.
+    const precisaModelo = p.categoria !== 'FORMATAR_TABELA' || process.env.ADA_FORMATAR_TABELA === '1';
     const falhar = (status, erro) => db.from('ia_perguntas').update({ status, erro: String(erro).slice(0, 500), em_analise_desde: null, atualizado_em: agoraIso() }).eq('id', p.id);
     // eslint-disable-next-line no-await-in-loop
-    if (!await noAr(ia)) { await falhar('ERRO', MSG_RUNTIME_FORA); log(`#${p.numero}: runtime fora do ar`); continue; }
+    if (precisaModelo && !await noAr(ia)) { await falhar('ERRO', MSG_RUNTIME_FORA); log(`#${p.numero}: runtime fora do ar`); continue; }
     const inicio = Date.now();
     try {
       // eslint-disable-next-line no-await-in-loop

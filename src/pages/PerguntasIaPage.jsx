@@ -21,6 +21,7 @@ import { CorrecaoMensagem, LicoesAda } from '../components/AdaCorrecoes';
 import { pareceCorrecao, respondidaPorIa } from '../utils/adaCorrecoes';
 import AdaPainel from '../components/AdaPainel';
 
+const GERAR_TABELA = 'A ADA fez a triagem. Gere a tabela no modelo Verum seguindo as respostas desta conversa e não suponha o que não foi informado.';
 const PASSAR_ADIANTE = 'A ADA não resolveu. Releia a conversa inteira e responda por completo o que foi pedido, consultando o sistema.';
 const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
 
@@ -442,9 +443,9 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos, atendente, correcao }))}>
               {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
             </button>
-            {pergunta.atendente === 'ADA' && reabrir && pergunta.categoria !== 'FORMATAR_TABELA' && [['OPENAI', 'OpenAI'], ['KIMI', 'Kimi'], ['CLAUDE', 'Claude']].map(([chave, nome]) => (
-              <button key={chave} type="button" className="btn-secondary" disabled={ocupado} title={`Envia a conversa inteira para ${nome}. A resposta ensina a ADA, a menos que seja avaliada com Não.`} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: chave, correcao: Boolean(texto.trim()) && correcao, texto: [texto.trim(), PASSAR_ADIANTE].filter(Boolean).join('\n\n') }))}>
-                Não resolveu: passar para {nome}
+            {pergunta.atendente === 'ADA' && reabrir && [['OPENAI', 'OpenAI'], ['KIMI', 'Kimi'], ['CLAUDE', 'Claude']].map(([chave, nome]) => (
+              <button key={chave} type="button" className="btn-secondary" disabled={ocupado} title={`Envia a conversa inteira para ${nome}. A resposta ensina a ADA, a menos que seja avaliada com Não.`} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: chave, correcao: Boolean(texto.trim()) && correcao, texto: [texto.trim(), pergunta.categoria === 'FORMATAR_TABELA' ? GERAR_TABELA : PASSAR_ADIANTE].filter(Boolean).join('\n\n') }))}>
+                {pergunta.categoria === 'FORMATAR_TABELA' ? 'Gerar a tabela com' : 'Não resolveu: passar para'} {nome}
               </button>
             ))}
             {equipe && (
