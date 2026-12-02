@@ -19,6 +19,7 @@ import {
 } from '../services/iaPerguntasService';
 import { CorrecaoMensagem, LicoesAda } from '../components/AdaCorrecoes';
 import { pareceCorrecao, respondidaPorIa } from '../utils/adaCorrecoes';
+import AdaEnviarTabela from '../components/AdaEnviarTabela';
 import AdaPainel from '../components/AdaPainel';
 
 const GERAR_TABELA = 'A ADA fez a triagem. Gere a tabela no modelo Verum seguindo as respostas desta conversa e não suponha o que não foi informado.';
@@ -391,6 +392,8 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
         )}
         {pergunta.status === 'ERRO' && <div style={{ fontSize: 12, color: '#c53030' }}>A IA não conseguiu responder: {pergunta.erro}</div>}
       </div>
+
+      {(dono || equipe) && <AdaEnviarTabela pergunta={pergunta} sessao={sessao} />}
 
       {equipe && pergunta.avaliacao && (
         <div style={{ fontSize: 12, border: '1px dashed var(--border)', borderRadius: 8, padding: 10, display: 'grid', gap: 4 }}>

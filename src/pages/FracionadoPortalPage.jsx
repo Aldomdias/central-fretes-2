@@ -1,3 +1,4 @@
+import AdaEnviarTabela from '../components/AdaEnviarTabela';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import { buscarCnpjRaizesPorNome } from '../services/lotacaoCotacaoService';
@@ -293,6 +294,7 @@ function FormatarComIa({ convite, canal, arquivos }) {
                     <a key={a.path || a.nome} href={urlAnexo(a)} target="_blank" rel="noreferrer" download={a.nome} style={{ ...btnSec, textDecoration: 'none' }}>⬇ {a.nome}</a>
                   ))}
                 </div>
+                <AdaEnviarTabela pergunta={p} sessao={carregarSessao()} />
               </div>
             )}
           </div>

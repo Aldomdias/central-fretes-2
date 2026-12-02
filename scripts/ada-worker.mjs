@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { agoraIso, amostraAnexos, anexosDoPedido, avisarAndamento, chamarModelo, conversaDe, finalizar, formatarTabela, subirArquivos } from '../api/_iaAgente.mjs';
 import { responderAda, validarUrlLocal } from './ada/nucleo.mjs';
 import { respostaTriagem } from './ada/tabelas.mjs';
+import { montarTabelaAmd } from './ada/tabelasAmd.mjs';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.ADA_DIR || path.join(process.env.LOCALAPPDATA || path.join(process.env.HOME || '.', '.local'), 'amd-ada');
@@ -87,13 +88,21 @@ async function baseDeConhecimento(db) {
 }
 
 // Atende UMA pergunta (ja travada). Separado do laco para teste com banco/runtime simulados.
-export async function atenderPergunta(db, p, ia, { responder = responderAda, chamar = chamarModelo, formatar = formatarTabela, anexosDe = anexosDoPedido } = {}) {
+export async function atenderPergunta(db, p, ia, { responder = responderAda, chamar = chamarModelo, formatar = formatarTabela, anexosDe = anexosDoPedido, montar = montarTabelaAmd, subir = subirArquivos } = {}) {
   let mensagens = conversaDe(p);
   if (p.categoria === 'FORMATAR_TABELA') {
     if (process.env.ADA_FORMATAR_TABELA !== '1') {
       // Triagem em codigo, sem o modelo: reconhece, confere e pede o que falta.
       const texto = mensagens.filter((m) => m.autor === 'usuario').map((m) => m.texto).join('\n');
       const r = respostaTriagem(await anexosDe(db, p), { texto, referencia: p.referencia || '' });
+      const tabela = await montar(db, r.triagem);
+      if (tabela) {
+        r.texto = `${r.texto}\n\n${tabela.texto}`;
+        if (tabela.arquivos.length) {
+          r.anexos = await subir(db, p, tabela.arquivos);
+          r.avaliacao.acao_sugerida = 'Conferir o batimento e escolher: enviar para Negociações ou cadastrar na transportadora.';
+        }
+      }
       await finalizar(db, p, ia, r, mensagens);
       return r.avaliacao.resumo;
     }

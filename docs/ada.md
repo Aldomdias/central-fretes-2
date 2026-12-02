@@ -193,3 +193,13 @@ Com `prefers-reduced-motion` ele não anda; essa preferência não foi simulada 
 - Dados reais, só leitura: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura
   10555396. Só as consultas levam de 1,2 s a 4 s.
 - A separação de `api/ia-perguntas.js` em módulo compartilhado foi conferida por carga do módulo e build, sem chamada real a OpenAI/Kimi.
+
+## Tabela no formato AMD, batimento e envio
+
+Depois da triagem completa e sem ⚠️, `scripts/ada/tabelasAmd.mjs` converte os formatos F1, F3, F4 e F6 pelo próprio importador do AMD (`buildImportPayload`).
+Sem resposta obrigatória, com problema grave ou formato próprio (F8, F9), não converte. Preço nunca passa pelo modelo.
+
+- **Batimento:** compara cidade por cidade (IBGE) com a origem cadastrada: preço por faixa, prazo, cidades a mais ou a menos, cotação sem preço, faixa repetida, generalidades e taxas por destino. Só leitura. O que não veio na tabela aparece como não comparado.
+- **Anexos:** rotas e fretes Verum, planilha de conferência e `-amd.json` (pacote que a tela envia).
+- **Envio:** botões na pergunta e no Portal de tabelas fracionado. `Enviar para Negociações` cria a negociação; `Cadastrar na transportadora` exige permissão de edição e só grava em origem sem tabela. O worker não grava tabela.
+- **Limites:** composição "peso + percentual" não vai para Negociações; mínimo como piso em faixa e ad valorem mínimo por praça param a conversão; PDF e imagem não são lidos.

@@ -21,7 +21,7 @@ export const ATENDENTES_IA = [
   { chave: 'CLAUDE', label: 'Claude', descricao: 'Atende tudo: dúvidas, formatação de tabela (inclusive PDF), análises e relatórios.' },
   { chave: 'OPENAI', label: 'OpenAI', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
   { chave: 'KIMI', label: 'Kimi', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
-  { chave: 'ADA', label: 'ADA (local)', descricao: 'IA local, sem custo: dúvidas de fatura e CT-e, com evidências, e triagem de tabela (confere a planilha e pede o que falta; ainda não gera os arquivos). Responde quando o worker da ADA está ligado.' },
+  { chave: 'ADA', label: 'ADA (local)', descricao: 'IA local, sem custo: dúvidas de fatura e CT-e, com evidências, e tabelas (confere, pede o que falta, converte para o AMD e bate com o cadastro). Responde quando o worker da ADA está ligado.' },
 ];
 // Analise/estudo pede raciocinio sobre a base: fica com o Claude.
 export const atendentesDaCategoria = (categoria) => {

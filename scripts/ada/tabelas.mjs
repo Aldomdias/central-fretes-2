@@ -1,5 +1,5 @@
 // Triagem de tabela de frete na ADA: reconhece o formato, diz o que leu, confere e pede o que falta.
-// Tudo em codigo: nenhum preco passa pelo modelo e nada e convertido nem gravado no cadastro. Guia: docs/ada.md
+// Tudo em codigo: nenhum preco passa pelo modelo e nada e gravado no cadastro. A conversao fica em tabelasAmd.mjs. Guia: docs/ada.md
 import * as XLSX from 'xlsx';
 import { parseNumeroPlanilha } from '../../src/utils/parseNumeroPlanilha.js';
 import { obterUfPorCodigoIbge } from '../../src/utils/formatacaoTabela.js';
@@ -52,7 +52,9 @@ function matrizDaAba(ws) {
   // Planilha formatada ate a coluna XFD derruba a leitura: limita a area util.
   const fim = { r: Math.min(r.e.r, r.s.r + MAX_LINHAS - 1), c: Math.min(r.e.c, r.s.c + MAX_COLUNAS - 1) };
   const linhas = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', range: { s: r.s, e: fim }, blankrows: true });
-  return { linhas, totalLinhas, cortada: totalLinhas > MAX_LINHAS, offset: r.s.r };
+  const pct = [];
+  for (let i = r.s.r; i <= fim.r; i += 1) for (let j = r.s.c; j <= fim.c; j += 1) { const c = ws[XLSX.utils.encode_cell({ r: i, c: j })]; if (c?.t === 'n' && /%\s*$/.test(c.w || '')) pct.push([i - r.s.r, j - r.s.c]); }
+  return { linhas, totalLinhas, cortada: totalLinhas > MAX_LINHAS, offset: r.s.r, pct };
 }
 
 // Cabecalho = linha com mais rotulos que casam com colunas conhecidas (aceita 2 linhas: grupo + campo).
@@ -127,7 +129,10 @@ export function lerAbas(arquivos) {
         const m = matrizDaAba(wb.Sheets[nome]);
         const oculta = Boolean(wb.Workbook?.Sheets?.[k]?.Hidden);
         const cab = acharCabecalho(m.linhas);
-        abas.push({ arquivo: a.nome, nome, oculta, ...m, cab, papel: papelDaAba(nome, m.linhas, cab) });
+        const papel = papelDaAba(nome, m.linhas, cab);
+        // Celula formatada como % guarda 0,03 e mostra 3%: o AMD usa 3. Nos modelos Verum/MD fica como o importador le.
+        if (!['VERUM_ROTAS', 'VERUM_FRETES', 'GENERALIDADES', 'TAXAS_DESTINO'].includes(papel)) m.pct.forEach(([i, j]) => { m.linhas[i][j] = Math.round(m.linhas[i][j] * 1e8) / 1e6; });
+        abas.push({ arquivo: a.nome, nome, oculta, ...m, cab, papel });
       });
     } catch (e) { recusados.push({ nome: a.nome, motivo: 'erro', erro: e.message }); }
   }
@@ -136,15 +141,17 @@ export function lerAbas(arquivos) {
 
 // ---------- Extracao ----------
 const col = (aba, k) => aba.cab.cols[k]?.[0];
+export const celulaDe = (aba, l, k) => celula(l, col(aba, k));
 const celula = (l, j) => (j === undefined ? '' : l[j]);
 const dados = (aba) => aba.linhas.slice(aba.cab.i + 1).map((l, k) => ({ l, n: aba.cab.i + 2 + k + (aba.offset || 0) })).filter((x) => x.l.some((v) => !vazio(v)));
+export const dadosDaAba = (aba) => dados(aba);
 const chave = (v) => norm(v);
 
 const pracaDe = (aba, l) => String(celula(l, col(aba, aba.papel === 'VERUM_ROTAS' ? 'cotacao' : (aba.cab.cols.regiao ? 'regiao' : 'cotacao'))) ?? '').trim().replace(/^-+$/, '');
 function lerDestinos(aba) {
   return dados(aba).map(({ l, n }) => ({
     n, ibge: String(celula(l, col(aba, 'ibgeDestino')) ?? '').replace(/\D/g, ''), uf: String(celula(l, col(aba, 'uf')) ?? '').trim().toUpperCase(), cidade: String(celula(l, col(aba, 'cidade')) ?? '').trim(),
-    praca: pracaDe(aba, l), cep: String(celula(l, col(aba, 'cepIni')) ?? '').trim(), prazo: celula(l, col(aba, 'prazo')),
+    praca: pracaDe(aba, l), cep: String(celula(l, col(aba, 'cepIni')) ?? '').trim(), cepFim: String(celula(l, col(aba, 'cepFim')) ?? '').trim(), prazo: celula(l, col(aba, 'prazo')),
   })).filter((d) => /\d{6,7}/.test(d.ibge) || d.cidade.length > 1);
 }
 
@@ -187,6 +194,7 @@ function lerPrecos(aba) {
     const c = norm(campos[j]);
     if (/^(frete( kg)?( r\$)?$|taxa aplicada|frete (percentual|%)|frete$)/.test(c) && !/realizado|minimo/.test(c)) alvo.push({ j, regiao, tipo: 'valor' });
     else if (/^ad valorem(?! minimo)/.test(c)) alvo.push({ j, regiao, tipo: 'adValorem' });
+    else if (/^ad( valorem)? minimo/.test(c)) alvo.push({ j, regiao, tipo: 'adMinimo' });
     else if (/^(minimo|frete minimo)( r\$)?$/.test(c) && !/realizado/.test(c)) alvo.push({ j, regiao, tipo: 'minimo' });
   }
   const jUf = col(aba, 'uf'); const jFaixa = col(aba, 'faixa') ?? abaixo.findIndex((v) => COLUNAS.faixa.test(norm(v)));
@@ -198,7 +206,7 @@ function lerPrecos(aba) {
       const valor = num(l[x.j]);
       const irmao = (tipo) => { const i = alvo.find((y) => y.tipo === tipo && y.regiao === x.regiao && y.j > x.j); return i ? num(l[i.j]) : null; };
       const regiaoLinha = x.regiao || String(celula(l, col(aba, 'regiao')) ?? '').trim();
-      if (valor || irmao('minimo')) out.push({ n, uf, regiao: regiaoLinha, praca: `${uf} ${regiaoLinha}`.trim(), faixa, valor, percentual: aba.papel === 'PERCENTUAL_REGIAO' ? valor : irmao('adValorem'), minimo: irmao('minimo') });
+      if (valor || irmao('minimo')) out.push({ n, uf, regiao: regiaoLinha, praca: `${uf} ${regiaoLinha}`.trim(), faixa, valor, percentual: aba.papel === 'PERCENTUAL_REGIAO' ? valor : irmao('adValorem'), minimo: irmao('minimo'), adMinimo: irmao('adMinimo') });
     });
   }
   return out;
@@ -229,7 +237,7 @@ export function lerData(t) {
   return '';
 }
 function valida(a, m, d) { const iso = `${a}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; const x = new Date(`${iso}T00:00:00Z`); return !Number.isNaN(x.getTime()) && x.toISOString().startsWith(iso) ? iso : ''; }
-const dataCelula = (v) => { const n = typeof v === 'number' ? v : (/^\d{5}$/.test(String(v).trim()) ? Number(v) : 0); return n > 40000 && n < 70000 ? new Date(Math.round((n - 25569) * 86400000)).toISOString().slice(0, 10) : lerData(v); };
+export const dataCelula = (v) => { const n = typeof v === 'number' ? v : (/^\d{5}$/.test(String(v).trim()) ? Number(v) : 0); return n > 40000 && n < 70000 ? new Date(Math.round((n - 25569) * 86400000)).toISOString().slice(0, 10) : lerData(v); };
 
 export function lerPedido(texto = '', referencia = '') {
   const bruto = `${referencia}\n${texto}`; const t = norm(bruto);
@@ -245,6 +253,9 @@ export function lerPedido(texto = '', referencia = '') {
   if (/peso (todo|total)|sobre tudo/.test(t)) d.excedente = 'peso todo'; else if (/so (o )?que passa|sobre o excedente|que passar|somente o excedente|so o excedente/.test(t)) d.excedente = 'só o que passa';
   if (/minimo[^.]{0,25}\bpiso\b|\bpiso\b/.test(t)) d.minimo = 'piso'; else if (/minimo[^.]{0,25}soma|soma[^.]{0,25}minimo/.test(t)) d.minimo = 'somado';
   if (/1 (e |igual a )?(o )?interior 1|mesma(s)? praca|confirmo (a|as) praca/.test(t)) d.pracaCurta = 'confirmada';
+  if (/\bfracao\b/.test(t)) d.escala = 'fração'; else if (/ja (e|sao|esta em) percentual|percentual mesmo/.test(t)) d.escala = 'percentual';
+  if (/nao (sao |e |esta |estao )?(atendid|atende)/.test(t)) d.semPreco = 'não atendidas';
+  if (/(advalorem|ad valorem)[^.]{0,40}(uma vez|uma so|mesmo)/.test(t)) d.advDuplo = 'uma vez'; else if (/(advalorem|ad valorem)[^.]{0,40}duas/.test(t)) d.advDuplo = 'duas';
   if (/reajust/.test(t)) d.operacao = 'reajuste'; else if (/corre(c|ç)ao|corrigir|revis/.test(t)) d.operacao = 'correção'; else if (/tabela nova|nova tabela|\bnova\b|novo cadastro/.test(t)) d.operacao = 'nova';
   const cub = t.match(/cubagem[^0-9]{0,20}(\d{2,4})\b/); if (cub) d.cubagem = Number(cub[1]);
   const tr = bruto.match(/transportadora\s*[:=-]?\s*([^\n,.;·(]{3,60})/i); if (tr) d.transportadora = tr[1].trim();
@@ -422,7 +433,8 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '' }) {
     if (!comCidade.size) trava('praca', 'As cidades estão sem a praça/região preenchida, então não consigo ligar cidade a preço. Pode mandar a lista com a região de cada cidade?');
     else if (semPreco.length === comCidade.size && !travas.some((t) => t.id === 'pracaCurta')) trava('praca', `Nenhuma praça das cidades bate com as praças dos preços (cidades: ${listar(semPreco, 3)}; preços: ${listar(semCidade, 3)}). Como ligo uma à outra?`);
     else {
-      if (semPreco.length) trava('praca', `${umOuMais(semPreco.length, 'praça tem cidade e não tem', 'praças têm cidade e não têm')} preço: ${listar(semPreco)}. Não são atendidas ou falta o preço?`);
+      if (semPreco.length && dado.semPreco) prob(false, `${umOuMais(semPreco.length, 'praça sem preço ficou fora', 'praças sem preço ficaram fora')}, como não atendidas: ${listar(semPreco)}.`);
+      else if (semPreco.length) trava('praca', `${umOuMais(semPreco.length, 'praça tem cidade e não tem', 'praças têm cidade e não têm')} preço: ${listar(semPreco)}. Não são atendidas ou falta o preço?`);
       if (semCidade.length && !travas.some((t) => t.id === 'pracaCurta')) prob(false, `${umOuMais(semCidade.length, 'praça tem preço e nenhuma cidade', 'praças têm preço e nenhuma cidade')}: ${listar(semCidade)}.`);
     }
   }
@@ -449,9 +461,9 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '' }) {
   const pracasDe = (a) => new Set(a.precos.map((p) => p.praca));
   if (abasPreco.length > 1 && codigo !== 'F1' && abasPreco.slice(1).some((a) => { const b = pracasDe(abasPreco[0]); return [...pracasDe(a)].some((x) => b.has(x)); })) trava('variasAbas', `Há ${abasPreco.length} abas de preço com as mesmas praças (${listar(abasPreco.map((a) => a.nome), 6)}). São origens diferentes? Qual devo tratar?`);
   const advGen = num(taxasLidas.find(([n]) => n === 'Ad valorem')[1]);
-  if (advGen > 0 && precos.some((p) => p.faixa && p.percentual > 0)) trava('advDuplo', 'Há ad valorem nos preços e também nas generalidades. É o mesmo (cobrado uma vez só) ou são duas cobranças?');
+  if (advGen > 0 && dado.advDuplo !== 'duas' && precos.some((p) => p.faixa && p.percentual > 0)) trava('advDuplo', 'Há ad valorem nos preços e também nas generalidades. É o mesmo (cobrado uma vez só) ou são duas cobranças?');
   const pct = precos.filter((p) => p.percentual > 0).map((p) => p.percentual);
-  if (codigo === 'F3' && pct.length && pct.every((v) => v < 0.5)) trava('escala', `Os percentuais estão como ${listar([...new Set(pct)].slice(0, 3).map(String), 3)}. Isso é fração (0,03 = 3%) ou já é percentual (0,03%)?`);
+  if (codigo === 'F3' && pct.length && pct.every((v) => v < 0.5) && !dado.escala) trava('escala', `Os percentuais estão como ${listar([...new Set(pct)].slice(0, 3).map(String), 3)}. Isso é fração (0,03 = 3%) ou já é percentual (0,03%)?`);
 
   if (arquivos.length && !lotacao && !soTaxas) {
     if (!dado.icms) pendencias.push('ICMS: os preços já têm ICMS incluso? (sem isso o cálculo sai errado)');
@@ -489,10 +501,12 @@ function montarResultado(x) {
   const completo = Boolean(arquivos.length) && !travas.length && !lotacao && Boolean(formato) && codigo !== '';
   const graves = problemas.filter((p) => p.grave).length;
   if (completo) L.push('', graves ? 'Tenho o que precisa, mas resolva os pontos com ⚠️ antes de gerar a tabela.' : 'Tenho tudo o que é obrigatório.');
-  if (arquivos.length && !lotacao) L.push('', `Eu ainda não gero os arquivos Verum: esta é a triagem. ${travas.length ? 'Responda as perguntas numa mensagem só que eu confiro de novo. ' : ''}${completo ? (CONHECIDOS.includes(codigo) ? 'Este formato já tem importador no MD, ou use o botão para passar ao Claude.' : 'Use o botão para passar ao Claude gerar a tabela.') : ''}`.trim());
+  if (arquivos.length && !lotacao && travas.length) L.push('', 'Responda as perguntas numa mensagem só que eu confiro de novo.');
+  if (arquivos.length && !lotacao && !travas.length && !CONHECIDOS.includes(codigo)) L.push('', 'Este formato eu confiro, mas ainda não converto sozinha. Use o botão para outra IA gerar a tabela.');
   return {
     texto: L.join('\n').trim(), completo, codigo, formato, dados: Object.fromEntries(Object.entries(dado).map(([k, v]) => [k, v.valor])), problemas, travas, pendencias,
     abas: abas.map((a) => ({ arquivo: a.arquivo, nome: a.nome, papel: a.papel, precos: a.precos?.length || 0 })), totais: { precos: precos.length, pracas: pracas.size, cidades },
+    lido: { uteis, precos, destinos, taxasLidas },
   };
 }
 
@@ -500,7 +514,7 @@ function montarResultado(x) {
 export function respostaTriagem(arquivos, { texto, referencia }) {
   const t = triarTabela({ arquivos, texto, referencia });
   return {
-    texto: t.texto, status: 'AGUARDANDO_HUMANO', tokens: 0, triagem: t,
+    texto: t.texto, status: 'AGUARDANDO_HUMANO', tokens: 0, triagem: t, arquivos: [],
     avaliacao: { tipo: 'TAREFA', prioridade: 'MEDIA', precisa_humano: true, resumo: `Triagem de tabela: ${t.formato}; ${t.travas.length} pergunta(s), ${t.problemas.filter((p) => p.grave).length} problema(s)`, acao_sugerida: t.travas.length ? 'Responder as perguntas da triagem.' : 'Passar para o Claude gerar a tabela ou importar no MD.' },
   };
 }
