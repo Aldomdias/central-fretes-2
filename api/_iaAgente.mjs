@@ -7,6 +7,7 @@
  * timeoutMs, maxPassos, limiteSaida, concorrenciaLotes, loteLinhas, conhecimento, ferramentas, prepararArgs, aoConsultar, corpoExtra.
  */
 import * as tabelasVerum from './_iaTabelasVerum.mjs';
+import { faturasPorVencimento } from '../scripts/ada/contagens.mjs';
 
 const MAX_PASSOS = 10; // idas e voltas com ferramentas por pergunta
 const LIMITE_LINHAS = 50;
@@ -72,6 +73,11 @@ Regras do negocio que voce deve conhecer:
   Fatura que nao coube no tempo aparece em auditor_robo_rodadas.faturas com tipo "nao_concluiu" e vai para o fim da fila.
   Fatura so de NFS-e e liberada quando as notas lancadas (MIRO) somam o valor da fatura.
   Para "por que nao auditou a fatura X" use primeiro a ferramenta diagnosticar_fatura.
+- "Vence"/"vencimento" = faturas.data_vencimento (nunca created_at, que e a entrada no sistema). "Nao lancada" = sem partida e sem
+  lancamento_financeiro e nao paga. Em aberto = status que nao comeca com PAGA e nao e CANCELADA/SUBSTITUIDA, sem baixada_saneamento.
+  Nao peca ao usuario para confirmar esses campos. Para contar/somar/agrupar faturas por vencimento use a ferramenta faturas_por_vencimento.
+- A conversa inteira e o contexto: a ultima mensagem costuma continuar o pedido anterior. Se ela so pede para reenviar, refazer ou passar para
+  outra IA, responda o pedido original por completo (voce e a IA que recebeu). Resposta anterior da IA (ADA) pode estar errada: refaca as consultas.
 - Calculo do frete por taxa: se a taxa da faixa > 0, soma tudo (inclui minimo); se taxa = 0, pega o maior.
 - AMD so calcula transportadoras contratadas (com tabela); courier/aereas sem tabela dao AMD = 0 (esperado, nao e bug).
 - Canal AMBOS = tabela serve ATACADO e B2C. Vigencia de reajuste e a da ORIGEM do CT-e.
@@ -152,6 +158,20 @@ export const FERRAMENTAS = [
           contar: { type: 'boolean', description: 'true = devolve tambem o total de linhas que batem com o filtro.' },
         },
         required: ['tabela'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'faturas_por_vencimento',
+      description: 'Conta e soma faturas por data de vencimento (exclui canceladas, substituidas, baixadas e estornadas), com resumo por transportadora e por auditor. Sem limite de 50 linhas.',
+      parameters: {
+        type: 'object', required: ['ate'],
+        properties: {
+          de: { type: 'string', description: 'AAAA-MM-DD (vazio = desde sempre)' }, ate: { type: 'string', description: 'AAAA-MM-DD' },
+          situacao: { type: 'string', enum: ['TODAS', 'ABERTAS', 'NAO_LANCADAS', 'LANCADAS'] }, transportadora: { type: 'string' },
+        },
       },
     },
   },
@@ -312,6 +332,7 @@ export async function consultarTabela(db, args) {
 }
 
 export async function executarFerramenta(db, nome, args) {
+  if (nome === 'faturas_por_vencimento') return faturasPorVencimento((_n, a) => consultarTabela(db, a), args);
   if (nome === 'diagnosticar_fatura') return diagnosticarFatura(db, args);
   if (nome === 'buscar_cte') return buscarCte(db, args);
   if (nome === 'descrever_tabela') return descreverTabela(db, args);
@@ -363,7 +384,7 @@ async function baixarAnexo(db, anexo) {
   return Buffer.from(await data.arrayBuffer());
 }
 
-async function subirArquivos(db, p, arquivos) {
+export async function subirArquivos(db, p, arquivos) {
   const pasta = `${agoraIso().slice(0, 10)}/resp-${p.numero}-${Math.random().toString(36).slice(2, 8)}`;
   const anexos = [];
   for (const a of arquivos) {

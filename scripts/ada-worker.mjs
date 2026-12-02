@@ -17,7 +17,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agoraIso, amostraAnexos, avisarAndamento, chamarModelo, conversaDe, finalizar, formatarTabela } from '../api/_iaAgente.mjs';
+import { agoraIso, amostraAnexos, avisarAndamento, chamarModelo, conversaDe, finalizar, formatarTabela, subirArquivos } from '../api/_iaAgente.mjs';
 import { responderAda, validarUrlLocal } from './ada/nucleo.mjs';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -104,6 +104,7 @@ export async function atenderPergunta(db, p, ia, { responder = responderAda, cha
   }
   const [solicitante, perguntasBase, anexos] = await Promise.all([solicitanteDe(db, p), baseDeConhecimento(db), amostraAnexos(db, p)]);
   const r = await responder({ db, pergunta: p, ia, perguntasBase, solicitante, anexos, chamar });
+  if (r.arquivos?.length) r.anexos = await subirArquivos(db, p, r.arquivos);
   await finalizar(db, p, ia, r, mensagens);
   return r.avaliacao?.resumo || 'respondida';
 }

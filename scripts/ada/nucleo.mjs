@@ -1,9 +1,10 @@
 // Nucleo da ADA (Assistente Digital AMD): decide o que consultar, monta as evidencias em codigo e usa o modelo local
 // so para explicar em texto. O diagnostico, os numeros e as fontes nao dependem do modelo.
+import * as XLSX from 'xlsx';
 import { conversaDe, digitos, executarFerramenta, FERRAMENTAS, norm, responderPergunta, TABELAS } from '../../api/_iaAgente.mjs';
 import { DIAGNOSTICO_CTE, montarTrilhaCalculo, reais, trilhaEmTexto } from '../../src/utils/trilhaCalculoCte.js';
 import { licoesAprovadas } from '../../src/utils/adaCorrecoes.js';
-import { contarVencimento, filtroQueFaltou, interpretarContagem } from './contagens.mjs';
+import { agruparFaturas, contarVencimento, filtroQueFaltou, interpretarConversa } from './contagens.mjs';
 import { montarBase, recuperar, recuperarLicoes } from './conhecimento.mjs';
 
 const MAX_REFERENCIAS = 6;
@@ -192,7 +193,8 @@ Datas em UTC. Hoje: created_at gte ${janelaDia().inicio} e lt ${janelaDia().fim}
 Ao terminar, responda SOMENTE JSON: {"resposta":"...","avaliacao":{"tipo":"DUVIDA","prioridade":"MEDIA","precisa_humano":false,"acao_sugerida":"","resumo":"..."}}`;
 const TABELAS_ADA = ['faturas', 'fatura_detalhes', 'auditoria_fatura_historico', 'auditor_robo_transportadoras', 'auditoria_cte_resultados', 'transportadoras', 'origens', 'generalidades', 'ctes_lancamentos_sap', 'lotacao_cargas'];
 // Mesmas ferramentas da nuvem, com descricao enxuta (prompt menor = resposta mais rapida na CPU).
-export const FERRAMENTAS_ADA = FERRAMENTAS.filter((f) => ['consultar_tabela', 'descrever_tabela'].includes(f.function.name)).map((f) => {
+export const FERRAMENTAS_ADA = FERRAMENTAS.filter((f) => ['consultar_tabela', 'descrever_tabela', 'faturas_por_vencimento'].includes(f.function.name)).map((f) => {
+  if (f.function.name === 'faturas_por_vencimento') return f;
   const props = { ...f.function.parameters.properties, tabela: { type: 'string', enum: TABELAS_ADA } };
   const description = f.function.name === 'consultar_tabela'
     ? `Consulta somente leitura (max 50 linhas), sempre com filtro. ${TABELAS_ADA.map((t) => `${t} = ${TABELAS[t].split(':')[0].slice(0, 60)}`).join(' | ')}`
@@ -212,6 +214,20 @@ const CONTAGEM = /^\s*quantas faturas (?:entraram|entrou|foram importadas|chegar
 export const completarIlike = (nome, args) => (nome !== 'consultar_tabela' || !Array.isArray(args?.filtros) ? args : {
   ...args, filtros: args.filtros.map((f) => (f?.operador === 'ilike' && !String(f.valor).includes('%') ? { ...f, valor: `%${f.valor}%` } : f)),
 });
+
+// O que outra IA consultou e resolveu (resposta aprovada) vira exemplo de consulta para o modelo local.
+const exemplosDe = (casos) => {
+  const linhas = casos.filter((c) => c.receitas.length).map((c) => `- Pergunta parecida: ${limparInstrucoes(String(c.pergunta).slice(0, 200)).limpo}\n${c.receitas.map((r) => `  ${r.ferramenta} ${JSON.stringify(r.args).slice(0, 500)}`).join('\n')}`);
+  return linhas.length ? `\n\nCONSULTAS QUE RESOLVERAM PERGUNTAS PARECIDAS (use como modelo, trocando datas e nomes; os valores antigos não valem):\n${linhas.join('\n')}` : '';
+};
+
+function planilhaFaturas(lista) {
+  const wb = XLSX.utils.book_new();
+  const aba = (nome, linhas, larguras) => { const ws = XLSX.utils.aoa_to_sheet(linhas); ws['!cols'] = larguras.map((wch) => ({ wch })); ws['!autofilter'] = { ref: ws['!ref'] }; XLSX.utils.book_append_sheet(wb, ws, nome); };
+  aba('Faturas', [['Fatura', 'Transportadora', 'Auditor', 'Vencimento', 'Valor', 'Status'], ...lista.map((f) => [f.numero_fatura, f.transportadora, f.auditor_nome || '', String(f.data_vencimento).slice(0, 10).split('-').reverse().join('/'), Number(f.valor_fatura || 0), f.status])], [16, 38, 30, 13, 15, 26]);
+  [['Por transportadora', 'transportadora', 'Transportadora'], ['Por auditor', 'auditor_nome', 'Auditor']].forEach(([nome, campo, titulo]) => aba(nome, [[titulo, 'Faturas', 'Valor'], ...agruparFaturas(lista, campo).map((g) => [g.nome, g.qtd, g.valor])], [38, 10, 16]));
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
 
 function resumoSituacao(tipo, r) {
   if (r.situacao === 'NAO_ENCONTRADO') return `${tipo} ${r.valor}: não encontrei no sistema. Pode não ter sido importado, ou o número está diferente.`;
@@ -279,17 +295,20 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   }
 
   // Contagem por vencimento (lancadas ou nao, em aberto): tambem sem modelo, com as regras do Diagnostico.
-  const porVencimento = !ctes.length && !faturas.length ? interpretarContagem(ultima) : null;
-  if (porVencimento?.campo === 'vencimento') {
-    const r = await contarVencimento(col.usar, porVencimento);
+  const porVencimento = !ctes.length && !faturas.length ? interpretarConversa(doUsuario) : null;
+  const r0 = porVencimento?.campo === 'vencimento' ? await contarVencimento(col.usar, porVencimento) : null;
+  if (r0 && !r0.semNome) {
+    const r = r0;
     const soma = (r.lista || []).reduce((t, f) => t + Number(f.valor_fatura || 0), 0);
     const tipo = [porVencimento.soAbertas ? 'em aberto' : '', { nao: 'não lançadas', sim: 'lançadas' }[porVencimento.lancamento] || ''].filter(Boolean).join(' e ');
     const lista = [...(r.lista || [])].sort((a, b) => Number(b.valor_fatura || 0) - Number(a.valor_fatura || 0));
     const repetidas = lista.length - new Set(lista.map((f) => `${f.transportadora}|${f.numero_fatura}|${f.valor_fatura}`)).size;
     const linhas = r.erro ? [`Não consegui contar: ${r.erro}.`] : [
-      `${r.lista.length} faturas${tipo ? ` ${tipo}` : ''} com vencimento ${r.periodo}, somando ${reais(soma)}. [E1]`,
-      ...(lista.length ? ['', ...lista.slice(0, 30).map((f) => `- ${f.numero_fatura}, ${f.transportadora}, vence ${String(f.data_vencimento).slice(0, 10).split('-').reverse().join('/')}, ${reais(f.valor_fatura)}, ${f.status}`)] : []),
-      ...(lista.length > 30 ? [`(mostrando as 30 maiores de ${lista.length})`] : []),
+      `${r.lista.length} faturas${tipo ? ` ${tipo}` : ''}${r.transportadoras.length ? ` de ${r.transportadoras.join(', ')}` : ''} com vencimento ${r.periodo}, somando ${reais(soma)}. [E1]`,
+      ...(lista.length ? porVencimento.agrupar.flatMap((campo) => ['', campo === 'transportadora' ? 'Por transportadora:' : 'Por auditor:', ...agruparFaturas(lista, campo).map((g) => `- ${g.nome}: ${g.qtd} fatura${g.qtd > 1 ? 's' : ''}, ${reais(g.valor)}`)]) : []),
+      ...(porVencimento.planilha && lista.length ? ['', 'Segue a planilha com as faturas e os resumos por transportadora e por auditor.'] : []),
+      ...(!porVencimento.agrupar.length && lista.length ? ['', ...lista.slice(0, 30).map((f) => `- ${f.numero_fatura}, ${f.transportadora}, vence ${String(f.data_vencimento).slice(0, 10).split('-').reverse().join('/')}, ${reais(f.valor_fatura)}, ${f.status}`)] : []),
+      ...(!porVencimento.agrupar.length && lista.length > 30 ? [`(mostrando as 30 maiores de ${lista.length})`] : []),
       ...(repetidas ? ['', `Atenção: ${repetidas} linha(s) repetem transportadora, número e valor de outra. Podem ser faturas duplicadas; confira antes de pagar.`] : []),
       '', 'Evidências:', `[E1] faturas com data_vencimento ${r.periodo}: ${r.lidas} lidas, ${r.fora} canceladas, substituídas, baixadas ou estornadas fora da conta.`,
       ...(porVencimento.lancamento ? ['Lançada = tem partida ou lançamento na fatura, ou já foi paga. Fatura lançada só nos CT-es aparece aqui como não lançada; confira no Diagnóstico.'] : []),
@@ -298,6 +317,7 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     return {
       texto: linhas.join('\n'), consultas: col.consultas, tokens: 0, status: r.erro ? 'AGUARDANDO_HUMANO' : 'RESPONDIDA',
       avaliacao: { tipo: 'DUVIDA', prioridade: 'BAIXA', precisa_humano: Boolean(r.erro), acao_sugerida: '', resumo: `Faturas${tipo ? ` ${tipo}` : ''} com vencimento ${r.periodo || ''}`.trim(), fontes: fontesUsadas }, meta: { caminho: 'vencimento' },
+      arquivos: porVencimento.planilha && lista.length ? [{ nome: `faturas-vencimento-${porVencimento.ate}.xlsx`, bytes: planilhaFaturas(lista) }] : [],
     };
   }
 
@@ -306,7 +326,7 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     const fontes = [];
     const r = await responderAgente(db, { ...pergunta, mensagens: conversa.map((m) => ({ ...m, anexos: [] })) }, {
       ...ia, ferramentas: FERRAMENTAS_ADA, maxPassos: ia.maxPassos || 5, limiteSaida: 3500,
-      conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}`,
+      conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${exemplosDe(casos)}`,
       prepararArgs: completarIlike,
       aoConsultar: (nome, args, saida) => fontes.push({ nome, args, saida }),
     }, Date.now() + (ia.prazoMs || 8 * 60000));

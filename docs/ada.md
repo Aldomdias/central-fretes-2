@@ -135,9 +135,20 @@ ICMS. Por isso os dados atuais definem o diagnóstico, e o caso antigo é só re
 ### Contagem por vencimento
 
 `scripts/ada/contagens.mjs` responde sem modelo perguntas como "quantas faturas vencem hoje e amanhã e não estão lançadas", com as regras do
-Diagnóstico e tolerância a erro de digitação. Se sobrar palavra que não entende (nome de transportadora, por exemplo), a pergunta segue para o modelo.
+Diagnóstico e tolerância a erro de digitação. Aceita nome de transportadora, agrupa por transportadora e entende continuação ("mostra quais
+transportadoras e valores", "reenviar"). Se sobrar palavra que não entende, a pergunta segue para o modelo.
 Veio das perguntas reais #21 (o modelo filtrou `created_at` e afirmou 20 vencendo) e #22 (sem resposta). Agora, se a consulta do modelo não filtra
 vencimento, lançamento ou pagamento quando a pergunta pede, a resposta não é publicada.
+
+Pedido de planilha gera um Excel (faturas, por transportadora, por auditor) anexado à resposta. O bucket de anexos é público (abaixo).
+A mesma contagem é a ferramenta `faturas_por_vencimento`, disponível para ADA, OpenAI e Kimi.
+
+### Passar para a OpenAI e aprender com ela
+
+- Botão **"Não resolveu: passar para a OpenAI"** nas perguntas da ADA. É manual: só aí a conversa inteira vai para a nuvem. O prompt da nuvem manda
+  responder o pedido original e refazer as consultas, porque a resposta anterior da ADA pode estar errada.
+- Resposta da OpenAI, Kimi ou Claude marcada como útil (ou encerrada sem avaliação negativa) entra na base. As consultas que funcionaram nela viram **exemplo de
+  consulta** para o modelo local em perguntas parecidas, respeitando quem pode ver o caso. Os valores antigos não são reaproveitados.
 
 ## Permissões (bloqueio aberto)
 
@@ -161,7 +172,7 @@ Com `prefers-reduced-motion` ele não anda; essa preferência não foi simulada 
 
 ## Validação
 
-- `node --test test/ada.test.js`: 27 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
+- `node --test test/ada.test.js`: 29 testes com as 8 fixtures (CT-e correto, falha de cadastro, entrada insuficiente, divergência,
   tabela vencida, documento ambíguo, instrução maliciosa e runtime indisponível), worker, conhecimento e avatar.
 - `npm test`: as mesmas 23 falhas antigas do main, nenhuma nova. `vite build` concluído..
 - Dados reais, só leitura: CT-e 7118 (confere), CT-e 475052 da TAM (divergência, com IBGE trocado em relação à UF) e fatura

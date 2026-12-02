@@ -5,7 +5,7 @@ import { decidirCorrecao, novaCorrecao, pareceCorrecao } from '../src/utils/adaC
 import { estadoAda, eventosAda } from '../src/utils/adaEventos.js';
 import { completarIlike, extrairReferencias, janelaDia, limparInstrucoes, numerosSemFonte, responderAda, validarUrlLocal } from '../scripts/ada/nucleo.mjs';
 import { montarBase, perguntaServeDeBase, recuperar } from '../scripts/ada/conhecimento.mjs';
-import { filtroQueFaltou, interpretarContagem } from '../scripts/ada/contagens.mjs';
+import { filtroQueFaltou, interpretarContagem, interpretarConversa } from '../scripts/ada/contagens.mjs';
 import { atenderPergunta, MSG_RUNTIME_FORA, rodada } from '../scripts/ada-worker.mjs';
 import { calcularFretePercentual } from '../src/services/freteCalcEngine.js';
 
@@ -305,10 +305,10 @@ test('correcao: deteccao, decisao e resposta enquanto aguarda a gestao', async (
 test('contagem por vencimento: entende a pergunta #22, pagina e aplica as regras do Diagnostico', async () => {
   const agora = Date.parse('2026-12-02T15:00:00Z');
   const c = interpretarContagem('quantas faturas vencem hoje e amanhã e não estão lalnçadas ainda?', agora);
-  assert.deepEqual(c, { campo: 'vencimento', de: '2026-12-02', ate: '2026-12-03', lancamento: 'nao', soAbertas: true });
+  assert.deepEqual(c, { agrupar: [], planilha: false, nomes: [], campo: 'vencimento', de: '2026-12-02', ate: '2026-12-03', lancamento: 'nao', soAbertas: true });
   assert.equal(interpretarContagem('quantas faturas vencidas em aberto', agora).ate, '2026-12-01');
   assert.equal(interpretarContagem('quantas faturas vencem nos próximos 7 dias', agora).ate, '2026-12-09');
-  for (const t of ['quantas faturas da WM vencem hoje', 'quantas faturas vencem dia 10', 'quantas faturas vencem ontem e amanhã', 'qual fatura vence hoje', 'quantas faturas com divergência vencem hoje', 'quantas faturas não vencem hoje']) assert.equal(interpretarContagem(t, agora), null, t);
+  for (const t of ['quantas faturas vencem dia 10', 'quantas faturas vencem ontem e amanhã', 'qual fatura vence hoje', 'quantas faturas não vencem hoje']) assert.equal(interpretarContagem(t, agora), null, t);
   const f = (i, x = {}) => ({ id: String(i).padStart(4, '0'), numero_fatura: `${i}`, transportadora: 'T', status: 'RECEBIDA', valor_fatura: 10, data_vencimento: '2026-12-02', ...x });
   const todas = [...Array(60).keys()].map((i) => f(i)).concat([f(60, { lancamento_financeiro: '19' }), f(61, { status: 'PAGA' }), f(62, { status: 'CANCELADA' }), f(63, { baixada_saneamento: true })]);
   const executar = async (_db, _n, a) => { const gt = a.filtros.find((x) => x.coluna === 'id')?.valor || ''; const dados = todas.filter((x) => x.id > gt).slice(0, 50); return { linhas: dados.length, dados }; };
@@ -322,7 +322,36 @@ test('resposta do modelo que filtrou a coluna errada (pergunta #21) nao e public
   const criado = [{ args: { filtros: [{ coluna: 'created_at' }] } }];
   assert.equal(filtroQueFaltou('quantas faturas vencem hoje', criado), 'vencimento');
   assert.equal(filtroQueFaltou('quantas faturas vencem hoje', [{ args: { filtros: [{ coluna: 'data_vencimento' }] } }]), '');
-  const r = await responderAda({ db: {}, pergunta: pergunta('quantas faturas da WM vencem hoje'), ia: {}, responderAgente: async (_d, _p, ia) => { ia.aoConsultar('consultar_tabela', { filtros: [{ coluna: 'created_at' }] }, '{"linhas":20,"total":20}'); return { resposta: 'São 20 faturas vencendo hoje.', consultas: [] }; } });
+  const r = await responderAda({ db: {}, pergunta: pergunta('qual fatura da WM vence hoje'), ia: {}, responderAgente: async (_d, _p, ia) => { ia.aoConsultar('consultar_tabela', { filtros: [{ coluna: 'created_at' }] }, '{"linhas":20,"total":20}'); return { resposta: 'São 20 faturas vencendo hoje.', consultas: [] }; } });
   assert.doesNotMatch(r.texto, /São 20/);
   assert.match(r.texto, /não filtrou por vencimento/);
+});
+
+test('continuacao da contagem (pergunta #22): por transportadora, reenvio e nome de transportadora', async () => {
+  const agora = Date.parse('2026-12-02T15:00:00Z');
+  const p22 = 'quantas faturas vencem hoje e amanhã e não estão lalnçadas';
+  const cont = interpretarConversa([p22, 'mostra quais transportadoras e quantas faturas de cada uma delas e valores', 'renviar para nova ia'], agora);
+  assert.deepEqual(cont.agrupar, ['transportadora']);
+  const lista = interpretarConversa([p22, 'legal.. respondeu, mas seria mais assertivo se,\n\ntrouxesse uma lista por transportador, por auditor, por valor, uma planilha com resumo para trabalharmos nela', 'renviar para nova ia'], agora);
+  assert.deepEqual([lista.agrupar, lista.planilha], [['transportadora', 'auditor_nome'], true]);
+  assert.equal(interpretarConversa([p22, 'por que o auditor não viu?'], agora), null);
+  assert.equal(cont.ate, '2026-12-03');
+  assert.equal(interpretarConversa([p22, 'por que a WM está atrasada?'], agora), null);
+  assert.equal(interpretarConversa(['bom dia', 'reenviar'], agora), null);
+  const dados = [['A', 10], ['A', 5], ['WM LOGISTICA', 30]].map(([transportadora, valor_fatura], i) => ({ id: `${i}`, numero_fatura: `${i}`, transportadora, valor_fatura, status: 'RECEBIDA', data_vencimento: '2026-12-02' }));
+  const executar = async () => ({ linhas: 3, dados });
+  const falar = (...msgs) => responderAda({ db: {}, pergunta: pergunta('', { mensagens: msgs.map((texto) => ({ autor: 'usuario', texto })) }), ia: {}, executar, responderAgente: async () => ({ resposta: 'modelo', consultas: [] }) });
+  const g = await falar(p22, 'mostra quais transportadoras e quantas faturas de cada uma delas e valores');
+  assert.match(g.texto, /Por transportadora:\n- WM LOGISTICA: 1 fatura, R\$\s30,00\n- A: 2 faturas, R\$\s15,00/);
+  assert.match((await falar('quantas faturas da WM vencem hoje')).texto, /^1 faturas de WM LOGISTICA/);
+  assert.equal((await falar('quantas faturas com divergência vencem hoje')).meta.caminho, 'agente');
+});
+
+test('consulta que a OpenAI usou e foi aprovada vira exemplo para a ADA; sem aprovacao nao', async () => {
+  const caso = (util) => ({ id: 'o', numero: 50, usuario_id: 'u1', util, status: 'RESPONDIDA', atendido_por: 'IA (OpenAI)', pergunta: 'qual fatura da WM com divergencia vence hoje', resposta: 'Sao 3', mensagens: [{ autor: 'usuario', texto: 'qual fatura da WM com divergencia vence hoje' }], consultas: [{ ferramenta: 'consultar_tabela', args: { tabela: 'faturas', filtros: [{ coluna: 'data_vencimento' }] }, linhas: 3 }, { ferramenta: 'consultar_tabela', args: { tabela: 'x' }, erro: 'falhou' }] });
+  const ver = async (util) => { let c = ''; await responderAda({ db: {}, pergunta: pergunta('qual fatura da WM com divergencia vence amanha'), ia: {}, solicitante: { id: 'u1' }, perguntasBase: [caso(util)], responderAgente: async (_d, _p, ia) => { c = ia.conhecimento; return { resposta: 'ok', consultas: [] }; } }); return c; };
+  const ok = await ver(true);
+  assert.match(ok, /CONSULTAS QUE RESOLVERAM[\s\S]*data_vencimento/);
+  assert.doesNotMatch(ok, /"tabela":"x"/);
+  assert.doesNotMatch(await ver(null), /CONSULTAS QUE RESOLVERAM/);
 });

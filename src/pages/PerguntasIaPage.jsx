@@ -21,6 +21,7 @@ import { CorrecaoMensagem, LicoesAda } from '../components/AdaCorrecoes';
 import { pareceCorrecao, respondidaPelaAda } from '../utils/adaCorrecoes';
 import AdaPainel from '../components/AdaPainel';
 
+const PASSAR_OPENAI = 'A ADA não resolveu. Releia a conversa inteira e responda por completo o que foi pedido, consultando o sistema.';
 const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-');
 
 function proximaPassagem() {
@@ -412,7 +413,7 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
 
       {pergunta.respondido_em && dono && pergunta.util == null && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-          A resposta ajudou?
+          A resposta ajudou?{pergunta.atendente !== 'ADA' ? ' (Sim também ensina a ADA)' : ''}
           <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: true }))}>Sim</button>
           <button type="button" className="btn-secondary" disabled={ocupado} onClick={() => executar(() => avaliarResposta({ pergunta, util: false }))}>Não</button>
         </div>
@@ -441,6 +442,11 @@ function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada }) {
             <button type="button" className="btn-primary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => replicarPergunta({ pergunta, sessao, texto, arquivos, atendente, correcao }))}>
               {reabrir ? 'Reabrir e enviar para a IA' : 'Enviar para a IA'}
             </button>
+            {pergunta.atendente === 'ADA' && reabrir && pergunta.categoria !== 'FORMATAR_TABELA' && (
+              <button type="button" className="btn-secondary" disabled={ocupado} title="Envia a conversa inteira para a OpenAI (nuvem). Se a resposta for marcada como útil, ensina a ADA." onClick={() => executar(() => replicarPergunta({ pergunta, sessao, arquivos, atendente: 'OPENAI', texto: [texto.trim(), PASSAR_OPENAI].filter(Boolean).join('\n\n') }))}>
+                Não resolveu: passar para a OpenAI
+              </button>
+            )}
             {equipe && (
               <button type="button" className="btn-secondary" disabled={ocupado || !texto.trim()} onClick={() => executar(() => responderComoEquipe({ pergunta, sessao, texto, arquivos }))}>
                 Responder como equipe e encerrar

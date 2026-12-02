@@ -24,7 +24,8 @@ export default function AdaPainel({ perguntas, onAbrir }) {
   const { estado, balao } = useMemo(() => estadoAda(eventosAda(perguntas), new Set(dispensados)), [perguntas, dispensados]);
   const tamanho = window.innerWidth < 800 ? 64 : 92;
   const altura = tamanho * 1.25;
-  const limites = useCallback(() => ({ x: Math.max(MARGEM, window.innerWidth - tamanho - MARGEM), y: Math.max(MARGEM, window.innerHeight - altura - MARGEM) }), [tamanho, altura]);
+  // Direita (computador) ou rodape (celular) reservados para os botoes flutuantes do sistema.
+  const limites = useCallback(() => ({ x: Math.max(MARGEM, window.innerWidth - tamanho - (window.innerWidth < 800 ? MARGEM : 350)), y: Math.max(MARGEM, window.innerHeight - altura - (window.innerWidth < 800 ? 150 : MARGEM)) }), [tamanho, altura]);
   const [pos, setPos] = useState(() => { const l = limites(); return { x: l.x, y: l.y, ms: 0, acao: 'parada', lado: -1 }; });
   const ref = useRef(null);
   const arraste = useRef(null);
