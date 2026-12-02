@@ -1504,14 +1504,38 @@ function calcularLotacaoSoPelaDist(cte, contexto, mapaVinculos, calcularFraciona
   return cteDeLotacao(cte, contexto, mapaVinculos, temTabelaLotacao, resultado) ? marcarSemDistLotacao(resultado) : resultado;
 }
 
+function ehCanalLotacao(cte = {}) {
+  return ['LOTACAO', 'LOTAÇÃO'].includes(canalCategoria(pick(cte, ['canal', 'canal_original'])));
+}
+
 // Tabela de lotação primeiro; depois o fracionado. Se nenhum dos dois calculou
 // (rota fora da tabela de lotação, transportadora sem tabela, origem/rota fora do
 // fracionado), usa o valor combinado da viagem no fluxo de lotação.
 // (Com USAR_TABELA_LOTACAO = false, vale calcularLotacaoSoPelaDist.)
-function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
+export function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
+  return aplicarCanalLotacaoPelaDist(decidirLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado));
+}
+
+// Casou com uma DIST (fluxo, TransGP ou resposta da Operacao): o canal do resultado passa a ser LOTACAO,
+// mesmo que a base traga B2C/A DEFINIR. O canal da base fica no detalhe.
+function aplicarCanalLotacaoPelaDist(resultado) {
+  const det = resultado?.detalhes_calculo;
+  if (det?.modalidade !== 'LOTACAO' || !det.dist || resultado.canal === 'LOTACAO') return resultado;
+  return { ...resultado, canal: 'LOTACAO', detalhes_calculo: { ...det, canal_base: resultado.canal || '' } };
+}
+
+function decidirLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
   // CT-e auditado pela TransGP (achado pela chave na API deles) segue a decisão de lá.
   const pelaTransgp = calcularCtePelaTransgp(cte, contexto);
   if (pelaTransgp) return pelaTransgp;
+  // Canal LOTACAO (corrigido na fatura, ex.: intercompany que veio como B2C): nunca busca o fracionado.
+  // Vale a DIST do fluxo; sem DIST, quem informa a viagem e a Operacao.
+  if (ehCanalLotacao(cte)) {
+    const porTabela = USAR_TABELA_LOTACAO ? calcularCtePelaTabelaLotacao(cte, contexto, mapaVinculos) : null;
+    if (porTabela && toNumber(porTabela.valor_calculado) > 0) return porTabela;
+    return calcularCtePeloFluxoLotacao(cte, contexto, mapaVinculos)
+      || marcarSemDistLotacao(montarResultadoBase(cte, 'SEM_DIST_LOTACAO', '', { tipo_calculo: 'LOTACAO' }));
+  }
   // B2C nunca é lotação (envios B2C são manuais, fora do fluxo): sem tabela/fluxo de lotação e sem
   // questionamento/autorização para a Operação Lotação. Sem cálculo, fica na auditoria para revisar.
   // Exceção: transportadora marcada "opera lotação" procura a DIST (tabela de lotação ou fluxo) pelo número do

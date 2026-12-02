@@ -59,7 +59,8 @@ function mesclar(item, referencia) {
   const amd = Number(base.valor_calculado || 0);
   const diferenca = amd > 0 ? Number((valor - amd).toFixed(2)) : Number(item.diferenca || 0);
   return { ...item,
-    canal: item.canal || base.canal || '',
+    // Casou com a DIST: canal LOTACAO (so a correcao manual de canal prevalece).
+    canal: (base.canal === 'LOTACAO' && !item.canal_corrigido_manual ? 'LOTACAO' : item.canal) || base.canal || '',
     cidade_origem: item.cidade_origem || item.origem || base.cidade_origem || base.origem || '',
     uf_origem: item.uf_origem || base.uf_origem || '',
     cidade_destino: item.cidade_destino || item.destino || base.cidade_destino || base.destino || '',

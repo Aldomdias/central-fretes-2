@@ -580,7 +580,8 @@ function mesclarDetalheComReferenciaAuditoria(item = {}, referenciaCtes = new Ma
   const diferencaVerum = verum > 0 ? Number((valor - verum).toFixed(2)) : Number(item.diferenca_verum || 0);
   return {
     ...item,
-    canal: item.canal || base.canal || '',
+    // Casou com a DIST: canal LOTACAO (so a correcao manual de canal prevalece).
+    canal: (base.canal === 'LOTACAO' && !item.canal_corrigido_manual ? 'LOTACAO' : item.canal) || base.canal || '',
     cidade_origem: item.cidade_origem || item.origem || base.cidade_origem || base.origem || '',
     uf_origem: item.uf_origem || base.uf_origem || '',
     cidade_destino: item.cidade_destino || item.destino || base.cidade_destino || base.destino || '',
@@ -4051,7 +4052,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                       </div>
                       <div className="hint-box compact" style={{ marginBottom: 10, borderColor: '#c4b5fd', background: '#f5f3ff' }}>
                         <strong>Corrigir canal do CT-e</strong>
-                        <p className="compact">Canal atual: <strong>{item.canal || base?.canal || '-'}</strong>. Se o canal cadastrado estiver errado (ex: saiu como B2C mas era Atacado), informe o correto abaixo. Ao salvar e recalcular, o AMD passa a usar esse canal.</p>
+                        <p className="compact">Canal atual: <strong>{item.canal || base?.canal || '-'}</strong>. Se o canal cadastrado estiver errado (ex: saiu como B2C mas era Atacado), informe o correto abaixo. Ao salvar e recalcular, o AMD passa a usar esse canal. LOTAÇÃO: calcula só pela DIST do fluxo de lotação (ex: intercompany); sem DIST, vai para a Operação informar a viagem.</p>
                         <div className="form-grid three" style={{ marginTop: 8 }}>
                           <label className="field">Canal correto
                             <select
@@ -4059,8 +4060,8 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                               onChange={(event) => atualizarRascunhoCorrecaoCanal(item.id, { canal: event.target.value })}
                             >
                               <option value="">Selecione...</option>
-                              {[...new Set([...canaisDisponiveisCtes, 'ATACADO', 'B2C', 'AMBOS'])].map((canal) => (
-                                <option key={canal} value={canal}>{canal}</option>
+                              {[...new Set([...canaisDisponiveisCtes, 'ATACADO', 'B2C', 'AMBOS', 'LOTACAO'])].map((canal) => (
+                                <option key={canal} value={canal}>{canal === 'LOTACAO' ? 'LOTAÇÃO (só DIST, não busca fracionado)' : canal}</option>
                               ))}
                             </select>
                           </label>
