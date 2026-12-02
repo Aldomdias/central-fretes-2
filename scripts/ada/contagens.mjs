@@ -131,6 +131,14 @@ export async function faturasPorVencimento(usar, { de = '', ate, situacao = 'TOD
   };
 }
 
+// A situacao sai da pergunta, nao da escolha do modelo (no teste ele trocou "em aberto" por "nao lancadas").
+export function situacaoPedida(pergunta) {
+  const t = normalizar(pergunta);
+  if (/(nao|nem|sem)[a-z ]{0,20}lanc(ad[ao]s?|amento)/.test(t)) return 'NAO_LANCADAS';
+  if (/lancad[ao]s?/.test(t)) return 'LANCADAS';
+  return /abert[ao]s?|nao[a-z ]{0,15}pag[ao]s?|vencid[ao]s?/.test(t) ? 'ABERTAS' : 'TODAS';
+}
+
 // Consulta do modelo que nao filtrou o que a pergunta pede (ex.: perguntou vencimento e filtrou created_at).
 export function filtroQueFaltou(pergunta, consultas) {
   const t = normalizar(pergunta);

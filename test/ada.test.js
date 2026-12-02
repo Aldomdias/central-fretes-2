@@ -5,7 +5,7 @@ import { decidirCorrecao, novaCorrecao, pareceCorrecao } from '../src/utils/adaC
 import { estadoAda, eventosAda } from '../src/utils/adaEventos.js';
 import { completarIlike, extrairReferencias, janelaDia, limparInstrucoes, numerosSemFonte, responderAda, validarUrlLocal } from '../scripts/ada/nucleo.mjs';
 import { montarBase, perguntaServeDeBase, recuperar } from '../scripts/ada/conhecimento.mjs';
-import { filtroQueFaltou, interpretarContagem, interpretarConversa } from '../scripts/ada/contagens.mjs';
+import { filtroQueFaltou, interpretarContagem, interpretarConversa, situacaoPedida } from '../scripts/ada/contagens.mjs';
 import { atenderPergunta, MSG_RUNTIME_FORA, rodada } from '../scripts/ada-worker.mjs';
 import { calcularFretePercentual } from '../src/services/freteCalcEngine.js';
 
@@ -337,6 +337,7 @@ test('continuacao da contagem (pergunta #22): por transportadora, reenvio e nome
   assert.equal(interpretarConversa([p22, 'por que o auditor não viu?'], agora), null);
   assert.equal(cont.ate, '2026-12-03');
   assert.equal(interpretarConversa([p22, 'por que a WM está atrasada?'], agora), null);
+  assert.deepEqual(['em aberto vencendo', 'que não estão lançadas', 'já lançadas', 'vencem hoje'].map(situacaoPedida), ['ABERTAS', 'NAO_LANCADAS', 'LANCADAS', 'TODAS']);
   assert.equal(interpretarConversa(['bom dia', 'reenviar'], agora), null);
   const dados = [['A', 10], ['A', 5], ['WM LOGISTICA', 30]].map(([transportadora, valor_fatura], i) => ({ id: `${i}`, numero_fatura: `${i}`, transportadora, valor_fatura, status: 'RECEBIDA', data_vencimento: '2026-12-02' }));
   const executar = async () => ({ linhas: 3, dados });

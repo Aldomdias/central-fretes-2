@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx';
 import { conversaDe, digitos, executarFerramenta, FERRAMENTAS, norm, responderPergunta, TABELAS } from '../../api/_iaAgente.mjs';
 import { DIAGNOSTICO_CTE, montarTrilhaCalculo, reais, trilhaEmTexto } from '../../src/utils/trilhaCalculoCte.js';
 import { licoesAprovadas } from '../../src/utils/adaCorrecoes.js';
-import { agruparFaturas, contarVencimento, filtroQueFaltou, interpretarConversa } from './contagens.mjs';
+import { agruparFaturas, contarVencimento, filtroQueFaltou, interpretarConversa, situacaoPedida } from './contagens.mjs';
 import { montarBase, recuperar, recuperarLicoes } from './conhecimento.mjs';
 
 const MAX_REFERENCIAS = 6;
@@ -327,7 +327,8 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     const r = await responderAgente(db, { ...pergunta, mensagens: conversa.map((m) => ({ ...m, anexos: [] })) }, {
       ...ia, ferramentas: FERRAMENTAS_ADA, maxPassos: ia.maxPassos || 5, limiteSaida: 3500,
       conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${exemplosDe(casos)}`,
-      prepararArgs: completarIlike,
+      prepararArgs: (nome, args) => (nome === 'faturas_por_vencimento' ? { ...args, situacao: situacaoPedida(doUsuario.join('
+')) } : completarIlike(nome, args)),
       aoConsultar: (nome, args, saida) => fontes.push({ nome, args, saida }),
     }, Date.now() + (ia.prazoMs || 8 * 60000));
     const texto = limparModelo(r.resposta);
