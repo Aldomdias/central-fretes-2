@@ -33,7 +33,7 @@ function linhasModelo(aba) {
   });
 }
 
-const ORIGEM_UNICA = (v) => txt(v).replace(/\s*[-/]\s*[A-Z]{2}$/i, '').trim();
+const ORIGEM_UNICA = (v) => txt(v).replace(/\s*[-/]\s*(?!GP$)[A-Z]{2}$/i, '').trim();
 const CANAL_PADRAO = (v) => ({ B2C: 'B2C', AMBOS: 'AMBOS' }[v] || 'ATACADO');
 
 // Gera { transportadora, origem, canal, vigencia, rotas, cotacoes, generalidades, taxas, conferencia } ou { impedimento }.
@@ -396,7 +396,7 @@ export async function montarTabelaAmd(db, triagem) {
   const lista = await municipiosDe(db);
   const mapa = new Map(lista.map((m) => [m.ibge, `${m.nome}/${m.uf}`]));
   const o = txt(triagem.dados.origem); const ibge = (o.match(/^IBGE (\d{7})$/) || [])[1];
-  const uf = (o.match(/[-/]\s*([A-Z]{2})$/i) || [])[1]?.toUpperCase();
+  const uf = (o.match(/[-/]\s*((?!GP$)[A-Z]{2})$/i) || [])[1]?.toUpperCase();
   const cidade = ORIGEM_UNICA(o);
   // Origens cadastradas como "Contagem GP" ou "FILIAL MONTES CLAROS": o municipio e o nome sem o complemento.
   const municipio = cidade.replace(/\(.*?\)/g, ' ').replace(/\s+x\s+.*$/i, '').replace(/^filial\s+/i, '').replace(/(\s+-)?\s+(gp|grip|hub)$/i, '').trim();
