@@ -55,7 +55,7 @@ const CORES = { NO_MES: '#15803d', APOS_MES: '#c2410c', FATURA_APOS: '#c2410c', 
 const SITUACOES_SALVAS = new Set(['APOS_MES', 'NAO_LANCADO', 'PROVISAO']);
 
 // Campos do CT-e guardados no snapshot (so os que entram na provisao).
-const CAMPOS_CTE = ['chave_cte', 'numero_cte', 'transportadora', 'cnpj_transportadora', 'cnpj_tomador', 'tomador_servico', 'empresa', 'data_emissao', 'valor_cte', 'canal',
+const CAMPOS_CTE = ['chave_cte', 'numero_cte', 'transportadora', 'cnpj_transportadora', 'cnpj_tomador', 'tomador_servico', 'empresa', 'data_emissao', 'valor_cte', 'canal', 'canal_original',
   'cidade_origem', 'uf_origem', 'cidade_destino', 'uf_destino', 'situacao', 'provisao', 'estornado', 'created_at', 'data_lancamento', 'lancamento_contabil', 'numero_fatura'];
 const CAMPOS_NF = ['chave_nfe', 'nota_fiscal', 'data', 'transportadora', 'canal', 'pedido', 'origem', 'destino', 'valor_nf', 'chaves_cte', 'cte_numero',
   'situacao', 'pct_frete', 'frete_estimado', 'origem_estimativa', 'frete_tracking', 'empresa'];
@@ -126,6 +126,7 @@ export default function ProvisaoCtesPainel() {
   const [filtro, setFiltro] = useState('PROVISAO');
   const [filtroNf, setFiltroNf] = useState('PENDENTE');
   const [transportadora, setTransportadora] = useState('');
+  const [filtroCanal, setFiltroCanal] = useState('');
   const [visiveis, setVisiveis] = useState(PAGINA);
   const [visiveisNf, setVisiveisNf] = useState(PAGINA);
   const [incluirTracking, setIncluirTracking] = useState(true); // considerar tracking (liga/desliga sem recalcular)
@@ -308,7 +309,7 @@ export default function ProvisaoCtesPainel() {
           : `Nenhum CT-e não lançado em ${competenciaBr(competencia)}: fila do robô de Escrituração limpa para esta competência.`)
         : `Provisão calculada, mas não consegui gravar a fila do robô de Escrituração: ${fila.motivo}`);
       setCorteMeta('');
-      setTransportadora('');
+      setTransportadora(''); setFiltroCanal('');
       setVisiveis(PAGINA); setVisiveisNf(PAGINA);
       atualizarHistorico();
     } catch (error) {
@@ -337,7 +338,7 @@ export default function ProvisaoCtesPainel() {
       setCompetencia(cabecalho.competencia);
       setCalculadaPara(cabecalho.competencia);
       setFiltro('PROVISAO'); setFiltroNf('PENDENTE');
-      setTransportadora('');
+      setTransportadora(''); setFiltroCanal('');
       setVisiveis(PAGINA); setVisiveisNf(PAGINA);
     } catch (e) {
       setErro(e.message || String(e));
@@ -470,13 +471,33 @@ export default function ProvisaoCtesPainel() {
   // Ultimo snapshot da mesma competencia, para comparar com o recalculo.
   const ultimoSalvo = useMemo(() => (!snapshot && calculadaPara ? historico.find((h) => h.competencia === calculadaPara) : null), [historico, snapshot, calculadaPara]);
 
+  const itensEnriquecidos = useMemo(() => (itensAjustados ? enriquecerCanalCtes(itensAjustados, canalPorCte) : null), [itensAjustados, canalPorCte]);
+
+  const porCanal = useMemo(() => {
+    if (!itensEnriquecidos) return [];
+    const mapa = new Map();
+    for (const c of itensEnriquecidos) {
+      if (c.grupo_provisao !== 'b2c_b2b') continue;
+      const canal = c.canal || 'B2C';
+      if (!mapa.has(canal)) mapa.set(canal, { canal, geral: { qtd: 0, valor: 0 }, provisao: { qtd: 0, valor: 0 }, NAO_LANCADO: { qtd: 0, valor: 0 }, APOS_MES: { qtd: 0, valor: 0 } });
+      const g = mapa.get(canal);
+      const v = Number(c.valor_cte || 0);
+      g.geral.qtd += 1; g.geral.valor += v;
+      if (c.provisao) { g.provisao.qtd += 1; g.provisao.valor += v; }
+      if (c.situacao === 'NAO_LANCADO') { g.NAO_LANCADO.qtd += 1; g.NAO_LANCADO.valor += v; }
+      if (c.situacao === 'APOS_MES') { g.APOS_MES.qtd += 1; g.APOS_MES.valor += v; }
+    }
+    return [...mapa.values()].sort((a, b) => b.provisao.valor - a.provisao.valor);
+  }, [itensEnriquecidos]);
+
   const lista = useMemo(() => {
-    if (!itensAjustados) return [];
-    return itensAjustados
+    if (!itensEnriquecidos) return [];
+    return itensEnriquecidos
       .filter((c) => (filtro === 'PROVISAO' ? c.provisao : filtro === 'TODOS' ? true : c.situacao === filtro))
       .filter((c) => !transportadora || (c.transportadora || '(sem nome)') === transportadora)
+      .filter((c) => !filtroCanal || c.canal === filtroCanal)
       .sort((a, b) => String(a.data_emissao).localeCompare(String(b.data_emissao)));
-  }, [itensAjustados, filtro, transportadora]);
+  }, [itensEnriquecidos, filtro, transportadora, filtroCanal]);
 
   const listaNf = useMemo(() => {
     if (!nfs) return [];
@@ -844,7 +865,7 @@ export default function ProvisaoCtesPainel() {
                   <label key={k} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input
                       type="checkbox" checked={Boolean(flagsCp[k])} disabled={Boolean(progresso)}
-                      onChange={(e) => { const v = e.target.checked; setFlagsCp((f) => ({ ...f, [k]: v })); setTransportadora(''); setVisiveis(PAGINA); setVisiveisNf(PAGINA); }}
+                      onChange={(e) => { const v = e.target.checked; setFlagsCp((f) => ({ ...f, [k]: v })); setTransportadora(''); setFiltroCanal(''); setVisiveis(PAGINA); setVisiveisNf(PAGINA); }}
                     />
                     <span>
                       {g.flag}
@@ -1059,8 +1080,33 @@ export default function ProvisaoCtesPainel() {
                 </table>
               </div>
 
+              {porCanal.length > 1 && (
+                <>
+                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Por sub-canal B2C (clique para filtrar os CT-es)</div>
+                  <div className="sim-analise-tabela-wrap" style={{ maxHeight: 220, overflow: 'auto', marginBottom: 12 }}>
+                    <table className="sim-analise-tabela">
+                      <thead>
+                        <tr><th>Sub-canal</th><th>Emitidos</th><th>Após o mês</th><th>Não lançado</th><th>Provisão (qtd)</th><th>Provisão (valor)</th></tr>
+                      </thead>
+                      <tbody>
+                        {porCanal.map((g) => (
+                          <tr key={g.canal} style={filtroCanal === g.canal ? { background: '#fefce8' } : undefined}>
+                            <td><button type="button" className="btn-secondary" style={{ padding: '2px 8px' }} onClick={() => { setFiltroCanal(filtroCanal === g.canal ? '' : g.canal); setVisiveis(PAGINA); }}>{g.canal}</button></td>
+                            <td>{num(g.geral.qtd)}</td>
+                            <td style={{ color: g.APOS_MES.qtd ? '#c2410c' : undefined }}>{num(g.APOS_MES.qtd)}</td>
+                            <td style={{ color: g.NAO_LANCADO.qtd ? '#b91c1c' : undefined, fontWeight: g.NAO_LANCADO.qtd ? 700 : 400 }}>{num(g.NAO_LANCADO.qtd)}</td>
+                            <td>{num(g.provisao.qtd)}</td>
+                            <td><strong>{dinheiro(g.provisao.valor)}</strong></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>
-                {num(lista.length)} CT-e(s) · {dinheiro(valorLista)}{transportadora ? ` · ${transportadora}` : ''}
+                {num(lista.length)} CT-e(s) · {dinheiro(valorLista)}{transportadora ? ` · ${transportadora}` : ''}{filtroCanal ? ` · ${filtroCanal}` : ''}
               </div>
               <div className="sim-analise-tabela-wrap" style={{ maxHeight: 420, overflow: 'auto' }}>
                 <table className="sim-analise-tabela">
