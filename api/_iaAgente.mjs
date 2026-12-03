@@ -500,14 +500,38 @@ export async function atualizarTratativa(db, args) {
   return { atualizada: true, protocolo: data.protocolo, status: data.status };
 }
 
-export async function executarFerramenta(db, nome, args) {
+// Salva aprendizado de forma assincrona (fire-and-forget) para nao bloquear a resposta.
+export function salvarAprendizado(db, dados) {
+  db.from('ada_aprendizados').insert({
+    ferramenta: dados.ferramenta,
+    pergunta_resumo: String(dados.pergunta_resumo || '').slice(0, 300),
+    args_resumo: JSON.stringify(dados.args || {}).slice(0, 500),
+    resultado_resumo: String(dados.resultado_resumo || '').slice(0, 300),
+    modelo: dados.modelo || null,
+    pergunta_id: dados.pergunta_id || null,
+  }).then(() => {}).catch(() => {});
+}
+
+export async function executarFerramenta(db, nome, args, contexto = {}) {
   if (nome === 'faturas_por_vencimento') return faturasPorVencimento((_n, a) => consultarTabela(db, a), args);
   if (nome === 'diagnosticar_fatura') return diagnosticarFatura(db, args);
   if (nome === 'buscar_cte') return buscarCte(db, args);
   if (nome === 'buscar_tratativa') return buscarTratativa(db, args);
-  if (nome === 'criar_tratativa') return criarTratativa(db, args);
-  if (nome === 'criar_negociacao') return criarNegociacao(db, args);
-  if (nome === 'atualizar_tratativa') return atualizarTratativa(db, args);
+  if (nome === 'criar_tratativa') {
+    const r = await criarTratativa(db, args);
+    if (r?.criada) salvarAprendizado(db, { ferramenta: 'criar_tratativa', args, resultado_resumo: `protocolo=${r.protocolo}`, ...contexto });
+    return r;
+  }
+  if (nome === 'criar_negociacao') {
+    const r = await criarNegociacao(db, args);
+    if (r?.criada) salvarAprendizado(db, { ferramenta: 'criar_negociacao', args, resultado_resumo: `id=${r.id}`, ...contexto });
+    return r;
+  }
+  if (nome === 'atualizar_tratativa') {
+    const r = await atualizarTratativa(db, args);
+    if (r?.atualizada) salvarAprendizado(db, { ferramenta: 'atualizar_tratativa', args, resultado_resumo: `protocolo=${r.protocolo}`, ...contexto });
+    return r;
+  }
   if (nome === 'descrever_tabela') return descreverTabela(db, args);
   if (nome === 'consultar_tabela') return consultarTabela(db, args);
   return { erro: `Ferramenta desconhecida: ${nome}` };

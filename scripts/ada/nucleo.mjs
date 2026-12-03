@@ -255,6 +255,13 @@ const exemplosDe = (casos) => {
   return linhas.length ? `\n\nCONSULTAS QUE RESOLVERAM PERGUNTAS PARECIDAS (use como modelo, trocando datas e nomes; os valores antigos não valem):\n${linhas.join('\n')}` : '';
 };
 
+// Acoes de escrita que a IA nuvem ja executou: ajudam a ADA a reconhecer padroes futuros.
+const textoaprendizados = (aprendizados) => {
+  if (!aprendizados.length) return '';
+  const linhas = aprendizados.slice(0, 8).map((a) => `- "${String(a.pergunta_resumo || '').slice(0, 100)}" → ${a.ferramenta} (${String(a.resultado_resumo || '').slice(0, 60)})`);
+  return `\n\nACOES DE ESCRITA JA EXECUTADAS PELA IA NUVEM (referencia — a ADA nao executa, apenas reconhece e redireciona):\n${linhas.join('\n')}`;
+};
+
 function planilhaFaturas(lista) {
   const wb = XLSX.utils.book_new();
   const aba = (nome, linhas, larguras) => { const ws = XLSX.utils.aoa_to_sheet(linhas); ws['!cols'] = larguras.map((wch) => ({ wch })); ws['!autofilter'] = { ref: ws['!ref'] }; XLSX.utils.book_append_sheet(wb, ws, nome); };
@@ -286,14 +293,32 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   const doUsuario = conversa.filter((m) => m.autor === 'usuario').map((m) => m.texto);
   const textoPergunta = [pergunta.referencia, ...doUsuario].filter(Boolean).join('\n');
   const ultima = doUsuario.at(-1) || pergunta.pergunta || '';
-  // Pedido de escrita: a ADA e somente leitura. Responde rapido e orienta para o Claude.
-  const ESCRITA = /\b(cri[ea]|cadastr|vincul[ea]|alter[ea]|remov[ea]|exclu[ia]|apagu|delet[ea]|insert[ea]|update|atualiz|inclui|adiciona|salv[ae])\b/i;
-  if (ESCRITA.test(ultima)) {
+
+  // Carrega aprendizados recentes para enriquecer a deteccao de escrita e o contexto
+  let aprendizados = [];
+  try {
+    const { data } = await db.from('ada_aprendizados').select('ferramenta,pergunta_resumo,resultado_resumo,created_at').order('created_at', { ascending: false }).limit(15);
+    aprendizados = data || [];
+  } catch { /* nao quebra */ }
+
+  // Pedido de escrita: regex ampla + correspondencia com aprendizados passados.
+  // A ADA e somente leitura; redireciona imediatamente sem tentar processar.
+  const ESCRITA = /\b(cri[ae][mr]?|cadastr[ae][mr]?|regist[ar][ae][mr]?|vincul[ae][mr]?|alter[ae][mr]?|atualiz[ae][mr]?|inclui[ar]?|adicion[ae][mr]?|salv[ae][mr]?|remov[ae][mr]?|exclu[íi][ar]?|delet[ae][mr]?|apag[au][mr]?|insert[ae][mr]?)\b|(quero|preciso|pode|consegue|faz pra mim)\s+(abrir|criar|cadastrar|registrar|vincular|alterar|atualizar|adicionar|incluir|salvar)\b|nova\s+(negociac|tratativa|solicitac|chamado)|abrir\s+(chamado|tratativa|negociac|solicitac|protocolo)/i;
+  const parecidoComAprendizado = aprendizados.length > 0 && aprendizados.some((a) => {
+    if (!a.pergunta_resumo) return false;
+    const palavras = String(a.pergunta_resumo).toLowerCase().split(/\W+/).filter((w) => w.length > 4);
+    const ulNorm = ultima.toLowerCase();
+    return palavras.filter((w) => ulNorm.includes(w)).length >= 2;
+  });
+  if (ESCRITA.test(ultima) || parecidoComAprendizado) {
+    const exemplos = aprendizados.length
+      ? `\n\nExemplos de ações que já executei via IA nuvem:\n${aprendizados.slice(0, 4).map((a) => `- "${String(a.pergunta_resumo || '').slice(0, 80)}" → ${a.ferramenta}`).join('\n')}`
+      : '';
     return {
-      texto: 'Não faço alterações no sistema — sou somente leitura.\n\nPasse para o **OpenAI**, o **Kimi** ou o **Claude**: eles podem criar tratativas, negociações, cadastrar transportadoras e vincular registros.',
+      texto: `Não faço alterações no sistema — sou somente leitura.\n\nPasse para o **OpenAI**, o **Kimi** ou o **Claude**: eles podem criar tratativas, negociações, cadastrar transportadoras e vincular registros.${exemplos}`,
       consultas: [], tokens: 0, status: 'RESPONDIDA',
-      avaliacao: { tipo: 'DUVIDA', prioridade: 'BAIXA', precisa_humano: false, acao_sugerida: '', resumo: 'Pedido de escrita — redirecionar para o Claude' },
-      meta: { caminho: 'escrita-nao-suportada' },
+      avaliacao: { tipo: 'DUVIDA', prioridade: 'BAIXA', precisa_humano: false, acao_sugerida: '', resumo: 'Pedido de escrita — redirecionar para IA nuvem' },
+      meta: { caminho: 'escrita-nao-suportada', aprendizado: parecidoComAprendizado },
     };
   }
 
@@ -424,7 +449,7 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
       : '';
     const r = await responderAgente(db, { ...pergunta, mensagens: conversa.map((m) => ({ ...m, anexos: [] })) }, {
       ...ia, ferramentas: [FERRAMENTA_FATURAS, ...FERRAMENTAS_ADA], maxPassos: ia.maxPassos || 5, limiteSaida: 3500,
-      conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${contextoConversa}${exemplosDe(casos)}`,
+      conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${contextoConversa}${exemplosDe(casos)}${textoaprendizados(aprendizados)}`,
       prepararArgs: (nome, args) => (nome === 'faturas_por_vencimento' ? { ...args, situacao: situacaoPedida(doUsuario.join(' ')) } : completarIlike(nome, args)),
       aoConsultar: (nome, args, saida) => {
         fontes.push({ nome, args, saida });
