@@ -258,8 +258,22 @@ const exemplosDe = (casos) => {
 // Acoes de escrita que a IA nuvem ja executou: ajudam a ADA a reconhecer padroes futuros.
 const textoaprendizados = (aprendizados) => {
   if (!aprendizados.length) return '';
-  const linhas = aprendizados.slice(0, 8).map((a) => `- "${String(a.pergunta_resumo || '').slice(0, 100)}" → ${a.ferramenta} (${String(a.resultado_resumo || '').slice(0, 60)})`);
-  return `\n\nACOES DE ESCRITA JA EXECUTADAS PELA IA NUVEM (referencia — a ADA nao executa, apenas reconhece e redireciona):\n${linhas.join('\n')}`;
+  const escrita = aprendizados.filter((a) => a.ferramenta !== 'leitura');
+  const leitura = aprendizados.filter((a) => a.ferramenta === 'leitura');
+  const partes = [];
+  if (escrita.length) {
+    const linhas = escrita.slice(0, 5).map((a) => `- "${String(a.pergunta_resumo || '').slice(0, 100)}" → ${a.ferramenta} (${String(a.resultado_resumo || '').slice(0, 60)})`);
+    partes.push(`ACOES DE ESCRITA JA EXECUTADAS (referencia — a ADA nao executa, apenas reconhece e redireciona):\n${linhas.join('\n')}`);
+  }
+  if (leitura.length) {
+    const linhas = leitura.slice(0, 8).map((a) => {
+      let consultas = '';
+      try { consultas = JSON.parse(a.args_resumo || '[]').map((c) => c.f + (c.t ? `(${c.t})` : '')).join(', '); } catch { consultas = ''; }
+      return `- "${String(a.pergunta_resumo || '').slice(0, 120)}" → ${consultas || 'consulta'} → "${String(a.resultado_resumo || '').slice(0, 100)}"`;
+    });
+    partes.push(`PERGUNTAS JA RESPONDIDAS PELA IA NUVEM (use como modelo para responder perguntas parecidas):\n${linhas.join('\n')}`);
+  }
+  return partes.length ? `\n\n${partes.join('\n\n')}` : '';
 };
 
 function planilhaFaturas(lista) {

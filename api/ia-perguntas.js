@@ -192,6 +192,18 @@ export default async function handler(req, res) {
       await finalizar(db, p, ia, r, mensagens);
       respondidas += 1;
       detalhe.push(`#${p.numero}: ${ia.nome} ${r.avaliacao?.tipo || '-'}`);
+      // Aprendizado: salva perguntas respondidas com sucesso para a ADA local aprender o padrao
+      if (!formatar && r.texto && !r.avaliacao?.precisa_humano) {
+        const consultasStr = JSON.stringify((r.consultas || []).slice(0, 6).map((c) => ({ f: c.ferramenta, t: (c.args?.tabela || c.args?.chave_ou_numero || ''), l: c.linhas }))).slice(0, 400);
+        db.from('ada_aprendizados').insert({
+          ferramenta: 'leitura',
+          pergunta_resumo: String(p.pergunta || '').slice(0, 300),
+          args_resumo: consultasStr,
+          resultado_resumo: String(r.texto || '').replace(/\s+/g, ' ').slice(0, 300),
+          modelo: ia.atendente?.toLowerCase(),
+          pergunta_id: p.id,
+        }).then(() => {}).catch(() => {});
+      }
     } catch (e) {
       erros += 1;
       const tentativas = Number(p.tentativas || 0) + 1;

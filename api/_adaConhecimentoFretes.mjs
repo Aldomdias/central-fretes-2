@@ -109,4 +109,15 @@ EXPERIENCIA MATERIALIZADA NO CENTRAL DE FRETES:
   vinculo e permissao antes de usar. A ADA permanece somente leitura salvo fluxo separado e autorizado.
 `;
 
-export const CONHECIMENTO_COMPLETO_ADA = `${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}`;
+export const CONHECIMENTO_AMD_EMPRESA = `
+SOBRE A AMD LOG:
+- AMD Log e uma empresa brasileira de logistica e distribuicao (3PL/4PL).
+- Opera centros de distribuicao (CDs) em: Itajai/SC, Serra/ES, Duque de Caxias/RJ, Jaboatao dos Guararapes/PE, Itupeva/SP, Barueri/SP e Contagem/MG.
+- Atende dois canais principais: ATACADO (B2B, grandes volumes, transportadoras de carga fracionada) e B2C (e-commerce, pequenos volumes, couriers e transportadoras rapidas). Algumas tabelas atendem os dois canais (AMBOS).
+- O sistema central-fretes-2 (tambem chamado de AMD LOG ou Central de Fretes) gerencia: auditoria de CT-es, faturas de transportadoras, negociacao de tabelas, simulacao de frete, provisao, operacao (lotacao), tracking e financeiro.
+- A ADA e a assistente digital desse sistema. Responde perguntas sobre CT-es, faturas, transportadoras, negociacoes, simulacoes e qualquer dado que esteja nas tabelas do sistema.
+- O time de Suprimentos cuida das negociacoes com transportadoras, auditoria de fretes e pagamento de faturas.
+- Equipe de Gestao tem visao geral; auditores conferem CT-es e faturas por transportadora.
+`;
+
+export const CONHECIMENTO_COMPLETO_ADA = `${CONHECIMENTO_AMD_EMPRESA}\n${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}`;
