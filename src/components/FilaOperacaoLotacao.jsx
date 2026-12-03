@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   buscarViagensLotacao,
   decidirExcedenteLegado,
+  decidirPendenciaExcedente,
   devolverQuestionamentoAuditoria,
   listarExcedentesLegadosPendentes,
+  listarPendenciasExcedenteAuditoria,
   listarQuestionamentosLotacaoPendentes,
   responderQuestionamentoComViagem,
 } from '../services/lotacaoFilaOperacaoService';
@@ -47,6 +49,16 @@ function linhaLegado(e) {
   };
 }
 
+function linhaPendencia(p) {
+  return {
+    chaveLinha: `pend-${p.id}`, tipo: 'EXCEDENTE', fonte: 'PENDENCIA_AUDITORIA', bruto: p,
+    abertoEm: p.abertoEm, abertoPor: p.abertoPor || 'Auditoria Lotacao',
+    numeroCte: p.numeroCte, chaveCte: p.chaveCte, fatura: p.fatura, transportadora: p.transportadora,
+    origem: '', destino: '', dist: p.dist, valorCte: p.valorLancado, valorViagem: p.valorViagem,
+    saldo: p.saldoAnterior, excedente: p.excedente, pedido: p.observacao || '',
+  };
+}
+
 function linhaQuestionamento(q) {
   return {
     chaveLinha: `q-${q.id}`, tipo: 'DIST', fonte: 'QUESTIONAMENTO', bruto: q,
@@ -82,15 +94,17 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
     setCarregando(true);
     setErro('');
     try {
-      const [qs, ex, auts] = await Promise.all([
+      const [qs, ex, auts, pends] = await Promise.all([
         listarQuestionamentosLotacaoPendentes(),
         listarExcedentesLegadosPendentes(),
         listarAutorizacoes({ canal: 'LOTACAO', status: 'PENDENTE' }),
+        listarPendenciasExcedenteAuditoria(),
       ]);
       const lista = [
         ...qs.map(linhaQuestionamento),
         ...auts.filter((a) => fonteAutorizacao(a) !== 'GESTAO').map(linhaAutorizacao),
         ...ex.map(linhaLegado),
+        ...pends.map(linhaPendencia),
       ].sort((a, b) => new Date(a.abertoEm || 0) - new Date(b.abertoEm || 0));
       setLinhas(lista);
       setMarcados((prev) => prev.filter((k) => lista.some((l) => l.chaveLinha === k)));
@@ -149,6 +163,11 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
       const valor = Number(String(campo(linha.chaveLinha, 'valor', String(linha.excedente))).replace(',', '.')) || 0;
       if (autorizar && !(valor > 0)) throw new Error('Informe um valor autorizado maior que zero.');
       await decidirAutorizacao({ id: linha.bruto.id, autorizar, valorAutorizado: valor, observacao: justificativa, usuarioNome, item: linha.bruto });
+      return;
+    }
+    if (linha.fonte === 'PENDENCIA_AUDITORIA') {
+      const valor = Number(String(campo(linha.chaveLinha, 'valor', String(linha.excedente))).replace(',', '.')) || 0;
+      await decidirPendenciaExcedente(linha.bruto, { aprovar: autorizar, valorAprovado: valor, justificativa, usuario });
       return;
     }
     await decidirExcedenteLegado(linha.bruto, { aprovar: autorizar, justificativa, usuario });
@@ -285,7 +304,7 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
                   <td>{l.tipo === 'EXCEDENTE' ? <strong style={{ color: '#9b1111' }}>{dinheiro(l.excedente)}</strong> : '-'}</td>
                   <td style={{ maxWidth: 280, fontSize: 12 }}>{l.pedido || '-'}</td>
                   <td>
-                    {l.fonte === 'AUTORIZACAO' && <input style={{ width: 90 }} title="Valor autorizado" value={campo(k, 'valor', String(l.excedente))} onChange={(e) => editar(k, 'valor', e.target.value)} />}
+                    {(l.fonte === 'AUTORIZACAO' || l.fonte === 'PENDENCIA_AUDITORIA') && <input style={{ width: 90 }} title="Valor autorizado" value={campo(k, 'valor', String(l.excedente))} onChange={(e) => editar(k, 'valor', e.target.value)} />}
                     {l.fonte === 'LEGADO' && <small>aprova o excedente inteiro</small>}
                     {l.tipo === 'DIST' && <small>escolha a viagem</small>}
                   </td>

@@ -1,12 +1,12 @@
 // Fila unica da Operacao Lotacao dentro de "Autorizacoes Lotacao".
 //
-// Antes a Operacao respondia em Lotacao Operacao > Aprovacoes, que mistura tres fontes:
+// Antes a Operacao respondia em Lotacao Operacao > Aprovacoes, que mistura quatro fontes:
 //  - audit_solicitacoes_informacao: questionamento "informar a DIST/viagem do CT-e" (Auditoria Lotacao / Robo);
 //  - lotacao_solicitacoes: excedente do saldo da viagem lancado na Auditoria Lotacao (legado);
-//  - transporte_autorizacoes (canal LOTACAO): excedente aberto pelo Robo Auditor (fila nova).
-// Aqui as duas primeiras aparecem junto da terceira, gravando NOS MESMOS registros e com os mesmos status
-// que o motor de auditoria ja le (vinculo CT-e -> DIST e adicional aprovado da viagem). Nada e copiado,
-// entao Auditoria Lotacao, Lotacao Operacao e Autorizacoes Lotacao sempre mostram o mesmo estado.
+//  - transporte_autorizacoes (canal LOTACAO): excedente aberto pelo Robo Auditor (fila nova);
+//  - audit_pendencias: excedente calculado pela Auditoria antes da unificacao (fonte historica).
+// Aqui as quatro aparecem juntas, gravando nos mesmos registros que o motor ja le.
+// Nada e copiado — Auditoria Lotacao, Lotacao Operacao e Autorizacoes Lotacao sempre mostram o mesmo estado.
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import { normalizarTexto } from '../utils/lotacaoFluxoCargas';
 import {
@@ -16,6 +16,7 @@ import {
 import {
   atualizarSolicitacaoInfoSupabase,
   atualizarSolicitacaoSupabase,
+  atualizarPendenciaAuditoriaSupabase,
   registrarEventoHistoricoSupabase,
 } from './lotacaoSupabaseService';
 
@@ -362,4 +363,94 @@ export async function atualizarAutorizacaoLotacaoPelaAuditoria(item, status, tex
     return;
   }
   throw new Error('Essa autorizacao e decidida pela Operacao em Autorizacoes Lotacao; aqui so da para finalizar ou pedir complemento.');
+}
+
+// ============================================================
+// audit_pendencias — excedentes historicos da Auditoria Lotacao
+// (criados antes da unificacao via transporte_autorizacoes)
+// ============================================================
+
+const STATUS_PENDENCIA_FILA = ['EXCEDEU_AGUARDANDO_OPERACAO', 'PENDENTE', 'PENDENTE_OPERACAO', 'AGUARDANDO_OPERACAO'];
+
+// Excedentes em audit_pendencias que ainda nao foram para transporte_autorizacoes.
+// Exibidos na mesma fila de Autorizacoes Lotacao — ao aprovar, gravam em lotacao_solicitacoes
+// (que o backend ja le) E atualizam audit_pendencias, mantendo a Auditoria Lotacao em sincronia.
+export async function listarPendenciasExcedenteAuditoria() {
+  const { data, error } = await db()
+    .from('audit_pendencias')
+    .select('id,dist,dist_key,cte,fatura,transportadora,valor_lancado,valor_autorizado,valor_excedente,valor_original,status,observation,audited_by_name,audited_at,created_at')
+    .in('status', STATUS_PENDENCIA_FILA)
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(`Pendencias de auditoria: ${error.message}`);
+  return (data || []).map((p) => {
+    const chaveCte = digitos(p.cte).length === 44 ? digitos(p.cte) : '';
+    const numeroCte = chaveCte ? semZeros(chaveCte.slice(25, 34)) : semZeros(digitos(p.cte));
+    return {
+      tipoFila: 'PENDENCIA_EXCEDENTE',
+      id: p.id,
+      status: p.status,
+      dist: p.dist || '',
+      numeroCte,
+      chaveCte,
+      fatura: p.fatura || '',
+      transportadora: p.transportadora || '',
+      valorViagem: Number(p.valor_original ?? p.valor_autorizado ?? 0),
+      saldoAnterior: Number(p.valor_autorizado ?? 0),
+      valorLancado: Number(p.valor_lancado ?? 0),
+      excedente: Number(p.valor_excedente ?? 0),
+      observacao: p.observation || '',
+      abertoEm: p.created_at || '',
+      abertoPor: p.audited_by_name || '',
+    };
+  });
+}
+
+async function inserirSolicitacaoAprovadaDb(item, { texto, quem }) {
+  const { error } = await db().from('lotacao_solicitacoes').insert({
+    tipo: 'EXCEDENTE_AUDITORIA',
+    origem_solicitacao: 'AUTORIZACOES_LOTACAO',
+    dist: item.dist || '',
+    dist_key: normalizarTexto(item.dist || ''),
+    cte: item.numeroCte || '',
+    fatura: item.fatura || '',
+    transportadora: item.transportadora || '',
+    saldo_anterior: Number(item.saldoAnterior || 0),
+    valor_lancado: Number(item.valorLancado || 0),
+    excedente: Number(item.excedente || 0),
+    valor_adicional: Number(item.excedente || 0),
+    status: 'APROVADO',
+    resposta: `${texto}${quem ? ` (${quem}, Autorizacoes Lotacao)` : ''}`,
+    criado_em: new Date().toISOString(),
+    atualizado_em: new Date().toISOString(),
+  });
+  if (error) throw new Error(`Registrar aprovacao na fila: ${error.message}`);
+}
+
+// Operacao decide sobre excedente de audit_pendencias.
+// Aprovacao: atualiza audit_pendencias para APROVADO_OPERACAO e registra em lotacao_solicitacoes
+// (o backend computa esse valor no saldo da DIST, liberando a divergencia na fatura).
+export async function decidirPendenciaExcedente(item, { aprovar, valorAprovado, justificativa, usuario } = {}) {
+  const texto = String(justificativa || '').trim();
+  if (!texto) throw new Error('Informe a justificativa (obrigatoria).');
+  const agora = new Date().toISOString();
+  const quem = usuario?.nome || usuario?.email || '';
+  const sufixo = quem ? ` (${quem}, Autorizacoes Lotacao)` : '';
+  if (aprovar) {
+    const valor = Number(valorAprovado || item.excedente || 0);
+    if (!(valor > 0)) throw new Error('Informe um valor autorizado maior que zero.');
+    await atualizarPendenciaAuditoriaSupabase(item.id, 'APROVADO_OPERACAO', {
+      valor_adicional_aprovado: valor,
+      aprovado_por_name: quem,
+      aprovado_em: agora,
+      justificativa_operacao: `${texto}${sufixo}`,
+    });
+    // Registra em lotacao_solicitacoes para o backend incluir no saldo da DIST (mesmo caminho dos itens legados).
+    await inserirSolicitacaoAprovadaDb({ ...item, excedente: valor }, { texto, quem }).catch(() => null);
+    return;
+  }
+  await atualizarPendenciaAuditoriaSupabase(item.id, 'RECUSADO_OPERACAO', {
+    motivo_recusa: `${texto}${sufixo}`,
+    resposta_operacao: `${texto}${sufixo}`,
+    justificativa_operacao: `${texto}${sufixo}`,
+  });
 }
