@@ -14,6 +14,18 @@ function monthNow() {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
 
+function gerarUltimosMeses(n = 18) {
+  const meses = [];
+  const agora = new Date();
+  for (let i = 0; i < n; i++) {
+    const d = new Date(agora.getFullYear(), agora.getMonth() - i, 1);
+    meses.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+  return meses;
+}
+
+const MESES_DISPONIVEIS = gerarUltimosMeses(18);
+
 function competenciaParaIntervalo(competencia) {
   const [ano, mes] = String(competencia || '').split('-').map(Number);
   if (!ano || !mes) return { inicio: '', fim: '' };
@@ -132,19 +144,30 @@ async function lerPaginas(supabase, colunas, inicio, fim, onProgress) {
   return { erro: null, dados: acumulado };
 }
 
-async function buscarCtesDaCompetencia(competencia, onProgress) {
+// Busca múltiplas competências de uma vez: calcula o intervalo total e filtra em memória.
+async function buscarCtesDasCompetencias(competencias, onProgress) {
   if (!isSupabaseConfigured()) throw new Error('Supabase nao configurado. Verifique o .env.');
-  const { inicio, fim } = competenciaParaIntervalo(competencia);
+  if (!competencias.length) return [];
+
+  const sorted = [...competencias].sort();
+  const { inicio } = competenciaParaIntervalo(sorted[0]);
+  const { fim } = competenciaParaIntervalo(sorted[sorted.length - 1]);
   if (!inicio || !fim) return [];
 
+  const mesSet = new Set(sorted);
   const supabase = getSupabaseClient();
-  const completo = await lerPaginas(supabase, [...COLUNAS_BASE, ...COLUNAS_OPCIONAIS], inicio, fim, onProgress);
-  if (!completo.erro) return completo.dados;
 
-  // Coluna opcional ainda nao existe no banco: le so as colunas base.
-  const base = await lerPaginas(supabase, COLUNAS_BASE, inicio, fim, onProgress);
-  if (base.erro) throw new Error(`Erro Supabase (${TABELA}): ${base.erro.message}`);
-  return base.dados;
+  const completo = await lerPaginas(supabase, [...COLUNAS_BASE, ...COLUNAS_OPCIONAIS], inicio, fim, onProgress);
+  const todos = completo.erro
+    ? await lerPaginas(supabase, COLUNAS_BASE, inicio, fim, onProgress).then((r) => { if (r.erro) throw new Error(`Erro Supabase (${TABELA}): ${r.erro.message}`); return r.dados; })
+    : completo.dados;
+
+  // Se só uma competência, sem necessidade de filtrar por mês.
+  if (sorted.length === 1) return todos;
+  return todos.filter((row) => {
+    const mes = String(campo(row, 'data_emissao') || '').slice(0, 7);
+    return mesSet.has(mes);
+  });
 }
 
 const GRUPOS = [
@@ -421,9 +444,11 @@ function TabelaTransportadoras({ transportadoras }) {
 }
 
 export default function CteOrigemDestinoPage() {
-  const [competencia, setCompetencia] = useState(monthNow());
+  const [competenciasSelecionadas, setCompetenciasSelecionadas] = useState([monthNow()]);
+  const [pickerAberto, setPickerAberto] = useState(false);
   const [grupo, setGrupo] = useState('fracionado');
   const [rows, setRows] = useState([]);
+  const [jaCarregou, setJaCarregou] = useState(false);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
   const [progresso, setProgresso] = useState(0);
@@ -437,27 +462,43 @@ export default function CteOrigemDestinoPage() {
   const [filtroTransportadora, setFiltroTransportadora] = useState('');
   const [expandidas, setExpandidas] = useState(() => new Set());
 
-  useEffect(() => {
+  const buscar = () => {
+    if (!competenciasSelecionadas.length) return;
     let cancelado = false;
-    async function carregar() {
-      setCarregando(true);
-      setErro('');
-      setProgresso(0);
-      try {
-        const dados = await buscarCtesDaCompetencia(competencia, ({ carregados }) => {
-          if (!cancelado) setProgresso(carregados);
-        });
-        const semB2c = dados.filter((row) => getCanalNormalizado(row) !== 'B2C');
-        if (!cancelado) setRows(semB2c);
-      } catch (error) {
-        if (!cancelado) setErro(error.message || 'Erro ao carregar CT-es');
-      } finally {
-        if (!cancelado) setCarregando(false);
-      }
-    }
-    carregar();
+    setCarregando(true);
+    setErro('');
+    setProgresso(0);
+    setJaCarregou(false);
+    buscarCtesDasCompetencias(competenciasSelecionadas, ({ carregados }) => {
+      if (!cancelado) setProgresso(carregados);
+    }).then((dados) => {
+      if (cancelado) return;
+      setRows(dados.filter((row) => getCanalNormalizado(row) !== 'B2C'));
+      setJaCarregou(true);
+      setCanaisSelecionados(null);
+      setFiltroUfOrigem(''); setFiltroOrigem('');
+      setFiltroUfDestino(''); setFiltroDestino('');
+      setFiltroTransportadora('');
+      setExpandidas(new Set());
+    }).catch((error) => {
+      if (!cancelado) setErro(error.message || 'Erro ao carregar CT-es');
+    }).finally(() => {
+      if (!cancelado) setCarregando(false);
+    });
     return () => { cancelado = true; };
-  }, [competencia]);
+  };
+
+  function toggleCompetencia(mes) {
+    setCompetenciasSelecionadas((atual) =>
+      atual.includes(mes) ? atual.filter((m) => m !== mes) : [...atual, mes],
+    );
+  }
+
+  const rotuloCompetencias = competenciasSelecionadas.length === 0
+    ? 'Selecione o período'
+    : competenciasSelecionadas.length === 1
+      ? nomeCompetencia(competenciasSelecionadas[0])
+      : `${competenciasSelecionadas.length} meses`;
 
   const canaisDisponiveisPorGrupo = useMemo(() => Object.fromEntries(
     GRUPOS.map((g) => [g.key, canaisDoGrupo(rows, (row) => classificarGrupo(row) === g.key)]),
@@ -467,7 +508,7 @@ export default function CteOrigemDestinoPage() {
 
   useEffect(() => {
     setCanaisSelecionados(null);
-  }, [grupo, competencia]);
+  }, [grupo]);
 
   const canaisEfetivos = canaisSelecionados || canaisDisponiveis;
 
@@ -507,13 +548,8 @@ export default function CteOrigemDestinoPage() {
   }, [analiseAtiva.linhas]);
 
   useEffect(() => {
-    setFiltroUfOrigem('');
-    setFiltroOrigem('');
-    setFiltroUfDestino('');
-    setFiltroDestino('');
-    setFiltroTransportadora('');
     setExpandidas(new Set());
-  }, [grupo, competencia]);
+  }, [grupo]);
 
   function toggleExpandida(key) {
     setExpandidas((atual) => {
@@ -633,18 +669,49 @@ export default function CteOrigemDestinoPage() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dadosRotas), 'Rotas');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dadosTransp), 'Rota x Transportadora');
-    XLSX.writeFile(wb, `cte-origem-destino-${grupo}-${competencia}-${canaisEfetivos.join('_') || 'sem-canal'}.xlsx`);
+    const periodoNome = competenciasSelecionadas.sort().join('_') || 'sem-periodo';
+    XLSX.writeFile(wb, `cte-origem-destino-${grupo}-${periodoNome}-${canaisEfetivos.join('_') || 'sem-canal'}.xlsx`);
   }
 
   return (
     <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <h2 style={{ margin: 0 }}>CT-e - Origem x Destino</h2>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-          Competencia
-          <input type="month" value={competencia} onChange={(e) => setCompetencia(e.target.value)} />
-        </label>
-        <span style={{ fontSize: 13, color: '#666' }}>{nomeCompetencia(competencia)}</span>
+
+        {/* Picker de múltiplas competências */}
+        <div style={{ position: 'relative' }}>
+          <button
+            type="button"
+            onClick={() => setPickerAberto((v) => !v)}
+            style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid #ccc', background: '#fff', cursor: 'pointer', fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}
+          >
+            Período: <strong>{rotuloCompetencias}</strong> ▾
+          </button>
+          {pickerAberto && (
+            <div style={{ position: 'absolute', top: '110%', left: 0, zIndex: 100, background: '#fff', border: '1px solid #ccc', borderRadius: 10, boxShadow: '0 4px 16px rgba(0,0,0,0.12)', padding: '10px 14px', minWidth: 220, maxHeight: 320, overflowY: 'auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8, fontSize: 12 }}>
+                <button type="button" onClick={() => setCompetenciasSelecionadas([...MESES_DISPONIVEIS])} style={{ fontSize: 11, cursor: 'pointer' }}>Todos</button>
+                <button type="button" onClick={() => setCompetenciasSelecionadas([])} style={{ fontSize: 11, cursor: 'pointer' }}>Limpar</button>
+              </div>
+              {MESES_DISPONIVEIS.map((mes) => (
+                <label key={mes} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, padding: '3px 0', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={competenciasSelecionadas.includes(mes)} onChange={() => toggleCompetencia(mes)} />
+                  {nomeCompetencia(mes)}
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => { setPickerAberto(false); buscar(); }}
+          disabled={carregando || !competenciasSelecionadas.length}
+          style={{ padding: '6px 18px', borderRadius: 8, background: '#1f6feb', color: '#fff', border: 'none', fontWeight: 600, cursor: 'pointer', fontSize: 13 }}
+        >
+          {carregando ? 'Buscando...' : 'Buscar'}
+        </button>
+
         <button type="button" onClick={exportarExcel} disabled={carregando || !linhasFiltradas.length} style={{ marginLeft: 'auto' }}>
           Exportar Excel
         </button>
@@ -829,7 +896,7 @@ export default function CteOrigemDestinoPage() {
             {!linhasFiltradas.length && !carregando ? (
               <tr>
                 <td colSpan={COLUNAS.length + 1} style={{ padding: 20, textAlign: 'center', color: '#888' }}>
-                  Nenhum registro encontrado para essa competencia.
+                  {jaCarregou ? 'Nenhum registro encontrado para os períodos e filtros selecionados.' : 'Selecione o período e clique em Buscar.'}
                 </td>
               </tr>
             ) : null}
