@@ -101,9 +101,14 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
         listarAutorizacoes({ canal: 'LOTACAO' }),
         listarPendenciasExcedenteAuditoria(),
       ]);
+      const autsAbertos = auts.filter((a) => fonteAutorizacao(a) !== 'GESTAO' && isStatusAguardandoOperacao(a.status));
+      console.log('[AutorizacoesLotacao] qs:', qs.length, 'auts total:', auts.length, 'auts abertos:', autsAbertos.length, 'ex:', ex.length, 'pends:', pends.length);
+      console.log('[AutorizacoesLotacao] auts status distintos:', [...new Set(auts.map((a) => a.status))]);
+      console.log('[AutorizacoesLotacao] ex statuses:', ex.map((e) => e.status));
+      console.log('[AutorizacoesLotacao] pends statuses:', pends.map((p) => p.status));
       const lista = [
         ...qs.map(linhaQuestionamento),
-        ...auts.filter((a) => fonteAutorizacao(a) !== 'GESTAO' && isStatusAguardandoOperacao(a.status)).map(linhaAutorizacao),
+        ...autsAbertos.map(linhaAutorizacao),
         ...ex.map(linhaLegado),
         ...pends.map(linhaPendencia),
       ].sort((a, b) => new Date(a.abertoEm || 0) - new Date(b.abertoEm || 0));
