@@ -249,6 +249,6 @@ export function resumirPorEmpresa(ctesProvisao = [], nfsPendentes = [], centros 
     const e = pegar(c.empresa, c.canal, grupo);
     e.qtd += 1; e.valor += Number(c.valor_cte || 0);
   });
-  nfsPendentes.forEach((n) => { const e = pegar(n.empresa, n.canal, 'b2c_b2b'); e.qtd_nf += 1; e.estimado_nf += Number(n.frete_estimado || 0); });
+  nfsPendentes.forEach((n) => { const canal = n.canal === 'ATACADO' ? 'B2B' : (n.canal || ''); const e = pegar(n.empresa, canal, 'b2c_b2b'); e.qtd_nf += 1; e.estimado_nf += Number(n.frete_estimado || 0); });
   return [...mapa.values()].sort((a, b) => b.valor - a.valor || String(a.canal).localeCompare(String(b.canal)));
 }

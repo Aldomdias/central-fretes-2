@@ -125,7 +125,7 @@ export function gerarLaudoProvisaoHtml(d) {
     </div>
     <div class="cards"><div class="card destaque"><div class="rot">TOTAL A PROVISIONAR${d.tracking ? ' (CT-es + estimado das NFs sem CT-e)' : ''}</div><div class="val" style="color:#5b21b6">${brl(g.total)}</div></div></div>
 
-    ${(d.porEmpresaInterco || []).length ? `<h2>Intercompany / Lotação — por empresa / CC</h2>${tabelaEmpresasInterco(d.porEmpresaInterco, Boolean(d.tracking))}` : ''}
+    ${(d.porEmpresaInterco || []).length ? `<h2>Intercompany / Lotação — por empresa / CC</h2>${tabelaEmpresasInterco(d.porEmpresaInterco, false)}` : ''}
     ${(d.porEmpresaB2c || []).length ? `<h2>B2C / B2B — por canal / empresa / CC</h2>${tabelaEmpresasB2c(d.porEmpresaB2c, Boolean(d.tracking))}` : ''}
 
     <h2>Situação dos CT-es emitidos</h2>
@@ -165,7 +165,7 @@ export function corpoEmailProvisao(d) {
     ${d.tracking ? linhaKpi('NFs do tracking sem CT-e (frete estimado)', `${int(d.tracking.total.pendente.qtd)} · ${brl(g.estimado)}`, '#b91c1c') : ''}
     <tr><td style="padding:8px 12px;font-size:14px;font-weight:700;background:#ede9fe">Total a provisionar</td><td style="padding:8px 12px;font-size:15px;font-weight:800;color:#5b21b6;text-align:right;background:#ede9fe">${brl(g.total)}</td></tr>
   </table>
-  ${(d.porEmpresaInterco || []).length ? `<p style="font-size:14px;margin:16px 0 4px"><b>Intercompany / Lotação</b></p>${tabelaEmpresasInterco(d.porEmpresaInterco, Boolean(d.tracking))}` : ''}
+  ${(d.porEmpresaInterco || []).length ? `<p style="font-size:14px;margin:16px 0 4px"><b>Intercompany / Lotação</b></p>${tabelaEmpresasInterco(d.porEmpresaInterco, false)}` : ''}
   ${(d.porEmpresaB2c || []).length ? `<p style="font-size:14px;margin:16px 0 4px"><b>B2C / B2B — por canal</b></p>${tabelaEmpresasB2c(d.porEmpresaB2c, Boolean(d.tracking))}` : ''}
   <p style="font-size:12px;color:#64748b;margin-top:10px">Competência = emissão do CT-e. Lançado = partida própria no SAP. Só tomadores do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}</p>
   <p style="font-size:14px;margin-top:18px">Atenciosamente,<br>Auditoria de Fretes</p>

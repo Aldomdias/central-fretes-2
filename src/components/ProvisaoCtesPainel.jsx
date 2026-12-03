@@ -448,13 +448,12 @@ export default function ProvisaoCtesPainel() {
       ],
       totais: ['PROVISÃO (após o mês + não lançado)', t.provisao.qtd, pctDe(t.provisao.qtd, t.geral.qtd), t.provisao.valor],
     }];
-    const colsInterco = [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
-      ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])];
-    const intercoLinhas = porEmpresaInterco.map((e) => [e.empresa, e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
+    const colsInterco = [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' }];
+    const intercoLinhas = porEmpresaInterco.map((e) => [e.empresa, e.cc || 'sem CC', e.qtd, e.valor]);
     blocos.push({
       titulo: 'Provisão Intercompany / Lotação — por empresa / CC',
       colunas: colsInterco, linhas: intercoLinhas,
-      totais: ['Total Geral', '', somaCol(intercoLinhas, 2), somaCol(intercoLinhas, 3), ...(comTracking ? [somaCol(intercoLinhas, 4), somaCol(intercoLinhas, 5), somaCol(intercoLinhas, 6)] : [])],
+      totais: ['Total Geral', '', somaCol(intercoLinhas, 2), somaCol(intercoLinhas, 3)],
     });
     const colsB2c = [{ titulo: 'Canal', tipo: 'centro' }, { titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
       ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])];
@@ -546,6 +545,38 @@ export default function ProvisaoCtesPainel() {
     a.href = url; a.download = nome;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  const importarCanaisRef = useRef(null);
+
+  const exportarCanaisOverrides = async () => {
+    const linhas = porEmpresaB2c.map((e) => [e.empresa, e.canal, canalComOverride(e)]);
+    await exportarExcelMultiAbas({
+      nomeArquivo: `canais-provisao-${calculadaPara || 'edicao'}.xlsx`,
+      abas: [{ titulo: 'Canais', colunas: [{ titulo: 'Empresa', tipo: 'texto' }, { titulo: 'Canal original', tipo: 'texto' }, { titulo: 'Canal (usar)', tipo: 'texto' }], linhas }],
+    });
+  };
+
+  const importarCanaisOverrides = async (file) => {
+    if (!file) return;
+    try {
+      const { default: XS } = await import('xlsx-js-style');
+      const buf = await file.arrayBuffer();
+      const wb = XS.read(buf, { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows = XS.utils.sheet_to_json(ws, { header: 1, defval: '' });
+      const novo = { ...canalOverrides };
+      for (let i = 1; i < rows.length; i++) {
+        const [empresa, canalOriginal, canalUsar] = rows[i];
+        if (empresa && canalOriginal !== undefined && canalUsar !== undefined) {
+          novo[`${String(empresa).trim()}|${String(canalOriginal).trim()}`] = String(canalUsar).trim();
+        }
+      }
+      setCanalOverrides(novo);
+      guardarCanalOverrides(novo);
+    } catch (e) {
+      setErro(`Erro ao importar canais: ${e.message}`);
+    }
   };
 
   const baixarLaudoHtml = () => {
@@ -836,7 +867,7 @@ export default function ProvisaoCtesPainel() {
                   <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Intercompany / Lotação</div>
                   <div className="sim-analise-tabela-wrap" style={{ maxHeight: 200, overflow: 'auto', marginBottom: 12 }}>
                     <table className="sim-analise-tabela">
-                      <thead><tr><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
+                      <thead><tr><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th></tr></thead>
                       <tbody>
                         {porEmpresaInterco.map((e) => (
                           <tr key={`${e.empresa}|${e.canal}`}>
@@ -844,21 +875,24 @@ export default function ProvisaoCtesPainel() {
                             <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
                             <td>{num(e.qtd)}</td>
                             <td><strong>{dinheiro(e.valor)}</strong></td>
-                            {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
                           </tr>
                         ))}
                         <tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
                           <td>Total</td><td />
                           <td>{num(porEmpresaInterco.reduce((a, e) => a + e.qtd, 0))}</td>
                           <td>{dinheiro(porEmpresaInterco.reduce((a, e) => a + e.valor, 0))}</td>
-                          {resumoTracking && <><td>{num(porEmpresaInterco.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porEmpresaInterco.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
                         </tr>
                       </tbody>
                     </table>
                   </div>
                 </>
               )}
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>B2C / B2B — por canal</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, flexWrap: 'wrap' }}>
+                <div style={{ fontWeight: 700, fontSize: 13 }}>B2C / B2B — por canal</div>
+                <button type="button" className="btn-secondary" style={{ padding: '2px 8px', fontSize: 12 }} onClick={exportarCanaisOverrides}>Exportar canais</button>
+                <button type="button" className="btn-secondary" style={{ padding: '2px 8px', fontSize: 12 }} onClick={() => importarCanaisRef.current?.click()}>Importar canais</button>
+                <input ref={importarCanaisRef} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(ev) => { importarCanaisOverrides(ev.target.files?.[0]); ev.target.value = ''; }} />
+              </div>
               <div style={{ fontSize: 12, color: '#64748b', marginBottom: 6 }}>Canal editável: clique para renomear ou atribuir subcanal (Pneu Store, Magazine Luiza, etc.).</div>
               <div className="sim-analise-tabela-wrap" style={{ maxHeight: 260, overflow: 'auto', marginBottom: 12 }}>
                 <table className="sim-analise-tabela">
