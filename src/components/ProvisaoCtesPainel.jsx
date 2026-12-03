@@ -368,6 +368,21 @@ export default function ProvisaoCtesPainel() {
   const resumo = useMemo(() => {
     if (!itensAjustados) return null;
     if (!semImpostos && snapshot?.resumo?.total) return snapshot.resumo;
+    if (semImpostos && snapshot?.resumo?.total) {
+      // Snapshot guarda so os CT-es da provisao: recomputa valores ajustados, mas preserva
+      // as contagens gerais (emitidos, lancado no mes) que vieram do calculo original.
+      const r = resumirProvisao(itensAjustados);
+      return {
+        ...snapshot.resumo,
+        total: {
+          ...snapshot.resumo.total,
+          provisao: r.total.provisao,
+          APOS_MES: r.total.APOS_MES,
+          NAO_LANCADO: r.total.NAO_LANCADO,
+        },
+        porTransportadora: r.porTransportadora,
+      };
+    }
     return resumirProvisao(itensAjustados);
   }, [itensAjustados, snapshot, semImpostos]);
 
