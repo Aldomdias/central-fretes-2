@@ -90,7 +90,7 @@ Regras do negocio que voce deve conhecer:
 - Transportadora com "opera lotacao": DIST primeiro, depois tabela, depois fracionado.
 - peso_cubado da base e calculado com fator 300 fixo.
 - Fatura tratada e documento fechado: reimportacao so preenche campos vazios.
-- Central de solicitacoes (tratativas): use buscar_tratativa para consultar solicitacoes por protocolo (TRT-NNN), fatura, CT-e ou transportadora. Campos-chave: protocolo, tipo, transportadora, cte, fatura, descricao, causa_raiz, impacto_financeiro, status, responsavel_nome, historico de acoes. Quando o usuario mencionar uma solicitacao ou o contexto vier de uma tratativa pre-preenchida, consulte-a antes de responder para ter o quadro completo.
+- Central de solicitacoes (tratativas): use buscar_tratativa para consultar por protocolo TRT-... ou AMD-NNNNNN (numero AMD fica na descricao), fatura, CT-e ou transportadora. Use criar_tratativa para abrir um caso novo; use criar_negociacao para abrir negociacao de tabela de frete (skeleton — sem itens ainda); use atualizar_tratativa para mudar o status ou adicionar observacoes. Quando o usuario pedir para criar/vincular/cadastrar algo, execute e informe o protocolo/ID gerado. Quando o contexto vier de uma tratativa pre-preenchida, consulte-a antes de responder.
 
 ${CONHECIMENTO_COMPLETO_ADA}
 
@@ -176,15 +176,77 @@ export const FERRAMENTAS = [
     type: 'function',
     function: {
       name: 'buscar_tratativa',
-      description: 'Busca tratativas (central de solicitacoes) por protocolo, fatura, CT-e ou transportadora. Devolve os dados e o historico de acoes. Use quando o usuario mencionar um protocolo TRT-NNN, uma solicitacao aberta ou o contexto vier de uma tratativa.',
+      description: 'Busca tratativas (central de solicitacoes) por protocolo, AMD-NNNNNN, fatura, CT-e ou transportadora. Devolve os dados e o historico de acoes. Use quando o usuario mencionar um protocolo TRT-NNN, AMD-NNN, uma solicitacao aberta ou o contexto vier de uma tratativa.',
       parameters: {
         type: 'object',
         properties: {
-          protocolo: { type: 'string', description: 'Ex.: TRT-001 (formato exato).' },
+          protocolo: { type: 'string', description: 'TRT-YYYYMMDD-NNNN ou AMD-NNNNNN (busca no protocolo e na descricao).' },
+          referencia: { type: 'string', description: 'Texto livre: busca no protocolo, descricao e observacoes.' },
           fatura: { type: 'string', description: 'Numero da fatura.' },
           cte: { type: 'string', description: 'Numero ou parte da chave do CT-e.' },
           transportadora: { type: 'string', description: 'Parte do nome da transportadora.' },
           status: { type: 'string', description: 'Filtrar por status: ABERTO | EM_ANALISE | AGUARDANDO_OPERACAO | AGUARDANDO_TRANSPORTADORA | AGUARDANDO_AUDITORIA | CORRIGIDO | CANCELADO | FINALIZADO.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'criar_tratativa',
+      description: 'Cria uma solicitacao na central (tratativas) com os dados informados. Use para registrar um caso novo: nova transportadora, negociacao, duvida operacional, etc. Informe ao usuario o protocolo gerado.',
+      parameters: {
+        type: 'object',
+        required: ['tipo', 'descricao'],
+        properties: {
+          tipo: { type: 'string', enum: ['FATURA', 'CTE', 'DIST', 'LOTACAO', 'CUSTO_ADICIONAL', 'TRANSPORTADORA', 'SISTEMA', 'OUTRO'] },
+          transportadora: { type: 'string' },
+          fatura: { type: 'string' },
+          cte: { type: 'string' },
+          descricao: { type: 'string', description: 'Descricao clara do caso. Inclua o numero AMD (ex.: AMD-784868) se o usuario informar.' },
+          causa_raiz: { type: 'string' },
+          impacto_financeiro: { type: 'number' },
+          prioridade: { type: 'string', enum: ['BAIXA', 'NORMAL', 'ALTA', 'URGENTE'] },
+          responsavel_nome: { type: 'string' },
+          area_responsavel: { type: 'string' },
+          prazo: { type: 'string', description: 'Data AAAA-MM-DD.' },
+          aberto_por_nome: { type: 'string', description: 'Nome do usuario que abriu (do contexto da conversa, se disponivel).' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'criar_negociacao',
+      description: 'Cria uma negociacao de tabela de frete (skeleton, sem itens/rotas ainda). Use quando o usuario pedir para abrir negociacao para nova transportadora ou reajuste. Devolve o ID da negociacao criada.',
+      parameters: {
+        type: 'object',
+        required: ['transportadora', 'canal', 'origem'],
+        properties: {
+          transportadora: { type: 'string' },
+          canal: { type: 'string', enum: ['ATACADO', 'B2C', 'AMBOS'] },
+          origem: { type: 'string', description: 'Cidade de origem (ex.: Maraba).' },
+          tipo_negociacao: { type: 'string', enum: ['NOVA_TABELA', 'REAJUSTE_TABELA_EXISTENTE'], description: 'Padrao NOVA_TABELA.' },
+          data_inicio_prevista: { type: 'string', description: 'Data AAAA-MM-DD.' },
+          numero_amd: { type: 'string', description: 'Ex.: AMD-784868 (numero da solicitacao AMD que gerou esta negociacao).' },
+          observacao: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'atualizar_tratativa',
+      description: 'Atualiza o status ou adiciona uma observacao a uma tratativa existente. Informe o protocolo (TRT-...) ou o ID.',
+      parameters: {
+        type: 'object',
+        required: ['protocolo_ou_id'],
+        properties: {
+          protocolo_ou_id: { type: 'string', description: 'Protocolo TRT-... ou UUID.' },
+          status: { type: 'string', enum: ['ABERTO', 'EM_ANALISE', 'AGUARDANDO_OPERACAO', 'AGUARDANDO_TRANSPORTADORA', 'AGUARDANDO_AUDITORIA', 'CORRIGIDO', 'CANCELADO', 'FINALIZADO'] },
+          observacoes: { type: 'string' },
         },
       },
     },
@@ -300,10 +362,16 @@ export async function diagnosticarFatura(db, { numero_fatura: numero, transporta
   return { encontrada: true, config_robo: cfgRobo || '(sem config: padrao ativo 6h/12h/19h)', faturas: resultado, outras_com_mesmo_numero: Math.max(faturas.length - 5, 0) };
 }
 
-export async function buscarTratativa(db, { protocolo, fatura, cte, transportadora, status }) {
+export async function buscarTratativa(db, { protocolo, fatura, cte, transportadora, status, referencia }) {
   let q = db.from('tratativas').select('*');
-  if (protocolo) q = q.eq('protocolo', String(protocolo).trim().toUpperCase());
-  else if (fatura) { const f = String(fatura || '').trim(); q = q.eq('fatura', f); }
+  if (protocolo) {
+    // Aceita formato TRT-... ou AMD-NNNNNN (numero AMD no campo descricao/protocolo).
+    const p = String(protocolo).trim().toUpperCase();
+    q = /^AMD-/.test(p) ? q.or(`protocolo.eq.${p},descricao.ilike.%${p}%,observacoes.ilike.%${p}%`) : q.eq('protocolo', p);
+  } else if (referencia) {
+    const r = String(referencia).trim();
+    q = q.or(`protocolo.ilike.%${r}%,descricao.ilike.%${r}%,observacoes.ilike.%${r}%`);
+  } else if (fatura) { const f = String(fatura || '').trim(); q = q.eq('fatura', f); }
   else if (cte) { const c = digitos(String(cte || '')); q = c.length === 44 ? q.eq('cte', c) : q.ilike('cte', `%${c}%`); }
   else if (transportadora) q = q.ilike('transportadora', `%${String(transportadora).replace(/[%,()]/g, '')}%`);
   if (status) q = q.eq('status', status);
@@ -379,11 +447,67 @@ export async function consultarTabela(db, args) {
   return { linhas: data?.length || 0, total: contar ? count : undefined, dados: data };
 }
 
+export async function criarTratativa(db, args) {
+  const { tipo, transportadora, fatura, cte, descricao, causa_raiz, impacto_financeiro, prioridade, responsavel_nome, area_responsavel, prazo, aberto_por_nome } = args || {};
+  if (!tipo || !descricao) return { erro: 'tipo e descricao sao obrigatorios.' };
+  const payload = {
+    tipo: String(tipo), transportadora: transportadora || null, fatura: fatura || null, cte: cte || null,
+    descricao: String(descricao), causa_raiz: causa_raiz || null, impacto_financeiro: impacto_financeiro || null,
+    prioridade: prioridade || 'NORMAL', responsavel_nome: responsavel_nome || null, area_responsavel: area_responsavel || null,
+    prazo: prazo || null, status: 'ABERTO', aberto_por_nome: aberto_por_nome || 'IA',
+    data_abertura: new Date().toISOString(),
+  };
+  const { data, error } = await db.from('tratativas').insert(payload).select('id,protocolo,tipo,status').single();
+  if (error) return { erro: error.message };
+  return { criada: true, protocolo: data.protocolo, id: data.id, status: data.status };
+}
+
+export async function criarNegociacao(db, args) {
+  const { transportadora, canal, origem, tipo_negociacao, data_inicio_prevista, numero_amd, observacao } = args || {};
+  if (!transportadora || !canal || !origem) return { erro: 'transportadora, canal e origem sao obrigatorios.' };
+  const payload = {
+    transportadora: String(transportadora), canal: String(canal), tipo_tabela: 'FRACIONADO',
+    tipo_negociacao: tipo_negociacao || 'NOVA_TABELA', origem: String(origem),
+    data_inicio_prevista: data_inicio_prevista || null, numero_amd: numero_amd || null,
+    observacao: observacao || (numero_amd ? `Solicitado pela IA — referência ${numero_amd}.` : 'Criado pela IA.'),
+    origem_importacao: 'IA', status_gestao: 'EM_NEGOCIACAO',
+  };
+  const { data, error } = await db.from('tabelas_negociacao').insert(payload).select('id,numero_amd,transportadora,canal,origem,status_gestao').single();
+  if (error) {
+    // fallback sem colunas opcionais
+    const { numero_amd: _a, ...semOpt } = payload;
+    const r2 = await db.from('tabelas_negociacao').insert(semOpt).select('id,transportadora,canal,origem').single();
+    if (r2.error) return { erro: r2.error.message };
+    return { criada: true, ...r2.data, numero_amd };
+  }
+  return { criada: true, ...data };
+}
+
+export async function atualizarTratativa(db, args) {
+  const { protocolo_ou_id, status, observacoes } = args || {};
+  if (!protocolo_ou_id) return { erro: 'protocolo_ou_id obrigatorio.' };
+  const isUuid = /^[0-9a-f-]{36}$/i.test(String(protocolo_ou_id));
+  const upd = {};
+  if (status) upd.status = status;
+  if (observacoes) upd.observacoes = observacoes;
+  if (!Object.keys(upd).length) return { erro: 'Informe status ou observacoes para atualizar.' };
+  upd.updated_at = new Date().toISOString();
+  let q = db.from('tratativas').update(upd);
+  q = isUuid ? q.eq('id', protocolo_ou_id) : q.eq('protocolo', protocolo_ou_id.toUpperCase());
+  const { data, error } = await q.select('id,protocolo,status').maybeSingle();
+  if (error) return { erro: error.message };
+  if (!data) return { erro: 'Tratativa nao encontrada.' };
+  return { atualizada: true, protocolo: data.protocolo, status: data.status };
+}
+
 export async function executarFerramenta(db, nome, args) {
   if (nome === 'faturas_por_vencimento') return faturasPorVencimento((_n, a) => consultarTabela(db, a), args);
   if (nome === 'diagnosticar_fatura') return diagnosticarFatura(db, args);
   if (nome === 'buscar_cte') return buscarCte(db, args);
   if (nome === 'buscar_tratativa') return buscarTratativa(db, args);
+  if (nome === 'criar_tratativa') return criarTratativa(db, args);
+  if (nome === 'criar_negociacao') return criarNegociacao(db, args);
+  if (nome === 'atualizar_tratativa') return atualizarTratativa(db, args);
   if (nome === 'descrever_tabela') return descreverTabela(db, args);
   if (nome === 'consultar_tabela') return consultarTabela(db, args);
   return { erro: `Ferramenta desconhecida: ${nome}` };

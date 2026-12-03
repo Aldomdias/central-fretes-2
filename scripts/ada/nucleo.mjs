@@ -286,6 +286,17 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   const doUsuario = conversa.filter((m) => m.autor === 'usuario').map((m) => m.texto);
   const textoPergunta = [pergunta.referencia, ...doUsuario].filter(Boolean).join('\n');
   const ultima = doUsuario.at(-1) || pergunta.pergunta || '';
+  // Pedido de escrita: a ADA e somente leitura. Responde rapido e orienta para o Claude.
+  const ESCRITA = /\b(cri[ea]|cadastr|vincul[ea]|alter[ea]|remov[ea]|exclu[ia]|apagu|delet[ea]|insert[ea]|update|atualiz|inclui|adiciona|salv[ae])\b/i;
+  if (ESCRITA.test(ultima)) {
+    return {
+      texto: 'Não faço alterações no sistema — sou somente leitura.\n\nPasse para o **OpenAI**, o **Kimi** ou o **Claude**: eles podem criar tratativas, negociações, cadastrar transportadoras e vincular registros.',
+      consultas: [], tokens: 0, status: 'RESPONDIDA',
+      avaliacao: { tipo: 'DUVIDA', prioridade: 'BAIXA', precisa_humano: false, acao_sugerida: '', resumo: 'Pedido de escrita — redirecionar para o Claude' },
+      meta: { caminho: 'escrita-nao-suportada' },
+    };
+  }
+
   const refs = extrairReferencias(pergunta);
   const col = criarColetor(db, executar);
   const casos = recuperar(montarBase(perguntasBase, solicitante, pergunta.id), `${pergunta.referencia || ''} ${ultima}`);
