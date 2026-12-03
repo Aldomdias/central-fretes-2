@@ -364,6 +364,18 @@ export default function ProvisaoCtesPainel() {
   const porEmpresaB2c = useMemo(() => porEmpresa.filter((e) => e.grupo === 'b2c_b2b'), [porEmpresa]);
   // Canal com override do usuario (para display e export)
   const canalComOverride = (e) => { const ov = canalOverrides[`${e.empresa}|${e.canal}`]; return ov !== undefined ? ov : e.canal; };
+  // Agrega B2C/B2B somente por canal (sem empresa/CC)
+  const porCanalB2c = useMemo(() => {
+    const mapa = new Map();
+    for (const e of porEmpresaB2c) {
+      const canal = canalComOverride(e);
+      if (!mapa.has(canal)) mapa.set(canal, { canal, qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
+      const r = mapa.get(canal);
+      r.qtd += e.qtd; r.valor += e.valor; r.qtd_nf += e.qtd_nf; r.estimado_nf += e.estimado_nf;
+    }
+    return [...mapa.values()].sort((a, b) => b.valor - a.valor);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [porEmpresaB2c, canalOverrides]);
 
   // Meta de lancamento: no calculo usa todos os CT-es; na provisao salva parte da meta guardada e refaz a
   // conta na tela quando mudam meta/corte/janela (o que esta salvo no historico nao e' alterado).
@@ -455,13 +467,13 @@ export default function ProvisaoCtesPainel() {
       colunas: colsInterco, linhas: intercoLinhas,
       totais: ['Total Geral', '', somaCol(intercoLinhas, 2), somaCol(intercoLinhas, 3)],
     });
-    const colsB2c = [{ titulo: 'Canal', tipo: 'centro' }, { titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
+    const colsB2c = [{ titulo: 'Canal', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
       ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])];
-    const empLinhas = porEmpresaB2c.map((e) => [canalComOverride(e), e.empresa, e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
+    const empLinhas = porCanalB2c.map((e) => [e.canal, e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
     blocos.push({
-      titulo: 'Provisão B2C / B2B — por canal / empresa / CC',
+      titulo: 'Provisão B2C / B2B — por canal',
       colunas: colsB2c, linhas: empLinhas,
-      totais: ['Total Geral', '', '', somaCol(empLinhas, 3), somaCol(empLinhas, 4), ...(comTracking ? [somaCol(empLinhas, 5), somaCol(empLinhas, 6), somaCol(empLinhas, 7)] : [])],
+      totais: ['Total Geral', somaCol(empLinhas, 1), somaCol(empLinhas, 2), ...(comTracking ? [somaCol(empLinhas, 3), somaCol(empLinhas, 4), somaCol(empLinhas, 5)] : [])],
     });
     if (comTracking) {
       const tt = resumoTracking.total;
@@ -532,7 +544,7 @@ export default function ProvisaoCtesPainel() {
     origem: snapshot ? `provisão salva em ${dataHoraBr(snapshot.criado_em)}${snapshot.descricao ? ` (${snapshot.descricao})` : ''}` : 'cálculo com os dados de hoje',
     total: resumo.total,
     porEmpresaInterco,
-    porEmpresaB2c: porEmpresaB2c.map((e) => ({ ...e, canal: canalComOverride(e) })),
+    porEmpresaB2c: porCanalB2c,
     porTransportadora: resumo.porTransportadora,
     tracking: resumoTracking,
     foraTomador,
@@ -893,36 +905,23 @@ export default function ProvisaoCtesPainel() {
                 <button type="button" className="btn-secondary" style={{ padding: '2px 8px', fontSize: 12 }} onClick={() => importarCanaisRef.current?.click()}>Importar canais</button>
                 <input ref={importarCanaisRef} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(ev) => { importarCanaisOverrides(ev.target.files?.[0]); ev.target.value = ''; }} />
               </div>
-              <div style={{ fontSize: 12, color: '#64748b', marginBottom: 6 }}>Canal editável: clique para renomear ou atribuir subcanal (Pneu Store, Magazine Luiza, etc.).</div>
-              <div className="sim-analise-tabela-wrap" style={{ maxHeight: 260, overflow: 'auto', marginBottom: 12 }}>
+              <div className="sim-analise-tabela-wrap" style={{ marginBottom: 12 }}>
                 <table className="sim-analise-tabela">
-                  <thead><tr><th>Canal</th><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
+                  <thead><tr><th>Canal</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
                   <tbody>
-                    {porEmpresaB2c.map((e) => {
-                      const ovKey = `${e.empresa}|${e.canal}`;
-                      const canalVal = canalOverrides[ovKey] !== undefined ? canalOverrides[ovKey] : e.canal;
-                      return (
-                        <tr key={`${e.empresa}|${e.canal}`}>
-                          <td>
-                            <input
-                              value={canalVal}
-                              style={{ width: 130, fontSize: 12, border: '1px solid #cbd5e1', borderRadius: 4, padding: '2px 6px' }}
-                              onChange={(evt) => { const novo = { ...canalOverrides, [ovKey]: evt.target.value }; setCanalOverrides(novo); guardarCanalOverrides(novo); }}
-                            />
-                          </td>
-                          <td><strong>{e.empresa}</strong></td>
-                          <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
-                          <td>{num(e.qtd)}</td>
-                          <td><strong>{dinheiro(e.valor)}</strong></td>
-                          {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
-                        </tr>
-                      );
-                    })}
+                    {porCanalB2c.map((e) => (
+                      <tr key={e.canal}>
+                        <td><strong>{e.canal}</strong></td>
+                        <td>{num(e.qtd)}</td>
+                        <td><strong>{dinheiro(e.valor)}</strong></td>
+                        {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
+                      </tr>
+                    ))}
                     <tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
-                      <td>Total</td><td /><td />
-                      <td>{num(porEmpresaB2c.reduce((a, e) => a + e.qtd, 0))}</td>
-                      <td>{dinheiro(porEmpresaB2c.reduce((a, e) => a + e.valor, 0))}</td>
-                      {resumoTracking && <><td>{num(porEmpresaB2c.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porEmpresaB2c.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
+                      <td>Total</td>
+                      <td>{num(porCanalB2c.reduce((a, e) => a + e.qtd, 0))}</td>
+                      <td>{dinheiro(porCanalB2c.reduce((a, e) => a + e.valor, 0))}</td>
+                      {resumoTracking && <><td>{num(porCanalB2c.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porCanalB2c.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
                     </tr>
                   </tbody>
                 </table>
