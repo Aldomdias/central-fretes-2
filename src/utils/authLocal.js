@@ -399,6 +399,8 @@ export function usuarioTemAcesso(usuario, pagina) {
   if (pagina === 'autorizacoes-suprimentos' && usuario.perfil === 'GESTAO') return true;
   // Modulo novo: Gestao ve sempre, mesmo com lista de paginas salva antes dele existir.
   if (pagina === 'robos' && usuario.perfil === 'GESTAO') return true;
+  // Monitor da ADA: exclusivo para Gestao.
+  if (pagina === 'ada-monitor') return usuario.perfil === 'GESTAO';
   // Painel Black: tela nova; Gestao ve sempre, demais perfis pela lista de paginas do usuario.
   if (pagina === 'painel-black' && usuario.perfil === 'GESTAO') return true;
   // Autorizacoes Lotacao: a Operacao Lotacao decide; vale mesmo com lista de paginas salva antes dela existir.

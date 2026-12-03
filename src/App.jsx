@@ -58,6 +58,7 @@ import AutorizacoesTransportePage from './pages/AutorizacoesTransportePage';
 import GestaoContratosPage from './pages/GestaoContratosPage';
 import RobosPage from './pages/RobosPage';
 import PerguntasIaPage from './pages/PerguntasIaPage';
+import AdaMonitorPage from './pages/AdaMonitorPage';
 import AlertasCteValorPage from './pages/AlertasCteValorPage';
 import PainelBlackPage from './pages/PainelBlackPage';
 import { useFreteStore } from './data/store';
@@ -81,7 +82,7 @@ const PAGINAS_PERMITIDAS = [
   'lotacao', 'lotacao-cotacao', 'fracionado-portal', 'lotacao-operacao', 'lotacao-transgp', 'lotacao-auditoria', 'painel-auditoria', 'painel-operacao',
   'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'prazo-pagamento',
   'perda-realizado', 'oportunidade-origem', 'oportunidade-transportadora', 'simular-saida-transportadora', 'tabela-padrao-b2c', 'rotas-b2c', 'gestao-base-cte', 'consulta-ibge', 'ferramentas', 'transportadoras', 'usuarios', 'minha-senha',
-  'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema',
+  'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema', 'ada-monitor',
   'importar-descontos-obtidos', 'painel-descontos-obtidos',
   'gestao-contratos', 'autorizacoes-transporte-b2c', 'autorizacoes-transporte-atacado', 'autorizacoes-transporte-lotacao', 'autorizacoes-suprimentos', 'robos', 'alertas-cte-valor', 'consulta-tracking', 'painel-black',
 ];
@@ -312,6 +313,7 @@ export default function App() {
     'gestao-contratos': <GestaoContratosPage sessao={sessao} />,
     robos: <RobosPage />,
     'perguntas-ia': <PerguntasIaPage sessao={sessao} abrir={perguntaIaAberta} />,
+    'ada-monitor': <AdaMonitorPage />,
     'alertas-cte-valor': <AlertasCteValorPage sessao={sessao} />,
     'consulta-tracking': <ConsultaTrackingPage />,
     'painel-black': <PainelBlackPage />,

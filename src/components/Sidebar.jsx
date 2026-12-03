@@ -72,6 +72,7 @@ export const MENU_GRUPOS = [
     itens: [
       { chave: 'robos', label: 'Robos (Automacao)' },
       { chave: 'perguntas-ia', label: 'Perguntas para a IA' },
+      { chave: 'ada-monitor', label: 'Monitor da ADA' },
     ],
   },
   {
@@ -121,6 +122,7 @@ const ICONS = {
   'usuarios-ativos': 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z',
   'consumo-sistema': 'M4 19h16M6 16V9m4 7V5m4 11v-5m4 5V7',
   'perguntas-ia': 'M8 10h8M8 14h5m-7 6l3-3h9a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v9a2 2 0 002 2h1v3z',
+  'ada-monitor': 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
   'minha-senha': 'M7 11V8a5 5 0 0110 0v3m-11 0h12v10H6V11zm6 4v3',
 };
 
