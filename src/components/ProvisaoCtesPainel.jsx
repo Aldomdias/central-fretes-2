@@ -18,8 +18,11 @@ import {
   resumirTracking, SITUACOES_TRACKING,
 } from '../utils/provisaoTracking';
 
-// Enriquece CT-es com canal efetivo (sub-canal do tracking para B2C, B2B para ATACADO)
-// e classifica o grupo (b2c_b2b ou intercompany).
+// Canais canonicos B2C/ATACADO que nao devem ser usados como sub-canal.
+const CANAIS_CANONICOS_B2C = new Set(['B2C', 'ATACADO', 'B2B', 'A DEFINIR', '']);
+
+// Enriquece CT-es com canal efetivo:
+// ATACADO -> B2B; B2C -> sub-canal de canal_original (da base) ou tracking NF, ou 'B2C'.
 function enriquecerCanalCtes(ctes, canalPorCte) {
   return ctes.map((c) => {
     const original = c.canal || '';
@@ -27,8 +30,11 @@ function enriquecerCanalCtes(ctes, canalPorCte) {
     const chave = String(c.chave_cte || '').replace(/\D/g, '');
     let canal;
     if (original === 'ATACADO') canal = 'B2B';
-    else if (original === 'B2C') canal = (canalPorCte.size > 0 ? canalPorCte.get(chave) : null) || 'B2C';
-    else canal = original;
+    else if (original === 'B2C') {
+      const subCanalBase = !CANAIS_CANONICOS_B2C.has(String(c.canal_original || '').trim().toUpperCase()) ? (c.canal_original || '').trim() : null;
+      const subCanalTracking = canalPorCte.size > 0 ? canalPorCte.get(chave) : null;
+      canal = subCanalBase || subCanalTracking || 'B2C';
+    } else canal = original;
     return { ...c, canal, grupo_provisao: ehB2cB2b ? 'b2c_b2b' : 'intercompany' };
   });
 }
