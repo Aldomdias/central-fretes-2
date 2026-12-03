@@ -137,17 +137,24 @@ export default function ProvisaoCtesPainel() {
   const [canalOverrides, setCanalOverrides] = useState(() => { try { return JSON.parse(window.localStorage.getItem('provisao_canal_overrides') || '{}'); } catch { return {}; } });
   const guardarCanalOverrides = (o) => { try { window.localStorage.setItem('provisao_canal_overrides', JSON.stringify(o)); } catch {} };
   const [semImpostos, setSemImpostos] = useState(false);
+  const [modoImpostos, setModoImpostos] = useState('matriz'); // 'matriz' | 'fixo'
   const [pisPct, setPisPct] = useState(1.65);
   const [cofinsPct, setCofinsPct] = useState(7.6);
+  const [deducaoFixaPct, setDeducaoFixaPct] = useState(21.5);
   const [metaPct, setMetaPct] = useState(95);
   const [corteMeta, setCorteMeta] = useState('');
   const [janelaEntrada, setJanelaEntrada] = useState(3);
 
   // Provisao salva e' um retrato: as flags de CP / CPS LOG so valem no calculo ao vivo.
   const itens = useMemo(() => (snapshot || !itensTodos ? itensTodos : itensTodos.filter((c) => !c.grupo_cp || flagsCp[c.grupo_cp])), [itensTodos, snapshot, flagsCp]);
-  // Sem impostos: deduz ICMS (matriz UF origem x UF destino) + PIS + COFINS de cada CT-e.
+  // Sem impostos: deduz ICMS + PIS + COFINS (modo matriz) ou percentual fixo de cada CT-e.
   const itensAjustados = useMemo(() => {
     if (!itens || !semImpostos) return itens;
+    if (modoImpostos === 'fixo') {
+      const fator = 1 - Number(deducaoFixaPct || 0) / 100;
+      if (fator >= 1) return itens;
+      return itens.map((c) => ({ ...c, valor_cte: Number(c.valor_cte || 0) * fator }));
+    }
     const pis = Number(pisPct || 0) / 100;
     const cofins = Number(cofinsPct || 0) / 100;
     return itens.map((c) => {
@@ -156,7 +163,7 @@ export default function ProvisaoCtesPainel() {
       if (fator >= 1) return c;
       return { ...c, valor_cte: Number(c.valor_cte || 0) * fator };
     });
-  }, [itens, semImpostos, pisPct, cofinsPct]);
+  }, [itens, semImpostos, modoImpostos, pisPct, cofinsPct, deducaoFixaPct]);
   const nfs = useMemo(() => (snapshot || !nfsTodas ? nfsTodas : nfsTodas.filter((n) => !n.grupo_cp || flagsCp[n.grupo_cp])), [nfsTodas, snapshot, flagsCp]);
   // Quanto cada grupo pesa na provisao e no "a provisionar" do tracking.
   const resumoCp = useMemo(() => {
@@ -573,8 +580,10 @@ export default function ProvisaoCtesPainel() {
     foraTomador,
     gruposCp: textoCp(),
     semImpostos,
-    pisPct: semImpostos ? pisPct : undefined,
-    cofinsPct: semImpostos ? cofinsPct : undefined,
+    modoImpostos: semImpostos ? modoImpostos : undefined,
+    pisPct: semImpostos && modoImpostos === 'matriz' ? pisPct : undefined,
+    cofinsPct: semImpostos && modoImpostos === 'matriz' ? cofinsPct : undefined,
+    deducaoFixaPct: semImpostos && modoImpostos === 'fixo' ? deducaoFixaPct : undefined,
   });
 
   const baixar = (conteudo, nome, tipo) => {
@@ -751,18 +760,30 @@ export default function ProvisaoCtesPainel() {
               <input type="checkbox" checked={incluirTracking} disabled={Boolean(progresso)} onChange={(e) => alternarTracking(e.target.checked)} /> Considerar tracking no resultado (NFs sem CT-e)
             </label>
             <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
-              <input type="checkbox" checked={semImpostos} onChange={(e) => setSemImpostos(e.target.checked)} /> Sem impostos (ICMS + PIS + COFINS)
+              <input type="checkbox" checked={semImpostos} onChange={(e) => setSemImpostos(e.target.checked)} /> Sem impostos
             </label>
             {semImpostos && (
-              <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
-                PIS&nbsp;%
-                <input type="number" min="0" max="100" step="0.01" value={pisPct} style={{ width: 70 }} onChange={(e) => setPisPct(e.target.value)} />
-              </label>
+              <select value={modoImpostos} style={{ fontSize: 13, padding: '2px 6px' }} onChange={(e) => setModoImpostos(e.target.value)}>
+                <option value="matriz">Matriz ICMS + PIS/COFINS</option>
+                <option value="fixo">Dedução fixa %</option>
+              </select>
             )}
-            {semImpostos && (
+            {semImpostos && modoImpostos === 'matriz' && (
+              <>
+                <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
+                  PIS&nbsp;%
+                  <input type="number" min="0" max="100" step="0.01" value={pisPct} style={{ width: 70 }} onChange={(e) => setPisPct(e.target.value)} />
+                </label>
+                <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
+                  COFINS&nbsp;%
+                  <input type="number" min="0" max="100" step="0.01" value={cofinsPct} style={{ width: 70 }} onChange={(e) => setCofinsPct(e.target.value)} />
+                </label>
+              </>
+            )}
+            {semImpostos && modoImpostos === 'fixo' && (
               <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
-                COFINS&nbsp;%
-                <input type="number" min="0" max="100" step="0.01" value={cofinsPct} style={{ width: 70 }} onChange={(e) => setCofinsPct(e.target.value)} />
+                Dedução&nbsp;%
+                <input type="number" min="0" max="100" step="0.1" value={deducaoFixaPct} style={{ width: 70 }} onChange={(e) => setDeducaoFixaPct(e.target.value)} />
               </label>
             )}
             {itens && !snapshot && <button type="button" className="btn-secondary" disabled={Boolean(progresso)} onClick={salvar}>Salvar provisão (histórico)</button>}
@@ -942,7 +963,9 @@ export default function ProvisaoCtesPainel() {
               )}
               {semImpostos && (
                 <div className="hint-box compact" style={{ marginBottom: 8, background: '#fef9c3', border: '1px solid #fde047', color: '#713f12' }}>
-                  Valores sem impostos: ICMS pela matriz UF origem × UF destino + PIS {pisPct}% + COFINS {cofinsPct}%. CT-es sem par na matriz ICMS usam apenas PIS e COFINS.
+                  {modoImpostos === 'fixo'
+                    ? `Valores com dedução fixa de ${deducaoFixaPct}% sobre cada CT-e.`
+                    : `Valores sem impostos: ICMS pela matriz UF origem × UF destino + PIS ${pisPct}% + COFINS ${cofinsPct}%. CT-es sem par na matriz ICMS usam apenas PIS e COFINS.`}
                 </div>
               )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, flexWrap: 'wrap' }}>

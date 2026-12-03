@@ -141,7 +141,7 @@ export function gerarLaudoProvisaoHtml(d) {
     <div class="criterios">
       • Competência = data de emissão do CT-e.<br>
       • Lançado = CT-e com partida própria no SAP (CNPJ do emitente + número + série). Data de lançamento até o fim do mês = lançado no mês.<br>
-      • Provisão = CT-es lançados depois do mês + CT-es não lançados, pelo valor do CT-e.${d.semImpostos ? ` <b>Valores sem impostos: ICMS pela matriz UF origem × UF destino + PIS ${Number(d.pisPct || 1.65).toFixed(2)}% + COFINS ${Number(d.cofinsPct || 7.6).toFixed(2)}%.</b>` : ''}<br>
+      • Provisão = CT-es lançados depois do mês + CT-es não lançados, pelo valor do CT-e.${d.semImpostos ? (d.modoImpostos === 'fixo' ? ` <b>Valores com dedução fixa de ${Number(d.deducaoFixaPct || 21.5).toFixed(1)}% sobre cada CT-e.</b>` : ` <b>Valores sem impostos: ICMS pela matriz UF origem × UF destino + PIS ${Number(d.pisPct || 1.65).toFixed(2)}% + COFINS ${Number(d.cofinsPct || 7.6).toFixed(2)}%.</b>`) : ''}<br>
       • Só CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fica fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}<br>
       • Empresa pelo CNPJ do tomador, pela empresa do lançamento SAP, pelo nome do tomador ou pela filial emitente da NF; centro de custo conforme a empresa.<br>
       ${d.tracking ? '• Tracking: NF sem CT-e = sem chave de CT-e e não achada pela chave da NF na base; NFS-e, Mercado Livre, cliente retira (Tipo NF = Retira), NF ainda não expedida (PEC/PGC/NFE/ESP/SEP), CT-e do mês seguinte e “transportadora não cadastrada no SAP” ficam fora do total.<br>' : ''}
