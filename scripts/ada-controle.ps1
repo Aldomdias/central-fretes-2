@@ -1,7 +1,7 @@
 # Janela de controle da ADA: mostra se esta ligada e tem botoes Ligar e Desligar. Abrir por scripts/ada-controle.cmd
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $raiz = Split-Path $PSScriptRoot -Parent
-$dir = if ($env:ADA_DIR) { $env:ADA_DIR } else { Join-Path $env:LOCALAPPDATA 'amd-ada' }
+$dir = if ($env:ADA_DIR) { $env:ADA_DIR } else { Join-Path $env:USERPROFILE 'amd-ada' }
 
 $j = New-Object Windows.Forms.Form
 $j.Text = 'ADA - Assistente Digital AMD'

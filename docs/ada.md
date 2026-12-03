@@ -27,7 +27,8 @@ A RAM livre é o principal risco: com os aplicativos abertos, o menor modelo já
 
 ## Runtime e modelos
 
-Arquivos em `%LOCALAPPDATA%\amd-ada`, fora do repositório, com SHA-256 igual ao publicado na origem.
+Arquivos em `%USERPROFILE%\amd-ada` (ex.: `C:\Users\aldom\amd-ada`), fora do repositório, com SHA-256 igual ao publicado na origem.
+> **Nota:** o app Claude (MSIX) redireciona `%LOCALAPPDATA%` para uma pasta de pacote. Para evitar conflito com o atalho do Windows, a pasta padrão passou a ser `%USERPROFILE%\amd-ada`. Ligar pelo atalho `ligar.cmd` garante que `ADA_DIR` aponte para o lugar certo.
 
 | Arquivo | Origem | Licença | Tamanho | SHA-256 |
 |---|---|---|---|---|
@@ -38,8 +39,8 @@ Arquivos em `%LOCALAPPDATA%\amd-ada`, fora do repositório, com SHA-256 igual ao
 MIT e Apache 2.0 permitem uso comercial. O 1,7B é o padrão: foi mais rápido, ocupa menos RAM e o 4B não acertou mais nos casos testados.
 O llama.cpp foi escolhido por rodar sem instalador, aceitar `chat/completions` com ferramentas e permitir `--offline`.
 
-Para instalar em outra máquina: extrair o zip em `%LOCALAPPDATA%\amd-ada\llama` e pôr o `.gguf` em
-`%LOCALAPPDATA%\amd-ada\modelos`.
+Para instalar em outra máquina: extrair o zip em `%USERPROFILE%\amd-ada\llama` e pôr o `.gguf` em
+`%USERPROFILE%\amd-ada\modelos`.
 
 ### Medição na máquina real (02/12/2026, aplicativos abertos)
 
@@ -79,7 +80,7 @@ Quando o modelo escolhe a consulta, a resposta sempre vai para conferência da e
 
 - `scriptsda-controle.cmd` abre uma janela com a situação (verde ligada, laranja incompleta, vermelha desligada), a última pergunta e os botões Ligar e Desligar.
 - Ligar e desligar por comando: `scripts\ada-iniciar.cmd` e `scripts\ada-parar.cmd`. O worker precisa do `.env` na raiz do projeto.
-- `node scripts/ada-worker.mjs status | uma-vez | testar "pergunta"`. Logs em `%LOCALAPPDATA%\amd-ada`.
+- `node scripts/ada-worker.mjs status | uma-vez | testar "pergunta"`. Logs em `%USERPROFILE%\amd-ada`. Para ligar, prefira o atalho `C:\Users\aldom\amd-ada\ligar.cmd` (abre fora do app Claude e define `ADA_DIR` corretamente).
 - O runtime escuta só em `127.0.0.1:8791`, com chave aleatória a cada início. O worker recusa qualquer endereço que não seja local.
 - Runtime fora do ar: a pergunta vai para **Erro** com a orientação de ligar e usar "Reenviar para a IA". Nada vai para a nuvem.
 - Worker desligado: a pergunta fica na fila. Passados 10 minutos, o balão avisa.

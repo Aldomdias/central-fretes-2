@@ -9,7 +9,7 @@
 //        -> responde no terminal com dados reais, SEM gravar nada
 //
 // Sem provedor remoto: runtime fora do ar vira ERRO claro na pergunta.
-// Variaveis: ADA_DIR (padrao %LOCALAPPDATA%\amd-ada), ADA_MODELO (arquivo .gguf), ADA_URL, ADA_PORTA, ADA_THREADS,
+// Variaveis: ADA_DIR (padrao %USERPROFILE%\amd-ada), ADA_MODELO (arquivo .gguf), ADA_URL, ADA_PORTA, ADA_THREADS,
 // ADA_CONTEXTO, ADA_INTERVALO_S, ADA_CONHECIMENTO=todos (ver docs/ada.md), ADA_FORMATAR_TABELA=1 (experimental).
 import { createClient } from '@supabase/supabase-js';
 import { spawn } from 'node:child_process';
@@ -23,7 +23,7 @@ import { respostaTriagem } from './ada/tabelas.mjs';
 import { montarTabelaAmd } from './ada/tabelasAmd.mjs';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DIR = process.env.ADA_DIR || path.join(process.env.LOCALAPPDATA || path.join(process.env.HOME || '.', '.local'), 'amd-ada');
+const DIR = process.env.ADA_DIR || path.join(process.env.USERPROFILE || process.env.HOME || '.', 'amd-ada');
 const ARQ_PID = path.join(DIR, 'worker.pid');
 const ARQ_PID_RUNTIME = path.join(DIR, 'runtime.pid');
 const ARQ_CHAVE = path.join(DIR, 'runtime.key');
