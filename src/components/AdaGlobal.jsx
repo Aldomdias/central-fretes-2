@@ -38,13 +38,15 @@ function useMicrofone(setTexto) {
   return { gravando, toggleMic, pararMic, disponivel };
 }
 
-function NovaConversa({ sessao, onCriada, textoRef }) {
+function NovaConversa({ sessao, onCriada, textoRef, textoInicial = '', onTextoInicialUsado }) {
   const [categoria, setCategoria] = useState('GERAL');
-  const [texto, setTexto] = useState('');
+  const [texto, setTexto] = useState(textoInicial);
   const [arquivos, setArquivos] = useState([]);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
   const { gravando, toggleMic, pararMic, disponivel: micDisponivel } = useMicrofone(setTexto);
+  // Sincroniza quando textoInicial muda (ADA aberta de outra tela).
+  useEffect(() => { if (textoInicial) { setTexto(textoInicial); onTextoInicialUsado?.(); } }, [textoInicial]); // eslint-disable-line react-hooks/exhaustive-deps
   const pedeAnexo = ASSUNTOS.find((c) => c.chave === categoria)?.pedeAnexo;
   const enviar = async () => {
     if (ocupado || !texto.trim()) return;
@@ -105,6 +107,7 @@ export default function AdaGlobal({ sessao, onVerNaTela }) {
   const [id, setId] = useState(null);
   const [pergunta, setPergunta] = useState(null);
   const [erro, setErro] = useState('');
+  const [textoInicial, setTextoInicial] = useState('');
   const chat = useRef(null);
   const corpo = useRef(null);
   const textoRef = useRef(null);
@@ -138,8 +141,15 @@ export default function AdaGlobal({ sessao, onVerNaTela }) {
         if (dentro || !e.target?.closest?.('input,textarea,select,[role="dialog"]')) fechar();
       }
     };
+    // Evento global: qualquer tela pode abrir a ADA com texto pre-preenchido.
+    const abrirComTexto = (e) => {
+      setId(null);
+      setTextoInicial(e.detail?.texto || '');
+      abrir();
+    };
     window.addEventListener('keydown', tecla);
-    return () => window.removeEventListener('keydown', tecla);
+    window.addEventListener('ada:abrir', abrirComTexto);
+    return () => { window.removeEventListener('keydown', tecla); window.removeEventListener('ada:abrir', abrirComTexto); };
   }, [aberto, abrir, fechar]);
 
   useEffect(() => {
@@ -203,7 +213,7 @@ export default function AdaGlobal({ sessao, onVerNaTela }) {
           {daAda && (!atual || emCurso(atual)) && <div role="status" className={`ada-chat-situacao ${['desligada', 'demorando'].includes(situacao.tipo) ? 'alerta' : ''}`}>{situacao.texto}</div>}
           <div ref={corpo} className="ada-chat-corpo">
             {erro && <div role="alert" style={{ color: '#c53030', fontSize: 13, marginBottom: 8 }}>{erro}</div>}
-            {!id && <NovaConversa sessao={sessao} onCriada={atualizada} textoRef={textoRef} />}
+            {!id && <NovaConversa sessao={sessao} onCriada={atualizada} textoRef={textoRef} textoInicial={textoInicial} onTextoInicialUsado={() => setTextoInicial('')} />}
             {id && !atual && !erro && <div style={{ fontSize: 13 }}>Carregando...</div>}
             {atual && <DetalhePergunta key={atual.id} chat pergunta={atual} sessao={sessao} equipe onAtualizada={atualizada} />}
           </div>

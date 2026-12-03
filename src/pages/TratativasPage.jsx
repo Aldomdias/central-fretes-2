@@ -397,13 +397,33 @@ export default function TratativasPage() {
                     </span>
                   </td>
                   <td>{fmtData(t.data_abertura)}</td>
-                  <td>
+                  <td style={{ display: 'flex', gap: 4, flexWrap: 'nowrap' }}>
                     <button
                       className="btn-secondary"
                       style={{ padding: '2px 8px', fontSize: '0.8rem' }}
                       onClick={() => { setEditando(t); setMostrarForm(true); }}
                     >
                       Editar
+                    </button>
+                    <button
+                      className="btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '0.8rem' }}
+                      title="Perguntar à ADA sobre esta tratativa"
+                      onClick={() => {
+                        const partes = [
+                          `Tratativa ${t.protocolo || t.id}: ${t.tipo}`,
+                          t.transportadora ? `Transportadora: ${t.transportadora}` : '',
+                          t.fatura ? `Fatura: ${t.fatura}` : '',
+                          t.cte ? `CT-e: ${t.cte}` : '',
+                          t.descricao ? `Descrição: ${t.descricao}` : '',
+                          t.causa_raiz ? `Causa raiz: ${t.causa_raiz}` : '',
+                          t.impacto_financeiro ? `Impacto: R$ ${Number(t.impacto_financeiro).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '',
+                          `Status: ${t.status.replace(/_/g, ' ')}`,
+                        ].filter(Boolean).join('\n');
+                        window.dispatchEvent(new CustomEvent('ada:abrir', { detail: { texto: partes } }));
+                      }}
+                    >
+                      🤖 ADA
                     </button>
                   </td>
                 </tr>
