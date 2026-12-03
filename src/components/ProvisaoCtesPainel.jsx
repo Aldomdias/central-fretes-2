@@ -15,7 +15,7 @@ import { FLAGS_CP_PADRAO, grupoCpDaNf, grupoCpDoCte, GRUPOS_CP, textoGruposCp } 
 import { classificarProvisao, cnpj14, resumirProvisao, serieDaChave, SITUACOES_PROVISAO } from '../utils/lancamentosCteSap';
 import { resolverAliquotaIcmsUfContexto } from '../utils/icmsUfMatrix';
 import {
-  agruparNfsTracking, carregarCentrosCusto, construirCanalPorCte, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
+  agruparNfsTracking, carregarCentrosCusto, carregarCentrosCanal, construirCanalPorCte, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
   resumirTracking, SITUACOES_TRACKING,
 } from '../utils/provisaoTracking';
 
@@ -365,6 +365,7 @@ export default function ProvisaoCtesPainel() {
   };
 
   const centrosAtivos = useMemo(() => (snapshot?.centros_custo ? { ...centros, ...snapshot.centros_custo } : centros), [centros, snapshot]);
+  const centrosCanal = useMemo(() => carregarCentrosCanal(), [calculadaPara]);
 
   const resumo = useMemo(() => {
     if (!itensAjustados) return null;
@@ -430,21 +431,22 @@ export default function ProvisaoCtesPainel() {
   const porEmpresa = useMemo(() => {
     if (!itensAjustados) return [];
     const enriched = enriquecerCanalCtes(itensAjustados.filter((c) => c.provisao), canalPorCte);
-    return resumirPorEmpresa(enriched, nfsPendentes, centrosAtivos);
-  }, [itensAjustados, nfsPendentes, centrosAtivos, canalPorCte]);
+    return resumirPorEmpresa(enriched, nfsPendentes, centrosAtivos, centrosCanal);
+  }, [itensAjustados, nfsPendentes, centrosAtivos, canalPorCte, centrosCanal]);
 
   const porEmpresaInterco = useMemo(() => porEmpresa.filter((e) => e.grupo === 'intercompany'), [porEmpresa]);
   const porEmpresaB2c = useMemo(() => porEmpresa.filter((e) => e.grupo === 'b2c_b2b'), [porEmpresa]);
   // Canal com override do usuario (para display e export)
   const canalComOverride = (e) => { const ov = canalOverrides[`${e.empresa}|${e.canal}`]; return ov !== undefined ? ov : e.canal; };
-  // Agrega B2C/B2B somente por canal (sem empresa/CC)
+  // Agrega B2C/B2B somente por canal; preserva CC do canal quando disponivel.
   const porCanalB2c = useMemo(() => {
     const mapa = new Map();
     for (const e of porEmpresaB2c) {
       const canal = canalComOverride(e);
-      if (!mapa.has(canal)) mapa.set(canal, { canal, qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
+      if (!mapa.has(canal)) mapa.set(canal, { canal, cc: e.cc || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
       const r = mapa.get(canal);
       r.qtd += e.qtd; r.valor += e.valor; r.qtd_nf += e.qtd_nf; r.estimado_nf += e.estimado_nf;
+      if (!r.cc && e.cc) r.cc = e.cc;
     }
     return [...mapa.values()].sort((a, b) => b.valor - a.valor);
   // eslint-disable-next-line react-hooks/exhaustive-deps
