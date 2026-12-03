@@ -72,6 +72,7 @@ import ManutencaoOverlay from './components/ManutencaoOverlay';
 import SupabaseStatusBanner from './components/SupabaseStatusBanner';
 import MinhaAreaTrabalhoPage from './pages/MinhaAreaTrabalhoPage';
 import AdaGlobal from './components/AdaGlobal';
+import AdaBoasVindas from './components/AdaBoasVindas';
 import MenuRapido from './components/MenuRapido';
 import { aplicarPreferenciasInterface, carregarPreferenciasInterface, salvarPreferenciasInterface } from './utils/preferenciasInterface';
 
@@ -329,6 +330,7 @@ export default function App() {
 
   return (
     <div className={`app-layout ${sidebarRecolhida ? 'sidebar-collapsed' : ''}`}>
+      <AdaBoasVindas />
       <SupabaseStatusBanner />
       <button
         type="button"
