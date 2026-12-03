@@ -205,7 +205,30 @@ export const CENTROS_CUSTO_PADRAO = {
   1491: 'C491030045',
 };
 
+// Mapa canal_original -> Centro de Custo (marketplace B2C).
+// Chave = nome exato do canal_original; busca e' case-insensitive em resolverCcCanal().
+export const CENTROS_CANAL_PADRAO = {
+  'Mercado Livre': 'C420122350',
+  'Casas Bahia': 'C420122352',
+  'Americanas': 'C420122353',
+  'Carrefour': 'C420122354',
+  'Magazine Luiza': 'C420122355',
+  'Amazon': 'C420122356',
+  'Bradesco Shop': 'C420150112',
+  'Inter Shop': 'C420150113',
+  'Itaú Shop': 'C420150114',
+  'Marketplace 99': 'C420150115',
+  'Pitstop': 'C420150116',
+  'Shopee': 'C420150117',
+  'Sicoob Shop': 'C420150118',
+  'Aliexpress': 'C420150121',
+  'TikTok Shop': 'C420150122',
+  'Temu': 'C420150123',
+  'Livelo': 'C420250020',
+};
+
 const CHAVE_CC = 'provisao_ctes_centros_custo';
+const CHAVE_CC_CANAL = 'provisao_ctes_centros_canal';
 
 export function carregarCentrosCusto() {
   try {
@@ -217,6 +240,23 @@ export function carregarCentrosCusto() {
 
 export function guardarCentrosCusto(mapa) {
   try { window.localStorage.setItem(CHAVE_CC, JSON.stringify(mapa)); } catch { /* localStorage indisponivel */ }
+}
+
+export function carregarCentrosCanal() {
+  try {
+    const salvo = JSON.parse(window.localStorage.getItem(CHAVE_CC_CANAL) || 'null');
+    if (salvo && typeof salvo === 'object') return { ...CENTROS_CANAL_PADRAO, ...salvo };
+  } catch { /* localStorage indisponivel */ }
+  return { ...CENTROS_CANAL_PADRAO };
+}
+
+export function resolverCcCanal(canal, centrosCanal = {}) {
+  if (!canal) return '';
+  const norm = String(canal).trim().toUpperCase();
+  for (const [k, v] of Object.entries(centrosCanal)) {
+    if (String(k).trim().toUpperCase() === norm) return v;
+  }
+  return '';
 }
 
 // Canais que vao na secao B2C/B2B; os demais (LOTACAO, INTERCOMPANY, etc.) vao em Intercompany/Lotacao.
@@ -237,11 +277,13 @@ export function construirCanalPorCte(nfs = []) {
 
 // Provisao (CT-es) + estimativa do tracking, por empresa e canal.
 // CT-es devem vir enriquecidos com `canal` (efetivo) e `grupo_provisao` via enriquecerCanalCtes().
-export function resumirPorEmpresa(ctesProvisao = [], nfsPendentes = [], centros = {}) {
+export function resumirPorEmpresa(ctesProvisao = [], nfsPendentes = [], centros = {}, centrosCanal = {}) {
   const mapa = new Map();
   const pegar = (emp, canal, grupo) => {
+    const ccCanal = resolverCcCanal(canal, centrosCanal);
+    const cc = ccCanal || centros[emp] || '';
     const k = `${emp || '(sem empresa)'}|${canal || ''}`;
-    if (!mapa.has(k)) mapa.set(k, { empresa: emp || '(sem empresa)', canal: canal || '', cc: centros[emp] || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0, grupo: grupo || 'b2c_b2b' });
+    if (!mapa.has(k)) mapa.set(k, { empresa: emp || '(sem empresa)', canal: canal || '', cc, qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0, grupo: grupo || 'b2c_b2b' });
     return mapa.get(k);
   };
   ctesProvisao.forEach((c) => {
