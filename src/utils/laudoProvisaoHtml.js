@@ -38,7 +38,7 @@ function tabelaEmpresasB2c(porCanal, comTracking) {
     ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : []),
   ];
   const linhas = porCanal.map((e) => [
-    esc(e.canal || ''),
+    esc(e.label || e.canal || ''),
     ...(temCc ? [e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>'] : []),
     int(e.qtd), brl(e.valor),
     ...(comTracking ? [int(e.qtd_nf), brl(e.estimado_nf), `<b>${brl(e.valor + e.estimado_nf)}</b>`] : []),

@@ -207,7 +207,9 @@ export const CENTROS_CUSTO_PADRAO = {
 
 // Mapa canal_original -> Centro de Custo (marketplace B2C).
 // Chave = nome exato do canal_original; busca e' case-insensitive em resolverCcCanal().
+// 'B2C' = CT-es sem sub-canal (site proprio pneustore).
 export const CENTROS_CANAL_PADRAO = {
+  'B2C': 'C420122082',
   'Mercado Livre': 'C420122350',
   'Casas Bahia': 'C420122352',
   'Americanas': 'C420122353',
@@ -225,6 +227,11 @@ export const CENTROS_CANAL_PADRAO = {
   'TikTok Shop': 'C420150122',
   'Temu': 'C420150123',
   'Livelo': 'C420250020',
+};
+
+// Nomes de exibicao para canais (quando diferente do valor bruto).
+export const LABELS_CANAL_PADRAO = {
+  'B2C': 'B2C (pneustore)',
 };
 
 const CHAVE_CC = 'provisao_ctes_centros_custo';
@@ -257,6 +264,15 @@ export function resolverCcCanal(canal, centrosCanal = {}) {
     if (String(k).trim().toUpperCase() === norm) return v;
   }
   return '';
+}
+
+export function resolverLabelCanal(canal) {
+  if (!canal) return canal;
+  const norm = String(canal).trim().toUpperCase();
+  for (const [k, v] of Object.entries(LABELS_CANAL_PADRAO)) {
+    if (String(k).trim().toUpperCase() === norm) return v;
+  }
+  return canal;
 }
 
 // Canais que vao na secao B2C/B2B; os demais (LOTACAO, INTERCOMPANY, etc.) vao em Intercompany/Lotacao.
