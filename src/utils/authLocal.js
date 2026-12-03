@@ -31,8 +31,11 @@ export const MODULOS_SISTEMA = [
   { chave: 'formatacao', label: 'Formatação de Tabelas', grupo: 'Suprimentos' },
   { chave: 'importar-template', label: 'Importar Template', grupo: 'Suprimentos' },
   { chave: 'importacao-ia-tabelas', label: 'Importação IA de Tabelas', grupo: 'Suprimentos' },
-  { chave: 'lotacao', label: 'Lotação Tabelas', grupo: 'Lotação' },
+  { chave: 'fracionado-portal', label: 'Portal de Tabelas Fracionado', grupo: 'Suprimentos' },
+  { chave: 'lotacao', label: 'Gestão de Tabelas Lotação (vigentes)', grupo: 'Lotação' },
+  { chave: 'lotacao-cotacao', label: 'Gestão de Tabelas Lotação (cotação)', grupo: 'Lotação' },
   { chave: 'lotacao-operacao', label: 'Lotação Operação', grupo: 'Lotação' },
+  { chave: 'lotacao-transgp', label: 'Auditoria TransGP (API)', grupo: 'Lotação' },
   { chave: 'lotacao-auditoria', label: 'Auditoria Lotação', grupo: 'Auditoria' },
   { chave: 'painel-auditoria', label: 'Painel Auditoria', grupo: 'Auditoria' },
   { chave: 'painel-operacao', label: 'Painel Operação', grupo: 'Operação' },
@@ -42,9 +45,10 @@ export const MODULOS_SISTEMA = [
   { chave: 'prazo-pagamento', label: 'Prazo de Pagamento', grupo: 'Financeiro' },
   { chave: 'tratativas', label: 'Tratativas', grupo: 'Auditoria' },
   { chave: 'importar-descontos-obtidos', label: 'Importar Descontos Obtidos', grupo: 'Financeiro' },
-  { chave: 'painel-descontos-obtidos', label: 'Painel Descontos Obtidos', grupo: 'Financeiro' },
+  { chave: 'painel-descontos-obtidos', label: 'Central de Controle (produtividade e descontos)', grupo: 'Financeiro' },
   { chave: 'autorizacoes-transporte-b2c', label: 'Autorizações Transporte B2C', grupo: 'Operação' },
   { chave: 'autorizacoes-transporte-atacado', label: 'Autorizações Transporte Atacado', grupo: 'Operação' },
+  { chave: 'autorizacoes-transporte-lotacao', label: 'Autorizações Lotação', grupo: 'Operação' },
   { chave: 'autorizacoes-suprimentos', label: 'Autorizações Suprimentos', grupo: 'Operação' },
   { chave: 'consulta-ibge', label: 'Consulta IBGE', grupo: 'Cadastros' },
   { chave: 'icms-uf', label: 'Matriz ICMS UF', grupo: 'Cadastros' },
@@ -54,10 +58,18 @@ export const MODULOS_SISTEMA = [
   { chave: 'oportunidade-origem', label: 'Oportunidade de Origem',       grupo: 'Transportadoras' },
   { chave: 'oportunidade-transportadora', label: 'Oportunidade Transportadora', grupo: 'Transportadoras' },
   { chave: 'simular-saida-transportadora', label: 'Simular Saída de Transportadora', grupo: 'Transportadoras' },
+  { chave: 'tabela-padrao-b2c', label: 'Tabela Padrão B2C', grupo: 'Transportadoras' },
+  { chave: 'rotas-b2c', label: 'Rotas B2C (download)', grupo: 'Transportadoras' },
   { chave: 'gestao-contratos', label: 'Gestão de Contratos', grupo: 'Transportadoras' },
   { chave: 'gestao-base-cte', label: 'Gestão da Base CT-e', grupo: 'Auditoria' },
+  { chave: 'alertas-cte-valor', label: 'Alerta CT-e valor alto', grupo: 'Auditoria' },
+  { chave: 'consulta-tracking', label: 'Consulta Tracking', grupo: 'Operação' },
+  { chave: 'painel-black', label: 'Painel Black', grupo: 'Operação' },
+  { chave: 'robos', label: 'Automação (Robôs)', grupo: 'Automação' },
+  { chave: 'perguntas-ia', label: 'Perguntas para a IA', grupo: 'Automação' },
   { chave: 'usuarios', label: 'Gestão de Usuários', grupo: 'Administração', somenteAdmin: true },
   { chave: 'usuarios-ativos', label: 'Usuários Ativos', grupo: 'Administração', somenteAdmin: true },
+  { chave: 'consumo-sistema', label: 'Consumo do Sistema', grupo: 'Administração', somenteAdmin: true },
 ];
 
 const CHAVES_MODULOS = MODULOS_SISTEMA.map((modulo) => modulo.chave);
@@ -78,6 +90,7 @@ export const PERFIS_USUARIO = {
       'simulador',
       'simulador-reversa',
       'tabelas-negociacao',
+      'fracionado-portal',
       'cte',
       'tracking',
       'torre-controle',
@@ -87,6 +100,7 @@ export const PERFIS_USUARIO = {
       'oportunidade-origem',
       'oportunidade-transportadora',
       'simular-saida-transportadora',
+      'tabela-padrao-b2c',
       'gestao-contratos',
       'formatacao',
       'importar-template',
@@ -100,12 +114,12 @@ export const PERFIS_USUARIO = {
   OPERACAO_LOTACAO: {
     nome: 'Operação Lotação',
     descricao: 'Consulta lotação, histórico de cargas, custos adicionais e aprovações.',
-    paginas: ['dashboard', 'conceito-app', 'lotacao', 'lotacao-operacao', 'painel-operacao', 'tratativas', 'avaliacao-prazos'],
+    paginas: ['dashboard', 'conceito-app', 'lotacao', 'lotacao-cotacao', 'lotacao-operacao', 'lotacao-transgp', 'autorizacoes-transporte-lotacao', 'painel-operacao', 'tratativas', 'avaliacao-prazos'],
   },
   AUDITORIA_LOTACAO: {
     nome: 'Auditoria Lotação',
     descricao: 'Consulta DIST/CT-e e registro de auditoria.',
-    paginas: ['dashboard', 'conceito-app', 'cte', 'auditoria-cte', 'lotacao-auditoria', 'painel-auditoria', 'faturas', 'tratativas', 'icms-uf'],
+    paginas: ['dashboard', 'conceito-app', 'cte', 'auditoria-cte', 'lotacao-auditoria', 'lotacao-transgp', 'painel-auditoria', 'faturas', 'tratativas', 'icms-uf'],
   },
   AUDITORIA_FRETES: {
     nome: 'Auditoria de Fretes',
@@ -115,12 +129,12 @@ export const PERFIS_USUARIO = {
   GESTOR_AUDITORIA_FRETES: {
     nome: 'Gestor de Auditoria de Fretes',
     descricao: 'Gestao de carteiras, produtividade, riscos, vencimentos e SLA.',
-    paginas: ['dashboard', 'conceito-app', 'cte', 'auditoria-cte', 'painel-auditoria', 'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'gestao-base-cte', 'icms-uf', 'prazo-pagamento', 'importar-descontos-obtidos', 'painel-descontos-obtidos'],
+    paginas: ['dashboard', 'conceito-app', 'cte', 'auditoria-cte', 'painel-auditoria', 'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'gestao-base-cte', 'alertas-cte-valor', 'icms-uf', 'prazo-pagamento', 'importar-descontos-obtidos', 'painel-descontos-obtidos'],
   },
   FINANCEIRO: {
     nome: 'Financeiro',
-    descricao: 'Protocolos, solicitacoes, boletos, pagamentos e comprovantes.',
-    paginas: ['dashboard', 'conceito-app', 'financeiro-auditoria', 'faturas', 'tratativas', 'prazo-pagamento', 'importar-descontos-obtidos', 'painel-descontos-obtidos'],
+    descricao: 'Time do Financeiro (fora da auditoria): ve os protocolos dos lotes fechados e da a devolutiva (pago / com problema) de cada fatura.',
+    paginas: ['dashboard', 'conceito-app', 'financeiro-auditoria'],
   },
   CONSULTA: {
     nome: 'Consulta',
@@ -140,6 +154,7 @@ export const PERFIS_USUARIO = {
       'oportunidade-origem',
       'oportunidade-transportadora',
       'simular-saida-transportadora',
+      'tabela-padrao-b2c',
       'simulador-reversa',
     ],
   },
@@ -189,12 +204,24 @@ export function usuarioPodeAdministrarUsuarios(usuario) {
   return normalizarEmail(usuario?.email) === ADMIN_EMAIL && usuario?.perfil === 'GESTAO';
 }
 
+// Painel "Usuarios ativos": admin + e-mails liberados nominalmente.
+const EMAILS_USUARIOS_ATIVOS = new Set(['caroline.waldhelm@cantu.inc']);
+
+export function usuarioPodeVerUsuariosAtivos(usuario) {
+  return usuarioPodeAdministrarUsuarios(usuario) || EMAILS_USUARIOS_ATIVOS.has(normalizarEmail(usuario?.email));
+}
+
 // Perfis com poder de gestão sobre a auditoria (podem anular uma auditoria
 // já registrada, diferente do auditor comum que só avança a jornada).
 const PERFIS_GESTOR_AUDITORIA = new Set(['GESTAO', 'GESTOR_AUDITORIA_FRETES']);
 
 export function usuarioEhGestorAuditoria(usuario) {
   return PERFIS_GESTOR_AUDITORIA.has(usuario?.perfil);
+}
+
+// Edicao de transportadoras/tabelas: gestao + negociacao (nao vale para faturas).
+export function usuarioPodeEditarTransportadoras(usuario) {
+  return usuario?.perfil === 'GESTAO' || usuario?.perfil === 'NEGOCIACAO_FRETES' || usuarioEhGestorAuditoria(usuario);
 }
 
 function normalizarUsuario(usuario = {}) {
@@ -353,13 +380,35 @@ export async function salvarUsuariosAsync(usuarios = []) {
   }
 }
 
+// Conta compartilhada so do Painel Black (ex.: "Usuario Black", varias pessoas com a mesma senha):
+// perfil que nao e Gestao e cuja unica pagina liberada e o painel. Ninguem nela pode trocar a senha;
+// a senha so muda pela Gestao de Usuarios.
+export function contaSomentePainelBlack(usuario) {
+  if (!usuario || usuario.perfil === 'GESTAO') return false;
+  const permissoes = permissoesUsuario(usuario);
+  return permissoes.length > 0 && permissoes.every((pagina) => pagina === 'painel-black');
+}
+
 export function usuarioTemAcesso(usuario, pagina) {
   if (!usuario) return false;
   if (import.meta.env.DEV && pagina === 'importacao-ia-tabelas') return true;
-  if (pagina === 'minha-senha') return true;
+  if (pagina === 'minha-senha') return !contaSomentePainelBlack(usuario);
+  // Perguntas para a IA: aberto a todos os usuarios (cada um ve as proprias; Gestao ve todas).
+  if (pagina === 'perguntas-ia') return !contaSomentePainelBlack(usuario);
   // Gestao decide a fila de Suprimentos mesmo com lista de paginas personalizada.
   if (pagina === 'autorizacoes-suprimentos' && usuario.perfil === 'GESTAO') return true;
-  if (pagina === 'usuarios' || pagina === 'usuarios-ativos') return usuarioPodeAdministrarUsuarios(usuario);
+  // Modulo novo: Gestao ve sempre, mesmo com lista de paginas salva antes dele existir.
+  if (pagina === 'robos' && usuario.perfil === 'GESTAO') return true;
+  // Painel Black: tela nova; Gestao ve sempre, demais perfis pela lista de paginas do usuario.
+  if (pagina === 'painel-black' && usuario.perfil === 'GESTAO') return true;
+  // Autorizacoes Lotacao: a Operacao Lotacao decide; vale mesmo com lista de paginas salva antes dela existir.
+  if (pagina === 'autorizacoes-transporte-lotacao' && ['GESTAO', 'OPERACAO_LOTACAO'].includes(usuario.perfil)) return true;
+  // Auditoria TransGP (API): tela nova, vale mesmo com lista de paginas salva antes dela existir.
+  if (pagina === 'lotacao-transgp' && ['GESTAO', 'OPERACAO_LOTACAO', 'AUDITORIA_LOTACAO'].includes(usuario.perfil)) return true;
+  if (pagina === 'usuarios') return usuarioPodeAdministrarUsuarios(usuario);
+  if (pagina === 'usuarios-ativos') return usuarioPodeVerUsuariosAtivos(usuario);
+  // Consumo do Sistema (quem/qual tela/qual processo puxa rede, CPU e RAM): so o administrador.
+  if (pagina === 'consumo-sistema') return usuarioPodeAdministrarUsuarios(usuario);
 
   const permissoes = permissoesUsuario(usuario);
   if (permissoes.includes('*')) return true;
@@ -569,6 +618,7 @@ export async function alterarSenhaUsuarioLogado({ usuarioId, senhaAtual, novaSen
   const usuario = usuarios.find((item) => item.id === usuarioId && item.ativo !== false);
 
   if (!usuario) throw new Error('Usuário não encontrado ou inativo.');
+  if (contaSomentePainelBlack(usuario)) throw new Error('Esta conta é compartilhada; a senha só pode ser alterada pela Gestão de Usuários.');
 
   if (String(usuario.senha || '') !== String(senhaAtualLimpa)) {
     throw new Error('Senha atual inválida.');

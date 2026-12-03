@@ -52,7 +52,7 @@ export default async function handler(req, res) {
   if (linhas.length > MAX_LINHAS) return res.status(413).json({ erro: `O limite por análise é ${MAX_LINHAS} linhas.` });
 
   const baseUrl = String(process.env.KIMI_BASE_URL || 'https://api.moonshot.ai/v1').replace(/\/$/, '');
-  const model = process.env.KIMI_MODEL || 'k3';
+  const model = process.env.KIMI_MODEL || 'kimi-k3';
   const conteudo = [
     `Contexto do usuário: ${JSON.stringify(contexto)}`,
     `Arquivo: ${arquivo || 'não informado'}`,

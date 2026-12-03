@@ -1,5 +1,6 @@
 import { calcularFreteFaixaPeso, calcularFretePercentual } from '../services/freteCalcEngine.js';
 import { resolverAliquotaIcmsUfContexto } from './icmsUfMatrix.js';
+import { cederThread, esperarLeve } from './cederThread';
 
 const UF_POR_CODIGO = {
   '11': 'RO', '12': 'AC', '13': 'AM', '14': 'RR', '15': 'PA', '16': 'AP', '17': 'TO',
@@ -88,7 +89,7 @@ function canalCategoria(value) {
   if (!canal) return '';
   if (canal.includes('INTERCOMPANY')) return 'INTERCOMPANY';
   if (canal.includes('REVERSA')) return 'REVERSA';
-  if (canal.includes('ATACADO') || canal === 'B2B' || canal.includes(' B2B')) return 'ATACADO';
+  if (canal.includes('ATACADO') || canal.includes('DIGITIRE') || canal === 'B2B' || canal.includes(' B2B')) return 'ATACADO';
   if (canal.includes('B2C') || canal.includes('MERCADO LIVRE') || canal.includes('SHOPEE') || canal.includes('MAGAZINE') || canal.includes('AMAZON') || canal.includes('MARKETPLACE') || canal.includes('ECOMMERCE')) return 'B2C';
   return canal;
 }
@@ -318,7 +319,10 @@ function getCotacaoPorRota(origem, rotaNome, peso, destinoCep = '') {
     return candidatas.find((item) => !item.cepInicial || !item.cepFinal) || candidatas[0];
   };
 
-  const exatas = cotacoes.filter((item) => normalizeText(item.rota) === rotaNorm && dentroDoPeso(item));
+  // Indice por nome de rota (montado uma vez por lista de cotacoes): evita varrer todas as cotacoes da origem
+  // a cada rota candidata de cada CT-e. As posicoes preservam a ordem original -> mesmo resultado.
+  const indice = indiceCotacoesPorRota(cotacoes);
+  const exatas = (indice.porTexto.get(rotaNorm) || []).map((pos) => cotacoes[pos]).filter(dentroDoPeso);
   if (exatas.length) return escolherEntreCandidatas(exatas);
 
   // Algumas tabelas legadas usam codigo curto na aba Rotas (ex.: CEC) e nome
@@ -327,8 +331,27 @@ function getCotacaoPorRota(origem, rotaNome, peso, destinoCep = '') {
   // consistente para nao escolher INT1/INT2/etc. errado.
   const capitalNorm = normalizeCompare(rotaCapitalPorCodigoCurto(rotaNome));
   if (!capitalNorm) return undefined;
-  const candidatasCapital = cotacoes.filter((item) => normalizeCompare(item.rota) === capitalNorm && dentroDoPeso(item));
+  const candidatasCapital = (indice.porCompare.get(capitalNorm) || []).map((pos) => cotacoes[pos]).filter(dentroDoPeso);
   return escolherEntreCandidatas(candidatasCapital);
+}
+
+const indicesCotacoesPorLista = new WeakMap();
+function indiceCotacoesPorRota(cotacoes) {
+  const pronto = indicesCotacoesPorLista.get(cotacoes);
+  if (pronto && pronto.tamanho === cotacoes.length) return pronto;
+  const porTexto = new Map();
+  const porCompare = new Map();
+  cotacoes.forEach((item, pos) => {
+    const texto = normalizeText(item.rota);
+    if (!porTexto.has(texto)) porTexto.set(texto, []);
+    porTexto.get(texto).push(pos);
+    const compare = normalizeCompare(item.rota);
+    if (!porCompare.has(compare)) porCompare.set(compare, []);
+    porCompare.get(compare).push(pos);
+  });
+  const indice = { tamanho: cotacoes.length, porTexto, porCompare };
+  indicesCotacoesPorLista.set(cotacoes, indice);
+  return indice;
 }
 
 
@@ -480,6 +503,8 @@ function buildDetalhes({ origem, rota, cotacao, taxaDestino, peso, valorNF, calc
       valorEmergencial: toNumber(calculo.valorEmergencial),
       subtotal: calculo.subtotal,
       icms: calculo.icms,
+      custoTransferencia: toNumber(calculo.custoTransferencia),
+      custoTransferenciaPct: toNumber(calculo.custoTransferenciaPct),
       total: calculo.total,
       aliquotaIcms: toNumber(icmsInfo?.aliquota),
       origemAliquotaIcms: icmsInfo?.origem || (toNumber(origem?.generalidades?.aliquotaIcms) > 0 ? 'manual' : 'legislacao'),
@@ -520,15 +545,15 @@ function buildDetalhes({ origem, rota, cotacao, taxaDestino, peso, valorNF, calc
   };
 }
 
-export function calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem = 0, cidadePorIbge, gradeCanal, ignorarCubagem = false, documentoDestinatario = '', inverterIcms = false, destinoCep = '' }) {
+export function calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem = 0, cidadePorIbge, gradeCanal, ignorarCubagem = false, documentoDestinatario = '', inverterIcms = false, destinoCep = '', incluirCustoTransferencia = true, fatorCubagemPadrao = 0, cubagemSomenteInformada = false }) {
   const gradeLinha = getLinhaGradeMaisProxima(gradeCanal, peso);
   const fatoresCubagem = [
     origem?.generalidades?.cubagem,
     origem?.generalidades?.fatorCubagem,
     origem?.generalidades?.fator_cubagem,
   ].map(toNumber);
-  const fatorCubagem = fatoresCubagem.find((valor) => valor > 0) || 0;
-  const pesosAplicados = calcularPesosComCubagem({ pesoInformado: peso, cubagemInformada: cubagem, gradeLinha, fatorCubagem, ignorarCubagem });
+  const fatorCubagem = fatoresCubagem.find((valor) => valor > 0) || toNumber(fatorCubagemPadrao);
+  const pesosAplicados = calcularPesosComCubagem({ pesoInformado: peso, cubagemInformada: cubagem, gradeLinha: cubagemSomenteInformada ? null : gradeLinha, fatorCubagem, ignorarCubagem });
   const cotacao = getCotacaoPorRota(origem, rota.nomeRota, pesosAplicados.pesoConsiderado, destinoCep);
   if (!cotacao) return null;
 
@@ -549,9 +574,17 @@ export function calcularItem({ transportadora, origem, rota, peso, valorNF, cuba
     tdeCnpjs: Array.isArray(transportadora?.tdeCnpjs) ? transportadora.tdeCnpjs : [],
   };
   const engineInput = { rota, cotacao, generalidades: generalidadesCalculadas, taxaDestino, pesoKg: pesosAplicados.pesoConsiderado, valorNf: valorNFUtilizado, documentoDestinatario };
-  const calculo = tipoCalculo === 'FAIXA_DE_PESO'
+  const calculoTabela = tipoCalculo === 'FAIXA_DE_PESO'
     ? calcularFreteFaixaPeso(engineInput)
     : calcularFretePercentual(engineInput);
+  // Tabela HUB: custo de levar a carga até o HUB (% sobre a NF). Entra nas
+  // simulações/comparativos pra comparação justa com quem sai direto da origem;
+  // a Auditoria passa incluirCustoTransferencia=false (não é cobrado no CT-e).
+  const custoTransferenciaPct = incluirCustoTransferencia && origem?.hub ? toNumber(origem?.hubCustoTransferenciaPct) : 0;
+  const custoTransferencia = custoTransferenciaPct > 0 ? valorNFUtilizado * (custoTransferenciaPct / 100) : 0;
+  const calculo = custoTransferencia > 0
+    ? { ...calculoTabela, total: calculoTabela.total + custoTransferencia, custoTransferencia, custoTransferenciaPct }
+    : calculoTabela;
 
   const cidadeDestino = getCidadeByIbge(rota.ibgeDestino, cidadePorIbge);
   const ufDestino = getUfByIbge(rota.ibgeDestino);
@@ -641,7 +674,7 @@ function listarCenarios(transportadoras = [], filtros = {}, cidadePorIbge, indic
       .filter(({ origem }) => canalCompativel(origem.canal, filtros.canal))
       .filter(({ origem }) => origemCompativel(origem.cidade, filtros.origem))
       .map(({ transportadora, origem, rota }) => {
-        const item = calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem, cidadePorIbge, gradeCanal: filtros.gradeCanal, ignorarCubagem: filtros.ignorarCubagem, inverterIcms: filtros.inverterIcms, destinoCep: filtros.destinoCep });
+        const item = calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem, cidadePorIbge, gradeCanal: filtros.gradeCanal, ignorarCubagem: filtros.ignorarCubagem, inverterIcms: filtros.inverterIcms, fatorCubagemPadrao: filtros.fatorCubagemPadrao, cubagemSomenteInformada: filtros.cubagemSomenteInformada, destinoCep: filtros.destinoCep });
         return itemComCanalSimulado(item, filtros.canal);
       })
       .filter(Boolean);
@@ -659,7 +692,7 @@ function listarCenarios(transportadoras = [], filtros = {}, cidadePorIbge, indic
             return String(rota.ibgeDestino) === filtros.destinoCodigo || cidade === destinoNormalizado;
           })
           .map((rota) => {
-            const item = calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem, cidadePorIbge, gradeCanal: filtros.gradeCanal, ignorarCubagem: filtros.ignorarCubagem, inverterIcms: filtros.inverterIcms, destinoCep: filtros.destinoCep });
+            const item = calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem, cidadePorIbge, gradeCanal: filtros.gradeCanal, ignorarCubagem: filtros.ignorarCubagem, inverterIcms: filtros.inverterIcms, fatorCubagemPadrao: filtros.fatorCubagemPadrao, cubagemSomenteInformada: filtros.cubagemSomenteInformada, destinoCep: filtros.destinoCep });
             return itemComCanalSimulado(item, filtros.canal);
           })
           .filter(Boolean),
@@ -667,8 +700,8 @@ function listarCenarios(transportadoras = [], filtros = {}, cidadePorIbge, indic
   );
 }
 
-export function simularSimples({ transportadoras, origem, canal, peso, valorNF, cubagem = 0, destinoCodigo, destinoCep = '', cidadePorIbge, gradeCanal = [], indicePorDestino, ignorarCubagem = false, inverterIcms = false, usarPrazo = true }) {
-  const resultados = listarCenarios(transportadoras, { origem, canal, peso, valorNF, cubagem, destinoCodigo, destinoCep, gradeCanal, ignorarCubagem, inverterIcms }, cidadePorIbge, indicePorDestino);
+export function simularSimples({ transportadoras, origem, canal, peso, valorNF, cubagem = 0, destinoCodigo, destinoCep = '', cidadePorIbge, gradeCanal = [], indicePorDestino, ignorarCubagem = false, inverterIcms = false, usarPrazo = true, fatorCubagemPadrao = 0, cubagemSomenteInformada = false }) {
+  const resultados = listarCenarios(transportadoras, { origem, canal, peso, valorNF, cubagem, destinoCodigo, destinoCep, gradeCanal, ignorarCubagem, inverterIcms, fatorCubagemPadrao, cubagemSomenteInformada }, cidadePorIbge, indicePorDestino);
   return rankearPorChave(resultados)
     .filter((item) => origemCompativel(item.origem, origem) && String(item.ibgeDestino) === String(destinoCodigo))
     .sort((a, b) => a.total - b.total || (usarPrazo ? a.prazo - b.prazo : 0));
@@ -1538,6 +1571,7 @@ function simularLinhaRealizado({ row, detalhes, foraMalha, transportadoras, alvo
           gradeCanal: [],
           ignorarCubagem: filtros.ignorarCubagem,
           documentoDestinatario: row.documentoDestinatario || '',
+          incluirCustoTransferencia: !filtros.ignorarCustoTransferencia,
         });
 
         if (item) {
@@ -1579,6 +1613,8 @@ function simularLinhaRealizado({ row, detalhes, foraMalha, transportadoras, alvo
     tabelaNome: candidato.tabelaNome || 'Principal',
     tabelaPrincipal: candidato.tabelaPrincipal !== false,
     origem: origemCidade || candidato.origem,
+    // Origem da tabela que calculou (a Auditoria usa para pegar a vigencia do reajuste DESSA origem).
+    origemId: candidato.origemId || null,
     cidadeDestino: destinoInfo.cidade || candidato.cidadeDestino,
     ibgeDestino: destinoInfo.ibge || candidato.ibgeDestino,
     ufDestino: destinoInfo.uf || candidato.ufDestino,
@@ -1639,11 +1675,7 @@ export function simularRealizadoPorTransportadora({
 
 function aguardarProximoFrameRealizado() {
   return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => resolve());
-    } else {
-      setTimeout(resolve, 0);
-    }
+    cederThread().then(resolve);
   });
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import DashboardPage from './pages/DashboardPage';
 import SimuladorPage from './pages/SimuladorPage';
@@ -7,15 +7,22 @@ import ImportacaoPage from './pages/ImportacaoPage';
 import FormatacaoPage from './pages/FormatacaoPage';
 import ImportarTemplatePage from './pages/ImportarTemplatePage';
 import ImportacaoIaTabelasPage from './pages/ImportacaoIaTabelasPage';
-import LotacaoPage from './pages/LotacaoPage';
+import GestaoTabelasLotacaoPage from './pages/GestaoTabelasLotacaoPage';
+import FracionadoPortalPage from './pages/FracionadoPortalPage';
+import TransgpAuditoriaPage from './pages/TransgpAuditoriaPage';
 import LotacaoOperacaoPage from './pages/LotacaoOperacaoPage';
 import LotacaoAuditoriaPage from './pages/LotacaoAuditoriaPage';
 import ConsultaIbgePage from './pages/ConsultaIbgePage';
 import IbgeRapidoModal from './components/IbgeRapidoModal';
+import CteRapidoModal from './components/CteRapidoModal';
+import ChamadoRapidoModal from './components/ChamadoRapidoModal';
+import AtalhosFlutuantesToggle from './components/AtalhosFlutuantesToggle';
 import AvisoAprovacoesSuprimentos from './components/AvisoAprovacoesSuprimentos';
+import AvisoPrazoFaturas from './components/AvisoPrazoFaturas';
 import LoginPage from './pages/LoginPage';
 import UserManagementPage from './pages/UserManagementPage';
 import PainelUsuariosAtivosPage from './pages/PainelUsuariosAtivosPage';
+import ConsumoSistemaPage from './pages/ConsumoSistemaPage';
 import MinhaSenhaPage from './pages/MinhaSenhaPage';
 import FerramentasPage from './pages/FerramentasPage';
 import TrackingPage from './pages/TrackingPage';
@@ -26,6 +33,7 @@ import ReajustesPage from './pages/ReajustesPage';
 import AvaliacaoPrazosPage from './pages/AvaliacaoPrazosPage';
 import PrazoPagamentoPage from './pages/PrazoPagamentoPage';
 import CtePage from './pages/CtePage';
+import ConsultaTrackingPage from './pages/ConsultaTrackingPage';
 import CteOrigemDestinoPage from './pages/CteOrigemDestinoPage';
 import TabelasNegociacaoPageWithEditor from './pages/TabelasNegociacaoPageWithEditor';
 import AuditoriaCtePage from './pages/AuditoriaCtePage';
@@ -37,34 +45,44 @@ import PerdaRealizadoPage from './pages/PerdaRealizadoPage';
 import OportunidadeOrigemPage from './pages/OportunidadeOrigemPage';
 import OportunidadeTransportadoraPage from './pages/OportunidadeTransportadoraPage';
 import SimularSaidaTransportadoraPage from './pages/SimularSaidaTransportadoraPage';
+import TabelaPadraoB2cPage from './pages/TabelaPadraoB2cPage';
+import RotasB2cExportPage from './pages/RotasB2cExportPage';
 import SimuladorReversaPage from './pages/SimuladorReversaPage';
 import GestaoBaseCtePage from './pages/GestaoBaseCtePage';
 import VisualConceptPage from './pages/VisualConceptPage';
 import IcmsUfPage from './pages/IcmsUfPage';
 import AuditoriaEcommercePage from './pages/AuditoriaEcommercePage';
 import ImportarDescontosObtidosPage from './pages/ImportarDescontosObtidosPage';
-import PainelDescontosObtidosPage from './pages/PainelDescontosObtidosPage';
+import CentralControlePage from './pages/CentralControlePage';
 import AutorizacoesTransportePage from './pages/AutorizacoesTransportePage';
 import GestaoContratosPage from './pages/GestaoContratosPage';
+import RobosPage from './pages/RobosPage';
+import PerguntasIaPage from './pages/PerguntasIaPage';
+import AlertasCteValorPage from './pages/AlertasCteValorPage';
+import PainelBlackPage from './pages/PainelBlackPage';
 import { useFreteStore } from './data/store';
-import { carregarSessao, MODULOS_SISTEMA, sairLocal, usuarioPodeAdministrarUsuarios, usuarioTemAcesso } from './utils/authLocal';
+import { carregarSessao, carregarUsuariosAsync, contaSomentePainelBlack, MODULOS_SISTEMA, sairLocal, usuarioPodeAdministrarUsuarios, usuarioTemAcesso } from './utils/authLocal';
 import { lerEstadoUrlNegociacao, sincronizarPaginaAppNaUrl } from './utils/negociacaoUrlState';
 import { entrarPresenca, sairPresenca } from './services/presencaService';
+import { definirPaginaTelemetria, encerrarTelemetria, iniciarTelemetria } from './services/telemetriaService';
 import { sairSupabaseAuth } from './services/biometriaService';
 import { assinarManutencao } from './services/manutencaoService';
 import ManutencaoOverlay from './components/ManutencaoOverlay';
 import SupabaseStatusBanner from './components/SupabaseStatusBanner';
+import MinhaAreaTrabalhoPage from './pages/MinhaAreaTrabalhoPage';
+import MenuRapido from './components/MenuRapido';
+import { aplicarPreferenciasInterface, carregarPreferenciasInterface, salvarPreferenciasInterface } from './utils/preferenciasInterface';
 
 const PAGINAS_PERMITIDAS = [
   'dashboard', 'conceito-app', 'simulador', 'simulador-reversa', 'tabelas-negociacao', 'cte', 'cte-origem-destino', 'auditoria-cte', 'tracking', 'tracking-prazos',
   'torre-controle', 'reajustes', 'avaliacao-prazos', 'importacao', 'formatacao', 'importar-template',
   'importacao-ia-tabelas',
-  'lotacao', 'lotacao-operacao', 'lotacao-auditoria', 'painel-auditoria', 'painel-operacao',
+  'lotacao', 'lotacao-cotacao', 'fracionado-portal', 'lotacao-operacao', 'lotacao-transgp', 'lotacao-auditoria', 'painel-auditoria', 'painel-operacao',
   'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'prazo-pagamento',
-  'perda-realizado', 'oportunidade-origem', 'oportunidade-transportadora', 'simular-saida-transportadora', 'gestao-base-cte', 'consulta-ibge', 'ferramentas', 'transportadoras', 'usuarios', 'minha-senha',
-  'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos',
+  'perda-realizado', 'oportunidade-origem', 'oportunidade-transportadora', 'simular-saida-transportadora', 'tabela-padrao-b2c', 'rotas-b2c', 'gestao-base-cte', 'consulta-ibge', 'ferramentas', 'transportadoras', 'usuarios', 'minha-senha',
+  'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema',
   'importar-descontos-obtidos', 'painel-descontos-obtidos',
-  'gestao-contratos', 'autorizacoes-transporte-b2c', 'autorizacoes-transporte-atacado', 'autorizacoes-suprimentos',
+  'gestao-contratos', 'autorizacoes-transporte-b2c', 'autorizacoes-transporte-atacado', 'autorizacoes-transporte-lotacao', 'autorizacoes-suprimentos', 'robos', 'alertas-cte-valor', 'consulta-tracking', 'painel-black',
 ];
 
 function primeiraPaginaPermitida(usuario) {
@@ -76,11 +94,36 @@ export default function App() {
   const [manutencao, setManutencao] = useState(null);
   const store = useFreteStore(sessao);
   const [paginaAtual, setPaginaAtual] = useState('dashboard');
+  const [filtroFaturasExterno, setFiltroFaturasExterno] = useState(null);
   const [sidebarRecolhida, setSidebarRecolhida] = useState(true);
   const [menuMobileAberto, setMenuMobileAberto] = useState(false);
+  // Painel geral antigo (Central de importacoes etc.) continua acessivel pela Minha Area de Trabalho.
+  const [painelGeralAberto, setPainelGeralAberto] = useState(false);
+  const [menuRapidoAberto, setMenuRapidoAberto] = useState(false);
+  const abrirMenuRapido = useCallback(() => setMenuRapidoAberto(true), []);
+  const fecharMenuRapido = useCallback(() => setMenuRapidoAberto(false), []);
+  const [preferenciasInterface, setPreferenciasInterface] = useState(() => carregarPreferenciasInterface(sessao));
+  const [avisosOcultos, setAvisosOcultos] = useState(() => {
+    try { return window.localStorage.getItem('central_fretes_avisos_ocultos') === '1'; } catch { return false; }
+  });
   const [transportadoraSelecionadaId, setTransportadoraSelecionadaId] = useState(null);
   const [origemSelecionadaId, setOrigemSelecionadaId] = useState(null);
   const transportadorasMemo = useMemo(() => store.transportadoras, [store.transportadoras]);
+
+  // Perfil/modulos vivem no Supabase; a sessao le do cache local, que so atualizava no
+  // login. Ao abrir o app, rebusca e atualiza a sessao (sem precisar sair e entrar).
+  const sessaoId = sessao?.id;
+  useEffect(() => {
+    if (!sessaoId) return undefined;
+    let ativo = true;
+    carregarUsuariosAsync({ migrarLocal: false }).then((r) => {
+      if (!ativo || !r?.sincronizado) return;
+      const nova = carregarSessao();
+      if (!nova) { setSessao(null); return; }
+      setSessao((atual) => (atual && (atual.perfil !== nova.perfil || JSON.stringify(atual.permissoesPaginas) !== JSON.stringify(nova.permissoesPaginas)) ? { ...atual, ...nova } : atual));
+    }).catch(() => {});
+    return () => { ativo = false; };
+  }, [sessaoId]);
 
   useEffect(() => {
     if (!sessao) return;
@@ -96,11 +139,20 @@ export default function App() {
     if (!sessao) return undefined;
     const paginaLabel = MODULOS_SISTEMA.find((modulo) => modulo.chave === paginaAtual)?.label || paginaAtual;
     entrarPresenca(sessao, paginaAtual, paginaLabel);
+    definirPaginaTelemetria(paginaAtual, paginaLabel);
   }, [sessao, paginaAtual]);
+
+  // Telemetria de consumo (modulo Consumo do Sistema): mede rede/CPU/RAM/tempo online.
+  useEffect(() => {
+    if (!sessaoId) return undefined;
+    iniciarTelemetria(carregarSessao() || { id: sessaoId });
+    return undefined;
+  }, [sessaoId]);
 
   useEffect(() => {
     if (sessao) return undefined;
     sairPresenca();
+    encerrarTelemetria();
     return undefined;
   }, [sessao]);
 
@@ -109,6 +161,11 @@ export default function App() {
   useEffect(() => {
     return assinarManutencao(setManutencao);
   }, []);
+
+  useEffect(() => {
+    aplicarPreferenciasInterface(preferenciasInterface);
+    salvarPreferenciasInterface(sessao, preferenciasInterface);
+  }, [preferenciasInterface, sessao]);
 
   useEffect(() => {
     if (!sessao?.expiraEm) return undefined;
@@ -137,6 +194,7 @@ export default function App() {
   const mudarPagina = (pagina) => {
     if (!usuarioTemAcesso(sessao, pagina)) return;
     setPaginaAtual(pagina);
+    setPainelGeralAberto(false);
     setMenuMobileAberto(false);
     sincronizarPaginaAppNaUrl(pagina);
     if (pagina !== 'transportadoras') {
@@ -177,13 +235,27 @@ export default function App() {
 
   const sair = () => {
     sairPresenca();
+    encerrarTelemetria();
     sairLocal();
     void sairSupabaseAuth();
     setSessao(null);
   };
 
+  // Conta compartilhada so do Painel Black (TV/monitor da equipe): abre direto o painel na janela
+  // toda, sem menu, cabecalho nem botoes flutuantes. Fica so Atualizar, Tela cheia e Sair.
+  if (contaSomentePainelBlack(sessao)) return <PainelBlackPage modoPainel onSair={sair} />;
+
   const paginas = {
-    dashboard: <DashboardPage transportadoras={transportadorasMemo} onAbrirSimulador={abrirSimulador} onAbrirTransportadoras={abrirTransportadoras} onAbrirImportacao={abrirImportacao} onAbrirFormatacaoTabelas={() => mudarPagina('formatacao')} onMudarPagina={mudarPagina} onAtualizarBase={store.atualizarResumo} onConferirBase={store.conferirBase} syncStatus={store.syncStatus} />,
+    dashboard: painelGeralAberto ? (
+      <>
+        <div style={{ marginBottom: 12 }}>
+          <button type="button" className="btn-secondary" onClick={() => setPainelGeralAberto(false)}>← Voltar para Minha Área de Trabalho</button>
+        </div>
+        <DashboardPage transportadoras={transportadorasMemo} onAbrirSimulador={abrirSimulador} onAbrirTransportadoras={abrirTransportadoras} onAbrirImportacao={abrirImportacao} onAbrirFormatacaoTabelas={() => mudarPagina('formatacao')} onMudarPagina={mudarPagina} onAtualizarBase={store.atualizarResumo} onConferirBase={store.conferirBase} syncStatus={store.syncStatus} />
+      </>
+    ) : (
+      <MinhaAreaTrabalhoPage usuario={sessao} preferencias={preferenciasInterface} onPreferencias={setPreferenciasInterface} onMudarPagina={mudarPagina} onAbrirPainelGeral={() => setPainelGeralAberto(true)} onAbrirMenuRapido={() => setMenuRapidoAberto(true)} />
+    ),
     'conceito-app': <VisualConceptPage />,
     simulador: <SimuladorPage transportadoras={transportadorasMemo} onAbrirTransportadoras={abrirTransportadoras} />,
     'tabelas-negociacao': <TabelasNegociacaoPageWithEditor />,
@@ -202,12 +274,15 @@ export default function App() {
     reajustes: <ReajustesPage transportadoras={transportadorasMemo} />,
     'avaliacao-prazos': <AvaliacaoPrazosPage />,
     'prazo-pagamento': <PrazoPagamentoPage />,
-    lotacao: <LotacaoPage />,
-    'lotacao-operacao': <LotacaoOperacaoPage onRespostaConcluida={() => mudarPagina('lotacao-auditoria')} />,
+    lotacao: <GestaoTabelasLotacaoPage abaInicial="tabelas" podeAcessar={(pagina) => usuarioTemAcesso(sessao, pagina)} />,
+    'lotacao-cotacao': <GestaoTabelasLotacaoPage abaInicial="cotacao" podeAcessar={(pagina) => usuarioTemAcesso(sessao, pagina)} />,
+    'fracionado-portal': <FracionadoPortalPage />,
+    'lotacao-operacao': <LotacaoOperacaoPage onRespostaConcluida={() => mudarPagina('lotacao-auditoria')} onIrAutorizacoesLotacao={() => mudarPagina('autorizacoes-transporte-lotacao')} />,
     'lotacao-auditoria': <LotacaoAuditoriaPage />,
+    'lotacao-transgp': <TransgpAuditoriaPage />,
     'painel-auditoria': <PainelAuditoriaPage />,
     'painel-operacao': <PainelOperacaoPage />,
-    faturas: <CentralAuditoriaFretesPage initialTab="faturas" onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} />,
+    faturas: <CentralAuditoriaFretesPage initialTab="faturas" filtroExterno={filtroFaturasExterno} onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} />,
     'gestao-auditoria-fretes': <CentralAuditoriaFretesPage initialTab="gestao" onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} />,
     'financeiro-auditoria': <CentralAuditoriaFretesPage initialTab="financeiro" onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} />,
     tratativas: <TratativasPage />,
@@ -215,6 +290,8 @@ export default function App() {
     'oportunidade-origem': <OportunidadeOrigemPage />,
     'oportunidade-transportadora': <OportunidadeTransportadoraPage />,
     'simular-saida-transportadora': <SimularSaidaTransportadoraPage />,
+    'tabela-padrao-b2c': <TabelaPadraoB2cPage />,
+    'rotas-b2c': <RotasB2cExportPage />,
     'simulador-reversa': <SimuladorReversaPage />,
     'gestao-base-cte': <GestaoBaseCtePage />,
     'consulta-ibge': <ConsultaIbgePage />,
@@ -222,13 +299,20 @@ export default function App() {
     ferramentas: <FerramentasPage transportadoras={transportadorasMemo} />,
     usuarios: <UserManagementPage usuarioAtual={sessao} />,
     'usuarios-ativos': <PainelUsuariosAtivosPage />,
+    'consumo-sistema': <ConsumoSistemaPage />,
     'minha-senha': <MinhaSenhaPage usuarioAtual={sessao} onSenhaAlterada={setSessao} />,
     'importar-descontos-obtidos': <ImportarDescontosObtidosPage />,
-    'painel-descontos-obtidos': <PainelDescontosObtidosPage />,
+    'painel-descontos-obtidos': <CentralControlePage />,
     'autorizacoes-transporte-b2c': <AutorizacoesTransportePage canal="B2C" />,
     'autorizacoes-transporte-atacado': <AutorizacoesTransportePage canal="ATACADO" />,
+    'autorizacoes-transporte-lotacao': <AutorizacoesTransportePage canal="LOTACAO" />,
     'autorizacoes-suprimentos': <AutorizacoesTransportePage canal="SUPRIMENTOS" />,
     'gestao-contratos': <GestaoContratosPage sessao={sessao} />,
+    robos: <RobosPage />,
+    'perguntas-ia': <PerguntasIaPage sessao={sessao} />,
+    'alertas-cte-valor': <AlertasCteValorPage sessao={sessao} />,
+    'consulta-tracking': <ConsultaTrackingPage />,
+    'painel-black': <PainelBlackPage />,
     transportadoras: <TransportadorasPage transportadoras={transportadorasMemo} transportadoraSelecionadaId={transportadoraSelecionadaId} origemSelecionadaId={origemSelecionadaId} onOpenTransportadora={abrirTransportadora} onOpenOrigem={setOrigemSelecionadaId} onVoltar={voltarTransportadoras} store={store} sessao={sessao} />,
   };
 
@@ -260,11 +344,41 @@ export default function App() {
         recolhida={sidebarRecolhida}
         menuMobileAberto={menuMobileAberto}
         onFecharMobile={() => setMenuMobileAberto(false)}
+        preferencias={preferenciasInterface}
+        onPreferencias={setPreferenciasInterface}
       />
       <main className="app-content">{content}</main>
+      <MenuRapido
+        usuario={sessao}
+        preferencias={preferenciasInterface}
+        onPreferencias={setPreferenciasInterface}
+        paginaAtual={paginaAtual}
+        onMudarPagina={mudarPagina}
+        aberto={menuRapidoAberto}
+        onAbrir={abrirMenuRapido}
+        onFechar={fecharMenuRapido}
+      />
+      <AtalhosFlutuantesToggle />
       <IbgeRapidoModal />
-      {usuarioTemAcesso(sessao, 'autorizacoes-suprimentos') && paginaAtual !== 'autorizacoes-suprimentos' && (
-        <AvisoAprovacoesSuprimentos onAbrir={() => mudarPagina('autorizacoes-suprimentos')} />
+      <ChamadoRapidoModal sessao={sessao} paginaAtual={paginaAtual} />
+      {(usuarioTemAcesso(sessao, 'cte') || usuarioTemAcesso(sessao, 'auditoria-cte')) && <CteRapidoModal onRecalcular={usuarioTemAcesso(sessao, 'auditoria-cte') ? () => mudarPagina('auditoria-cte') : undefined} />}
+      {usuarioTemAcesso(sessao, 'faturas') && ['GESTAO', 'GESTOR_AUDITORIA_FRETES', 'AUDITORIA_FRETES', 'AUDITORIA_LOTACAO'].includes(sessao?.perfil) && (
+        <AvisoPrazoFaturas minimizavel oculto={avisosOcultos} sessao={sessao} onAbrir={(filtros) => { setFiltroFaturasExterno({ chave: Date.now(), ...filtros }); mudarPagina('faturas'); }} />
+      )}
+      {(usuarioTemAcesso(sessao, 'autorizacoes-suprimentos') || sessao?.perfil === 'NEGOCIACAO_FRETES') && paginaAtual !== 'autorizacoes-suprimentos' && (
+        <AvisoAprovacoesSuprimentos movivel usuarioId={sessao?.id || sessao?.email || ''} oculto={avisosOcultos && sessao?.perfil !== 'NEGOCIACAO_FRETES'} onAbrir={() => mudarPagina('autorizacoes-suprimentos')} />
+      )}
+      {/* Um botao so pra esconder/mostrar todos os avisos fixos de uma vez — em vez
+          de cada um ter seu proprio minimizar, o que tampava outros botoes fixos. */}
+      {sessao?.perfil !== 'NEGOCIACAO_FRETES' && (
+      <button
+        type="button"
+        onClick={() => setAvisosOcultos((v) => { const next = !v; try { window.localStorage.setItem('central_fretes_avisos_ocultos', next ? '1' : '0'); } catch { /* localStorage indisponivel: segue so na sessao */ } return next; })}
+        title={avisosOcultos ? 'Mostrar avisos (Faturas, Suprimentos)' : 'Esconder avisos (Faturas, Suprimentos)'}
+        style={{ position: 'fixed', right: 16, bottom: 244, zIndex: 9998, width: 30, height: 30, borderRadius: '50%', cursor: 'pointer', border: '1px solid #cbd5e1', background: '#fff', color: '#334155', fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 8px rgba(0,0,0,.15)' }}
+      >
+        {avisosOcultos ? '👁' : '−'}
+      </button>
       )}
     </div>
   );

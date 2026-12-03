@@ -35,6 +35,8 @@ import {
   atualizarSolicitacaoInfoSupabase,
   atualizarSolicitacaoSupabase,
   salvarLancamentoAuditoriaSupabase,
+  removerLancamentoAuditoriaSupabase,
+  removerSolicitacaoPagamentoSupabase,
   salvarPendenciaAuditoriaSupabase,
   salvarSolicitacaoInfoSupabase,
   salvarSolicitacaoSupabase,
@@ -55,6 +57,12 @@ import {
   salvarVinculosTransportadoras,
   removerVinculoTransportadora,
 } from '../services/vinculosTransportadorasService';
+import {
+  atualizarAutorizacaoLotacaoPelaAuditoria,
+  criarAutorizacaoExcedenteLotacao,
+  listarAutorizacoesLotacaoParaAuditoria,
+} from '../services/lotacaoFilaOperacaoService';
+import { desativarAutorizacao } from '../services/transporteAutorizacoesService';
 import { carregarSessao } from '../utils/authLocal';
 import { montarLaudoExcedentes, exportarRelatorioExcedentesExcel, gerarLaudoExcedentesPdf } from '../utils/laudoExcedentesLotacao';
 import { LaudoExcedentesTemplate } from '../components/laudos/LaudoExcedentesTemplate';
@@ -2008,7 +2016,7 @@ function FormLancamento({ viagem, lancamentos, solicitacoes, onRegistrar, salvan
       )}
       {excedentePrevisto > 0 && !duplicado && (
         <div className="hint-box compact error-text">
-          Este lançamento passa do saldo da viagem. Ao registrar, o sistema cria uma pendência para aprovação na tela Lotação Operação.
+          Este lançamento passa do saldo da viagem. Ao registrar, o sistema cria uma pendência para aprovação em Autorizações Lotação.
         </div>
       )}
 
@@ -2420,7 +2428,7 @@ function ExcecaoSemCteCard({ onEnviar, salvando }) {
   );
 }
 
-function HistoricoLancamentos({ viagem, lancamentos }) {
+function HistoricoLancamentos({ viagem, lancamentos, onDesfazer, salvando }) {
   if (!viagem) return null;
   const lista = lancamentosDaViagem(lancamentos, viagem.chaveViagem || consolidarChaveViagem(viagem.dist))
     .sort((a, b) => new Date(b.auditedAt || b.criadoEm).getTime() - new Date(a.auditedAt || a.criadoEm).getTime());
@@ -2437,7 +2445,7 @@ function HistoricoLancamentos({ viagem, lancamentos }) {
       <div className="sim-analise-tabela-wrap">
         <table className="sim-analise-tabela">
           <thead>
-            <tr><th>Data/Hora</th><th>Auditor</th><th>CT-e</th><th>Fatura</th><th>Valor lançado</th><th>Saldo anterior</th><th>Excedente</th><th>Status</th><th>Observação</th></tr>
+            <tr><th>Data/Hora</th><th>Auditor</th><th>CT-e</th><th>Fatura</th><th>Valor lançado</th><th>Saldo anterior</th><th>Excedente</th><th>Status</th><th>Observação</th>{onDesfazer && <th>Ação</th>}</tr>
           </thead>
           <tbody>
             {lista.map((item) => (
@@ -2451,6 +2459,13 @@ function HistoricoLancamentos({ viagem, lancamentos }) {
                 <td className={item.excedente > 0 ? 'negativo' : ''}>{formatarMoeda(item.excedente)}</td>
                 <td><span className={`status-pill ${item.excedente > 0 ? 'error' : ''}`}>{item.auditStatus || item.audit_status || item.status}</span></td>
                 <td>{item.observacao || item.audit_observation || '-'}</td>
+                {onDesfazer && (
+                  <td>
+                    <button type="button" className="btn-secondary" disabled={salvando} onClick={() => onDesfazer(item)}>
+                      Desfazer vínculo
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -2473,7 +2488,7 @@ function MovimentosAutorizacao({ viagem, solicitacoes }) {
       <div className="section-row compact-top">
         <div>
           <div className="panel-title">Autorizações e custos da operação</div>
-          <p className="compact">Aprovações ficam em Lotação Operação e, quando aprovadas, liberam saldo adicional para auditoria.</p>
+          <p className="compact">Aprovações ficam em Autorizações Lotação (Operação) e, quando aprovadas, liberam saldo adicional para auditoria.</p>
         </div>
       </div>
       <div className="sim-analise-tabela-wrap">
@@ -3335,16 +3350,18 @@ export default function LotacaoAuditoriaPage() {
     setCarregandoAuditoria(true);
     (async () => {
       try {
-        const [lancs, sols, pends, infos] = await Promise.all([
+        const [lancs, sols, pends, infos, auts] = await Promise.all([
           carregarLancamentosAuditoriaSupabase(),
           carregarSolicitacoesSupabase(),
           carregarPendenciasAuditoriaSupabase({}).catch(() => null),
           carregarSolicitacoesInfoSupabase({}).catch(() => null),
+          // Excedentes que viraram autorizacao (Autorizacoes Lotacao): a auditoria acompanha a decisao da Operacao.
+          listarAutorizacoesLotacaoParaAuditoria().catch(() => []),
         ]);
         if (lancs !== null) { setLancamentos(lancs); salvarLancamentosAuditoria(lancs); }
         if (sols !== null || Array.isArray(pends) || Array.isArray(infos)) {
           const solicitacoesComPendencias = mesclarSolicitacoesAuditoria({
-            solicitacoesLegadas: sols || [],
+            solicitacoesLegadas: [...(auts || []), ...(sols || [])],
             pendencias: pends || [],
             questionamentos: infos || [],
           });
@@ -3357,6 +3374,21 @@ export default function LotacaoAuditoriaPage() {
         setCarregandoAuditoria(false);
       }
     })();
+  }, []);
+
+  // Recarrega só as autorizações de lotação (excedentes na fila de Autorizações Lotação) dentro da lista.
+  const recarregarAutorizacoesLotacao = useCallback(async () => {
+    try {
+      const auts = await listarAutorizacoesLotacaoParaAuditoria();
+      setSolicitacoes((atuais) => {
+        const semAuts = (atuais || []).filter((sol) => sol.fonteFluxo !== 'TRANSPORTE_AUTORIZACAO');
+        const atualizadas = deduplicarSolicitacoesAuditoria([...auts, ...semAuts]);
+        salvarSolicitacoesPagamento(atualizadas);
+        return atualizadas;
+      });
+    } catch (error) {
+      console.warn('[Auditoria] Autorizações de lotação não recarregadas:', error.message || error);
+    }
   }, []);
 
   useEffect(() => {
@@ -3741,7 +3773,21 @@ export default function LotacaoAuditoriaPage() {
         console.warn('[Auditoria] Lançamento salvo localmente; falha no Supabase:', error.message);
       }
 
-      if (lancamentoComAuditor.excedente > 0) {
+      const chaveCteExcedente = String(cteSelecionado?.chave_cte || '').replace(/\D/g, '');
+      if (lancamentoComAuditor.excedente > 0 && chaveCteExcedente.length === 44) {
+        // Excedente vira autorização na fila única da Operação (Autorizações Lotação), igual ao do Robô Auditor.
+        const resultado = await criarAutorizacaoExcedenteLotacao({
+          chaveCte: chaveCteExcedente,
+          viagem: viagemParaAuditoria,
+          lancamento: lancamentoComAuditor,
+          usuario: usuarioAtual,
+          observacao: lancamentoComAuditor.observacao,
+        });
+        await recarregarAutorizacoesLotacao();
+        setMensagem(resultado.criada
+          ? '✓ CT-e vinculado e excedente enviado para aprovação em Autorizações Lotação.'
+          : '✓ CT-e vinculado; o excedente deste CT-e já estava em Autorizações Lotação.');
+      } else if (lancamentoComAuditor.excedente > 0) {
         const solicitacao = criarSolicitacaoPagamento(viagemParaAuditoria, lancamentoComAuditor);
         const pendenciaId = globalThis.crypto?.randomUUID?.();
         const solicitacaoComAuditor = {
@@ -3801,7 +3847,7 @@ export default function LotacaoAuditoriaPage() {
           console.warn('[Auditoria] Pendência não registrada no painel novo:', error.message);
         }
 
-        setMensagem('✓ CT-e vinculado e pendência criada para aprovação em Lotação Operação.');
+        setMensagem('✓ CT-e vinculado e pendência criada para aprovação em Autorizações Lotação.');
       } else {
         setMensagem('✓ CT-e vinculado à viagem com sucesso.');
       }
@@ -3810,7 +3856,7 @@ export default function LotacaoAuditoriaPage() {
     } finally {
       setSalvando(false);
     }
-  }, [viagemParaAuditoria, lancamentos, solicitacoes, usuarioAtual]);
+  }, [viagemParaAuditoria, cteSelecionado, lancamentos, solicitacoes, usuarioAtual, recarregarAutorizacoesLotacao]);
 
   const enviarQuestionamentoOperacao = useCallback(async ({ motivo, observacao, prioridade }) => {
     if (!cteSelecionado) {
@@ -4023,6 +4069,7 @@ export default function LotacaoAuditoriaPage() {
 
     const salvos = [];
     const falhas = [];
+    let autorizacoesCriadas = 0;
     let novosLancamentos = [...lancamentos];
     let novasSolicitacoes = [...solicitacoes];
 
@@ -4059,7 +4106,17 @@ export default function LotacaoAuditoriaPage() {
           console.warn('[Auditoria em lote] Lançamento salvo localmente; falha no Supabase:', error.message);
         }
 
-        if (lancamentoComAuditor.excedente > 0) {
+        const chaveLoteExcedente = String(item.cte?.chave_cte || item.chave || '').replace(/\D/g, '');
+        if (lancamentoComAuditor.excedente > 0 && chaveLoteExcedente.length === 44) {
+          await criarAutorizacaoExcedenteLotacao({
+            chaveCte: chaveLoteExcedente,
+            viagem: viagemParaAuditoria,
+            lancamento: lancamentoComAuditor,
+            usuario: usuarioAtual,
+            observacao: lancamentoComAuditor.observacao,
+          });
+          autorizacoesCriadas += 1;
+        } else if (lancamentoComAuditor.excedente > 0) {
           const solicitacao = criarSolicitacaoPagamento(viagemParaAuditoria, lancamentoComAuditor);
           const pendenciaId = globalThis.crypto?.randomUUID?.();
           const solicitacaoComAuditor = {
@@ -4128,6 +4185,7 @@ export default function LotacaoAuditoriaPage() {
     salvarSolicitacoesPagamento(novasSolicitacoes);
     setLancamentos(novosLancamentos);
     setSolicitacoes(novasSolicitacoes);
+    if (autorizacoesCriadas) await recarregarAutorizacoesLotacao();
     setLoteSelecionados([]);
     setLoteResultados((atuais) => atuais.map((item) => (
       salvos.includes(item.chave)
@@ -4140,7 +4198,43 @@ export default function LotacaoAuditoriaPage() {
         : `✓ ${salvos.length} CT-e(s) vinculado(s) à viagem com sucesso.`,
     );
     setSalvando(false);
-  }, [viagemParaAuditoria, loteSelecionados, loteResultados, lancamentos, solicitacoes, usuarioAtual]);
+  }, [viagemParaAuditoria, loteSelecionados, loteResultados, lancamentos, solicitacoes, usuarioAtual, recarregarAutorizacoesLotacao]);
+
+  // Desfaz um vínculo CT-e x viagem feito por engano: remove o lançamento e a
+  // solicitação de excedente pendente gerada por ele (o saldo da viagem volta).
+  const desfazerLancamento = useCallback(async (item) => {
+    if (!item?.id) return;
+    const ok = window.confirm(`Desfazer o vínculo do CT-e ${item.cte || '-'} (${formatarMoeda(item.valorLancado)}) com esta viagem?`);
+    if (!ok) return;
+    setSalvando(true);
+    setMensagem('');
+    const mesmoCte = (s) => String(s.cte || '') === String(item.cte || '')
+      && String(s.distKey || s.dist_key || '') === String(item.distKey || item.dist_key || '');
+    const solicitacoesRemover = solicitacoes.filter((s) => mesmoCte(s)
+      && ['EXCEDEU_AGUARDANDO_OPERACAO', 'PENDENTE'].includes(String(s.status || '')));
+    try {
+      const restantes = lancamentos.filter((l) => String(l.id) !== String(item.id));
+      salvarLancamentosAuditoria(restantes);
+      setLancamentos(restantes);
+      const restantesSol = solicitacoes.filter((s) => !solicitacoesRemover.includes(s));
+      if (solicitacoesRemover.length) {
+        salvarSolicitacoesPagamento(restantesSol);
+        setSolicitacoes(restantesSol);
+      }
+      try {
+        await removerLancamentoAuditoriaSupabase(item.id);
+        for (const s of solicitacoesRemover) {
+          if (s.fonteFluxo === 'TRANSPORTE_AUTORIZACAO') await desativarAutorizacao(s.autorizacaoId);
+          else await removerSolicitacaoPagamentoSupabase(s.id);
+        }
+        setMensagem(`✓ Vínculo do CT-e ${item.cte || ''} desfeito.`);
+      } catch (error) {
+        setMensagem(`Vínculo desfeito localmente, mas não no Supabase: ${error.message || String(error)}`);
+      }
+    } finally {
+      setSalvando(false);
+    }
+  }, [lancamentos, solicitacoes]);
 
   const atualizarStatusHistorico = useCallback(async (item, statusNovoItem, respostaTratamento = '') => {
     if (!item?.id) {
@@ -4192,7 +4286,10 @@ export default function LotacaoAuditoriaPage() {
     }));
 
     try {
-      if (isQuestionamento) {
+      if (item.fonteFluxo === 'TRANSPORTE_AUTORIZACAO') {
+        // Excedente em Autorizações Lotação: a Operação decide lá; aqui a auditoria finaliza ou pede complemento.
+        await atualizarAutorizacaoLotacaoPelaAuditoria(item, statusNovoItem, respostaLimpa, usuarioAtual);
+      } else if (isQuestionamento) {
         const devolvendoOperacao = statusNovoItem === STATUS_AGUARDANDO_COMPLEMENTO_OPERACAO;
         await atualizarSolicitacaoInfoSupabase(item.id, statusNovoItem, devolvendoOperacao ? {
           complemento_auditoria: respostaLimpa,
@@ -4527,7 +4624,7 @@ export default function LotacaoAuditoriaPage() {
               cteSugerido={cteSelecionado?.numero_cte}
             />
           )}
-          <HistoricoLancamentos viagem={viagemParaAuditoria} lancamentos={lancamentos} />
+          <HistoricoLancamentos viagem={viagemParaAuditoria} lancamentos={lancamentos} onDesfazer={desfazerLancamento} salvando={salvando} />
           <MovimentosAutorizacao viagem={viagemParaAuditoria} solicitacoes={solicitacoes} />
         </>
       )}

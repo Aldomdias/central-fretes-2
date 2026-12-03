@@ -5,6 +5,8 @@ import {
   carregarResumoBaseDb,
   carregarSnapshotFretesDb,
   carregarTransportadoraCompletaDb,
+  carregarOrigemCompletaDb,
+  carregarResumoDetalheTransportadoraDb,
   atualizarValidacaoOrigemDb,
   excluirLinhaSecaoDb,
   excluirOrigemDb,
@@ -12,6 +14,12 @@ import {
   excluirTransportadoraDb,
   limparSecaoOrigemDb,
   salvarGeneralidadesOrigemDb,
+  salvarHubOrigemDb,
+  salvarAceitaCanalInvertidoDb,
+  salvarOperaLotacaoDb,
+  salvarFazAntecipacaoDb,
+  salvarVigenciaTabelaAlternativaDb,
+  converterOrigemEmReajusteDb,
   excluirGeneralidadesAlternativaDb,
   salvarBaseCompletaDb,
   salvarSecaoDb,
@@ -19,7 +27,7 @@ import {
 import { registrarAlteracaoTransportadora } from '../services/auditoriaTransportadorasService';
 import { normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
 import { normalizarRegrasTde } from '../utils/tde.js';
-import { usuarioEhGestorAuditoria } from '../utils/authLocal';
+import { usuarioPodeEditarTransportadoras } from '../utils/authLocal';
 
 const STORAGE_KEY = 'simulador-fretes-local-v6';
 
@@ -71,6 +79,10 @@ function normalizeOrigem(origem = {}) {
     generalidadesAlternativas: Array.isArray(origem.generalidadesAlternativas)
       ? origem.generalidadesAlternativas.filter((item) => item?.grupoTabelaAlternativa)
       : [],
+    // { [grupo]: { inicio, fim } } — vigência por tabela alternativa (reajuste).
+    vigenciasAlternativas: origem.vigenciasAlternativas && typeof origem.vigenciasAlternativas === 'object'
+      ? origem.vigenciasAlternativas
+      : {},
     rotas: Array.isArray(origem.rotas)
       ? origem.rotas.map((item) => ({ ...item, id: item.id ?? safeRandomId() }))
       : [],
@@ -345,7 +357,7 @@ export function useFreteStore(sessao = null) {
   // Só Gestão e Gestor de Auditoria de Fretes podem alterar cadastros de
   // transportadoras. Guard central: qualquer método que grave dado passa por
   // aqui primeiro, independente de qual botão da tela chamou.
-  const podeEditarTransportadoras = () => usuarioEhGestorAuditoria(sessao);
+  const podeEditarTransportadoras = () => usuarioPodeEditarTransportadoras(sessao);
   const ERRO_SEM_PERMISSAO = 'Apenas Gestão ou Gestor de Auditoria de Fretes podem alterar transportadoras.';
 
   function salvarAutomaticamente(next, acao = 'alteração', secao = 'cadastros') {
@@ -571,6 +583,50 @@ export function useFreteStore(sessao = null) {
           return { ok: false, erro: error };
         }
       },
+      // Carga rápida: generalidades + contagem de rotas/fretes/taxas por origem.
+      // Não traz as linhas (a tela lê por página direto do banco) e nunca
+      // sobrescreve uma transportadora já carregada por completo.
+      async carregarResumoTransportadora(transportadoraId) {
+        if (!transportadoraId || !bancoConfigurado()) return false;
+        const atual = (transportadoras || []).find((item) => String(item.id) === String(transportadoraId));
+        if (!atual || atual.detalheCarregado || atual.resumoDetalhado) return true;
+        if (syncStatus?.rascunhoLocal) return false;
+        try {
+          const origensResumo = await carregarResumoDetalheTransportadoraDb(transportadoraId);
+          if (!origensResumo) return false;
+          const porId = new Map(origensResumo.map((item) => [String(item.id), item]));
+          setTransportadoras((prev) =>
+            (prev || []).map((item) => {
+              if (String(item.id) !== String(transportadoraId) || item.detalheCarregado) return item;
+              return normalizeTransportadora({
+                ...item,
+                resumoDetalhado: true,
+                origens: (item.origens || []).map((origem) => {
+                  const resumo = porId.get(String(origem.id));
+                  return resumo
+                    ? {
+                        ...origem,
+                        generalidades: resumo.generalidades,
+                        generalidadesAlternativas: resumo.generalidadesAlternativas,
+                        vigenciasAlternativas: resumo.vigenciasAlternativas,
+                        temTabelaAlternativa: resumo.temTabelaAlternativa,
+                        totalRotas: resumo.totalRotas,
+                        totalCotacoes: resumo.totalCotacoes,
+                        totalTaxas: resumo.totalTaxas,
+                        gruposAlternativos: resumo.gruposAlternativos,
+                        resumoCarregado: true,
+                      }
+                    : origem;
+                }),
+              });
+            })
+          );
+          return true;
+        } catch (error) {
+          setSyncStatus((prev) => ({ ...prev, erro: error.message || 'Erro ao carregar resumo da transportadora.' }));
+          return false;
+        }
+      },
       async carregarTransportadoraCompleta(transportadoraId) {
         if (!transportadoraId || !bancoConfigurado()) return false;
 
@@ -625,6 +681,34 @@ export function useFreteStore(sessao = null) {
           return false;
         }
       },
+      async carregarOrigemCompleta(transportadoraId, origemId) {
+        if (!transportadoraId || !origemId || !bancoConfigurado()) return false;
+        setSyncStatus((prev) => ({ ...prev, carregandoDetalheId: transportadoraId, erro: '' }));
+        try {
+          const origemCompleta = await carregarOrigemCompletaDb(origemId);
+          if (origemCompleta) {
+            setTransportadoras((prev) => (prev || []).map((item) =>
+              String(item.id) !== String(transportadoraId)
+                ? item
+                : normalizeTransportadora({
+                    ...item,
+                    origens: (item.origens || []).map((origem) =>
+                      String(origem.id) === String(origemId) ? { ...origem, ...origemCompleta } : origem
+                    ),
+                  })
+            ));
+          }
+          setSyncStatus((prev) => ({ ...prev, carregandoDetalheId: null }));
+          return Boolean(origemCompleta);
+        } catch (error) {
+          setSyncStatus((prev) => ({
+            ...prev,
+            carregandoDetalheId: null,
+            erro: error.message || 'Erro ao carregar a origem.',
+          }));
+          return false;
+        }
+      },
       async salvarTransportadoraCompleta(transportadoraId, origemId = null) {
         if (!podeEditarTransportadoras()) return { ok: false, erro: new Error(ERRO_SEM_PERMISSAO) };
         if (!bancoConfigurado()) {
@@ -646,10 +730,6 @@ export function useFreteStore(sessao = null) {
         const normalized = normalizeTransportadora(baseSalvar);
         const contagem = contarItensTransportadora(normalized);
 
-        if (!contagem.origens) {
-          return { ok: false, erro: new Error('Nenhuma origem encontrada para salvar.') };
-        }
-
         setSyncStatus((prev) => ({ ...prev, sincronizando: true, erro: '' }));
 
         try {
@@ -662,6 +742,9 @@ export function useFreteStore(sessao = null) {
             ultimaSincronizacao: new Date().toISOString(),
             fonte: 'supabase-detalhe-salvo',
             resumoBase: resumoAtualizado?.resumo || prev.resumoBase,
+            rascunhoLocal: false,
+            mensagemLocal: '',
+            secaoRascunho: '',
           }));
 
           registrarAlteracaoTransportadora(sessao, {
@@ -675,7 +758,9 @@ export function useFreteStore(sessao = null) {
           return {
             ok: true,
             contagem,
-            mensagem: `Salvo no Supabase: ${montarMensagemContagem(contagem)}.`,
+            mensagem: contagem.origens
+              ? `Salvo no Supabase: ${montarMensagemContagem(contagem)}.`
+              : 'Cadastro da transportadora salvo no Supabase. A modalidade Lotação não exige origem.',
           };
         } catch (error) {
           setSyncStatus((prev) => ({
@@ -738,14 +823,27 @@ export function useFreteStore(sessao = null) {
         setSyncStatus((prev) => ({ ...prev, sincronizando: true, erro: '' }));
         try {
           const atual = next.find((item) => String(item.id) === String(transportadoraId));
-          const resultadoPersistencia = await salvarGeneralidadesOrigemDb(origemId, generalidadesAtualizadas, {
+          const opcoesPersistencia = {
             invalidarValidacao: Boolean(origemAnterior?.validado),
             transportadoraId,
             transportadoraNome: atual?.nome || '',
             cidade: origemAnterior?.cidade || '',
             canal: origemAnterior?.canal || '',
             grupoTabelaAlternativa,
-          });
+          };
+          let resultadoPersistencia;
+          try {
+            resultadoPersistencia = await salvarGeneralidadesOrigemDb(origemId, generalidadesAtualizadas, opcoesPersistencia);
+          } catch (erroPontual) {
+            if (erroPontual?.code !== 'ORIGEM_NAO_PERSISTIDA' || !atual) throw erroPontual;
+            // Origem nova (só na tela): grava a origem inteira e depois as generalidades.
+            const somenteOrigem = normalizeTransportadora({
+              ...atual,
+              origens: (atual.origens || []).filter((origem) => String(origem.id) === String(origemId)),
+            });
+            await salvarSecaoDb([somenteOrigem], ['generalidades', 'rotas', 'cotacoes', 'taxas'], undefined, { atualizarSnapshot: false });
+            resultadoPersistencia = await salvarGeneralidadesOrigemDb(origemId, generalidadesAtualizadas, opcoesPersistencia);
+          }
           if (String(resultadoPersistencia.origemId) !== String(origemId)) {
             setTransportadoras((prev) => (prev || []).map((transportadora) =>
               String(transportadora.id) !== String(transportadoraId)
@@ -854,6 +952,94 @@ export function useFreteStore(sessao = null) {
           setSyncStatus((prev) => ({ ...prev, erro: error.message || 'Erro ao salvar validação no Supabase.' }));
           return { ok: false, erro: error };
         }
+      },
+      // Tabela HUB da origem (cidades de emissão do CT-e, vigência e % de custo
+      // de transferência). Salva direto no Supabase, como a validação.
+      async salvarHubOrigem(transportadoraId, origemId, config = {}) {
+        if (!podeEditarTransportadoras()) return { ok: false, erro: new Error(ERRO_SEM_PERMISSAO) };
+        const hubConfig = {
+          hub: Boolean(config.hub),
+          hubCidadesEmissao: Array.isArray(config.hubCidadesEmissao) ? config.hubCidadesEmissao : [],
+          hubVigenciaInicio: config.hubVigenciaInicio || '',
+          hubCustoTransferenciaPct: Number(config.hubCustoTransferenciaPct) || 0,
+        };
+        try {
+          if (bancoConfigurado()) await salvarHubOrigemDb(origemId, hubConfig);
+        } catch (error) {
+          return { ok: false, erro: error };
+        }
+        setTransportadoras((prev) =>
+          (prev || []).map((t) =>
+            t.id !== transportadoraId
+              ? t
+              : { ...t, origens: t.origens.map((o) => (o.id !== origemId ? o : { ...o, ...hubConfig })) }
+          )
+        );
+        registrarAlteracaoTransportadora(sessao, {
+          tipo: 'tabela_hub_origem',
+          transportadoraId,
+          origemId,
+          detalhe: hubConfig.hub
+            ? `Tabela HUB: emissão em ${hubConfig.hubCidadesEmissao.join(', ') || '-'}; vigência ${hubConfig.hubVigenciaInicio || 'sempre'}; transferência ${hubConfig.hubCustoTransferenciaPct}%`
+            : 'Desmarcou Tabela HUB',
+        });
+        return { ok: true };
+      },
+      // Flag da transportadora: na Auditoria, CT-e divergente é recalculado pelo
+      // outro canal (B2C <-> ATACADO) e aceito se fechar. Salva direto no Supabase.
+      async salvarAceitaCanalInvertido(transportadoraId, aceita) {
+        if (!podeEditarTransportadoras()) return { ok: false, erro: new Error(ERRO_SEM_PERMISSAO) };
+        try {
+          if (bancoConfigurado()) await salvarAceitaCanalInvertidoDb(transportadoraId, aceita);
+        } catch (error) {
+          return { ok: false, erro: error };
+        }
+        setTransportadoras((prev) =>
+          (prev || []).map((t) => (t.id !== transportadoraId ? t : { ...t, aceitaCanalInvertido: Boolean(aceita) }))
+        );
+        registrarAlteracaoTransportadora(sessao, {
+          tipo: 'aceita_canal_invertido',
+          transportadoraId,
+          detalhe: aceita ? 'Ligou: aceitar canal invertido (B2C x ATACADO) na auditoria' : 'Desligou: aceitar canal invertido na auditoria',
+        });
+        return { ok: true };
+      },
+      // Flag da transportadora: opera lotação (mesmo sem tabela vigente). Na Auditoria o CT-e dela
+      // é conferido pela tabela de lotação, DIST da TransGP ou viagem do fluxo.
+      async salvarOperaLotacao(transportadoraId, opera) {
+        if (!podeEditarTransportadoras()) return { ok: false, erro: new Error(ERRO_SEM_PERMISSAO) };
+        try {
+          if (bancoConfigurado()) await salvarOperaLotacaoDb(transportadoraId, opera);
+        } catch (error) {
+          return { ok: false, erro: error };
+        }
+        setTransportadoras((prev) =>
+          (prev || []).map((t) => (t.id !== transportadoraId ? t : { ...t, operaLotacao: Boolean(opera) }))
+        );
+        registrarAlteracaoTransportadora(sessao, {
+          tipo: 'opera_lotacao',
+          transportadoraId,
+          detalhe: opera ? 'Ligou: transportadora opera lotação (auditoria busca DIST/tabela de lotação)' : 'Desligou: transportadora opera lotação',
+        });
+        return { ok: true };
+      },
+      // Flag da transportadora: Diagnóstico mostra o card de faturas aptas à antecipação.
+      async salvarFazAntecipacao(transportadoraId, faz) {
+        if (!podeEditarTransportadoras()) return { ok: false, erro: new Error(ERRO_SEM_PERMISSAO) };
+        try {
+          if (bancoConfigurado()) await salvarFazAntecipacaoDb(transportadoraId, faz);
+        } catch (error) {
+          return { ok: false, erro: error };
+        }
+        setTransportadoras((prev) =>
+          (prev || []).map((t) => (t.id !== transportadoraId ? t : { ...t, fazAntecipacao: Boolean(faz) }))
+        );
+        registrarAlteracaoTransportadora(sessao, {
+          tipo: 'faz_antecipacao',
+          transportadoraId,
+          detalhe: faz ? 'Ligou: transportadora faz antecipação de faturas' : 'Desligou: antecipação de faturas',
+        });
+        return { ok: true };
       },
       // Atualiza só o canal da origem (merge), preservando rotas/cotações/taxas.
       // Usado para trocar o canal direto no card, sem abrir o formulário.
@@ -972,7 +1158,7 @@ export function useFreteStore(sessao = null) {
         }
       },
       salvarLinha(transportadoraId, origemId, secao, linha) {
-        if (!podeEditarTransportadoras()) return;
+        if (!podeEditarTransportadoras()) return false;
         aplicarAlteracao(
           (prev) =>
             prev.map((t) =>
@@ -997,6 +1183,7 @@ export function useFreteStore(sessao = null) {
           secao,
           secao
         );
+        return true;
       },
       // `grupoTabelaAlternativa` (opcional): quando informado (incluindo null
       // explícito para "tabela principal"), só as linhas daquele grupo são
@@ -1093,6 +1280,72 @@ export function useFreteStore(sessao = null) {
         aplicarAlteracao((prev) => mergeImport(prev, payload, tipo, grupoTabelaAlternativa, alvo), tipo, tipo);
         return true;
       },
+      // Unifica uma origem duplicada (criada por publicação de reajuste que não
+      // casou com a origem existente) como tabela alternativa com vigência da
+      // origem de destino, e recarrega a transportadora do banco.
+      async converterOrigemEmReajuste(transportadoraId, origemPartidaId, origemDestinoId, inicioIso) {
+        if (!podeEditarTransportadoras()) return { ok: false, erro: ERRO_SEM_PERMISSAO };
+        if (!bancoConfigurado()) return { ok: false, erro: 'Disponível só com o Supabase configurado.' };
+        setSyncStatus((prev) => ({ ...prev, sincronizando: true, erro: '' }));
+        try {
+          const resultado = await converterOrigemEmReajusteDb(origemPartidaId, origemDestinoId, inicioIso);
+          await this.carregarTransportadoraCompleta(transportadoraId);
+          setSyncStatus((prev) => ({ ...prev, sincronizando: false, erro: '', ultimaSincronizacao: new Date().toISOString() }));
+          registrarAlteracaoTransportadora(sessao, {
+            tipo: 'unificacao_origem_reajuste',
+            transportadoraId,
+            origemId: origemDestinoId,
+            detalhe: `Unificou a origem ${origemPartidaId} em ${resultado.grupo} (vigência desde ${inicioIso})`,
+          });
+          return resultado;
+        } catch (error) {
+          const mensagem = error?.message || 'Erro ao unificar a origem.';
+          setSyncStatus((prev) => ({ ...prev, sincronizando: false, erro: mensagem }));
+          return { ok: false, erro: mensagem };
+        }
+      },
+      // Define a janela de vigência de uma tabela alternativa (reajuste que entra
+      // em uma data). Auditoria usa a data de emissão do CT-e pra escolher a tabela.
+      async salvarVigenciaTabelaAlternativa(transportadoraId, origemId, grupoTabelaAlternativa, vigencia = {}) {
+        if (!podeEditarTransportadoras()) return { ok: false, erro: new Error(ERRO_SEM_PERMISSAO) };
+        if (!grupoTabelaAlternativa) return { ok: false, erro: new Error('Informe a tabela alternativa.') };
+        const inicio = vigencia.inicio || '';
+        const fim = vigencia.fim || '';
+        const origemAnterior = (transportadoras || []).find((t) => String(t.id) === String(transportadoraId))
+          ?.origens?.find((o) => String(o.id) === String(origemId));
+        const next = (transportadoras || []).map((t) =>
+          String(t.id) !== String(transportadoraId)
+            ? t
+            : {
+                ...t,
+                origens: (t.origens || []).map((o) => {
+                  if (String(o.id) !== String(origemId)) return o;
+                  const vigencias = { ...(o.vigenciasAlternativas || {}) };
+                  if (inicio || fim) vigencias[grupoTabelaAlternativa] = { inicio, fim };
+                  else delete vigencias[grupoTabelaAlternativa];
+                  return { ...o, vigenciasAlternativas: vigencias };
+                }),
+              }
+        ).map(normalizeTransportadora);
+        setTransportadoras(next);
+        persistLocalState(next);
+
+        if (!bancoConfigurado()) return { ok: true, modo: 'local' };
+
+        try {
+          const atual = next.find((item) => String(item.id) === String(transportadoraId));
+          await salvarVigenciaTabelaAlternativaDb(origemId, grupoTabelaAlternativa, { inicio, fim }, {
+            transportadoraId,
+            transportadoraNome: atual?.nome || '',
+            cidade: origemAnterior?.cidade || '',
+            canal: origemAnterior?.canal || '',
+          });
+          return { ok: true };
+        } catch (error) {
+          setSyncStatus((prev) => ({ ...prev, sincronizando: false, erro: error?.message || 'Erro ao salvar a vigência da tabela alternativa.' }));
+          return { ok: false, erro: error };
+        }
+      },
       // Remove de uma vez as rotas, cotações, generalidades e taxas especiais
       // de uma tabela alternativa (grupoTabelaAlternativa) desta origem, sem
       // afetar a tabela principal nem outras alternativas. Usado pelo botão
@@ -1112,7 +1365,7 @@ export function useFreteStore(sessao = null) {
           .map((item) => item.id);
         const tinhaGeneralidadeAlternativa = (origem?.generalidadesAlternativas || []).some(
           (item) => item.grupoTabelaAlternativa === grupoTabelaAlternativa
-        );
+        ) || Boolean(origem?.vigenciasAlternativas?.[grupoTabelaAlternativa]);
 
         setTransportadoras((prev) =>
           (prev || []).map((t) =>
@@ -1129,6 +1382,9 @@ export function useFreteStore(sessao = null) {
                       taxasEspeciais: (o.taxasEspeciais || []).filter((item) => !pertence(item)),
                       generalidadesAlternativas: (o.generalidadesAlternativas || []).filter(
                         (item) => item.grupoTabelaAlternativa !== grupoTabelaAlternativa
+                      ),
+                      vigenciasAlternativas: Object.fromEntries(
+                        Object.entries(o.vigenciasAlternativas || {}).filter(([grupo]) => grupo !== grupoTabelaAlternativa)
                       ),
                     });
                   }),

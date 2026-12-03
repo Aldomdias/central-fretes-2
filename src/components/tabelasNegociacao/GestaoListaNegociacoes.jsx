@@ -21,6 +21,11 @@ export default function GestaoListaNegociacoes({
 }) {
   const podeExcluir = usuarioEhGestor(sessao);
   const lista = filtrarTabelasGestao(tabelas, filtros, sessao);
+  // Mesma transportadora+origem+canal com mais de uma tabela: sem rótulo, não
+  // dá para saber qual é qual (aqui e no Simulador Realizado).
+  const chaveGrupo = (t) => [t.transportadora, t.origem_label, t.canal].map((v) => String(v || '').trim().toUpperCase()).join('|');
+  const qtdPorGrupo = new Map();
+  lista.forEach((t) => { const k = chaveGrupo(t); qtdPorGrupo.set(k, (qtdPorGrupo.get(k) || 0) + 1); });
 
   return (
     <section className="sim-card">
@@ -53,19 +58,32 @@ export default function GestaoListaNegociacoes({
               const estSim = getEstadoSimulacaoNegociacao(t);
               return (
               <tr key={t.id} style={t.id === selecionadaId ? { background: '#eff6ff' } : undefined}>
-                <td><strong>{t.nome_negociacao}</strong></td>
+                <td>
+                  <strong>{t.nome_negociacao}</strong>
+                  {t.variante_tabela || t.tabela_alternativa_de ? (
+                    <div style={{ marginTop: 4 }}>
+                      <span
+                        title={t.tabela_alternativa_de ? 'Tabela alternativa (mesma transportadora+origem)' : 'Tabela principal'}
+                        style={{ display: 'inline-block', fontSize: 11, fontWeight: 800, padding: '2px 8px', borderRadius: 999, background: t.tabela_alternativa_de ? '#ede9fe' : '#e0f2fe', color: t.tabela_alternativa_de ? '#5b21b6' : '#0369a1' }}
+                      >
+                        {t.tabela_alternativa_de ? 'Alternativa' : 'Principal'}{t.variante_tabela ? `: ${t.variante_tabela}` : ''}
+                      </span>
+                    </div>
+                  ) : (qtdPorGrupo.get(chaveGrupo(t)) || 0) > 1 ? (
+                    <div style={{ marginTop: 4 }}>
+                      <span
+                        title='Há mais de uma tabela desta transportadora nesta origem. Clique em "Abrir" e preencha "Identificação da tabela" (ex.: Agrícola / Normal) para diferenciá-las aqui e no Simulador Realizado.'
+                        style={{ display: 'inline-block', fontSize: 11, fontWeight: 800, padding: '2px 8px', borderRadius: 999, background: '#fef3c7', color: '#92400e' }}
+                      >
+                        {qtdPorGrupo.get(chaveGrupo(t))} tabelas nesta origem · sem rótulo
+                      </span>
+                    </div>
+                  ) : null}
+                </td>
                 <td>{t.transportadora}</td>
                 <td>{t.is_reajuste ? 'Reajuste' : t.tipo_negociacao_norm === 'TABELA_LOTACAO' ? 'Lotação' : 'Nova'}</td>
                 <td>
                   <span style={gestaoStyles.badgeStatus(t.status_gestao_cor)}>{t.status_gestao_label}</span>
-                  {t.tabela_alternativa_de ? (
-                    <span
-                      title="Tabela alternativa de outra tabela principal (mesma transportadora+origem)"
-                      style={{ display: 'inline-block', marginLeft: 6, marginTop: 4, fontSize: 10, fontWeight: 800, padding: '2px 6px', borderRadius: 999, background: '#ede9fe', color: '#5b21b6' }}
-                    >
-                      Alternativa{t.variante_tabela ? `: ${t.variante_tabela}` : ''}
-                    </span>
-                  ) : null}
                 </td>
                 <td>{t.negociador_display}</td>
                 <td>{t.criado_por_display}</td>

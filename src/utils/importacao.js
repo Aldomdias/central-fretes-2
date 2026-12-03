@@ -1,4 +1,5 @@
-import { gerarDadosVerum, excessoVerum } from './verumTaxas.js';
+import { gerarDadosVerum, excessoVerum, regraCalculoVerum } from './verumTaxas.js';
+import { baixarXlsxVerum } from './verumXlsx.js';
 import * as XLSX from 'xlsx';
 
 function normalizeHeader(value) {
@@ -46,6 +47,8 @@ function colunasCoringaTaxas(rows = []) {
     `${nome} R$ fixo`,
     `${nome} R$ por fracao`,
     `${nome} Base kg`,
+    `${nome} R$ por kg`,
+    `${nome} Franquia kg`,
   ]));
 }
 
@@ -59,6 +62,8 @@ function valoresCoringaTaxas(item, colunas = []) {
     valores[`${nome} R$ fixo`] = taxa.valor ?? '';
     valores[`${nome} R$ por fracao`] = taxa.valorPorPeso ?? taxa.valor_por_peso ?? '';
     valores[`${nome} Base kg`] = taxa.pesoBase ?? taxa.peso_base ?? '';
+    valores[`${nome} R$ por kg`] = taxa.valorKg ?? taxa.valor_kg ?? '';
+    valores[`${nome} Franquia kg`] = taxa.franquiaKg ?? taxa.franquia_kg ?? '';
   });
   return valores;
 }
@@ -66,12 +71,16 @@ function valoresCoringaTaxas(item, colunas = []) {
 function extrairCoringasTaxas(row) {
   const coringas = new Map();
   const obter = (nome) => {
-    if (!coringas.has(nome)) coringas.set(nome, { nome, pct: 0, min: 0, valor: 0, valorPorPeso: 0, pesoBase: 0 });
+    if (!coringas.has(nome)) coringas.set(nome, { nome, pct: 0, min: 0, valor: 0, valorPorPeso: 0, pesoBase: 0, valorKg: 0, franquiaKg: 0 });
     return coringas.get(nome);
   };
   Object.entries(row || {}).forEach(([coluna, valor]) => {
     const key = normalizeHeader(coluna);
-    let match = key.match(/^(.*) r por fracao$/);
+    let match = key.match(/^(.*) r por kg$/);
+    if (match && match[1]) { obter(match[1]).valorKg = toNumber(valor); return; }
+    match = key.match(/^(.*) franquia kg$/);
+    if (match && match[1]) { obter(match[1]).franquiaKg = toNumber(valor); return; }
+    match = key.match(/^(.*) r por fracao$/);
     if (match && match[1]) { obter(match[1]).valorPorPeso = toNumber(valor); return; }
     match = key.match(/^(.*) base kg$/);
     if (match && match[1]) { obter(match[1]).pesoBase = toNumber(valor); return; }
@@ -82,7 +91,7 @@ function extrairCoringasTaxas(row) {
     match = key.match(/^(.*) nf$/);
     if (match && match[1] && !['gris', 'ad valorem'].includes(match[1])) obter(match[1]).pct = toNumber(valor);
   });
-  return [...coringas.values()].filter((taxa) => taxa.pct || taxa.min || taxa.valor || taxa.valorPorPeso);
+  return [...coringas.values()].filter((taxa) => taxa.pct || taxa.min || taxa.valor || taxa.valorPorPeso || taxa.valorKg);
 }
 
 export function exportarInconsistenciasExcel({
@@ -141,7 +150,7 @@ function sheetRowsForTipoVerum(tipo, rows = []) {
       'Código da unidade':
         item.codigoUnidade ||
         (String(item.canal || '').toUpperCase() === 'B2C' ? '0001 - B2C' : '0001 - B2B'),
-      'Regra de cálculo': item.regraCalculo || 'Sem regra',
+      'Regra de cálculo': regraCalculoVerum(item),
       'Rota do frete': item.rota || '',
       'Peso mínimo': item.pesoMin ?? '',
       'Peso limite': item.pesoMax ?? '',
@@ -180,6 +189,13 @@ function buildVerumWorksheet(tipo, rows) {
 function exportarSecaoVerum(tipo, rows, fileName) {
   const wb = XLSX.utils.book_new();
   const normalizedRows = sheetRowsForTipoVerum(tipo, rows);
+  try {
+    // Mesmo pacote dos arquivos oficiais aceitos pelo Verum (estilos, formatos, tabela).
+    baixarXlsxVerum(tipo, normalizedRows, fileName);
+    return;
+  } catch (error) {
+    console.error('Falha ao gerar xlsx no padrao Verum; usando formato simples.', error);
+  }
   const ws = buildVerumWorksheet(tipo, normalizedRows);
   XLSX.utils.book_append_sheet(
     wb,
@@ -501,7 +517,7 @@ function sheetRowsForTipo(tipo, rows = []) {
       'Nome da transportadora': item.transportadora || '',
       'Código da unidade': item.codigoUnidade || (String(item.canal || '').toUpperCase() === 'B2C' ? '0001 - B2C' : '0001 - B2B'),
       Canal: item.canal || '',
-      'Regra de cálculo': item.regraCalculo || 'Sem regra',
+      'Regra de cálculo': regraCalculoVerum(item),
       'Tipo de cálculo': item.tipoCalculo || '',
       'Rota do frete': item.rota || '',
       'Peso mínimo': item.pesoMin ?? '',
@@ -601,9 +617,25 @@ export function exportarSecao(tipo, rows, fileName) {
   downloadWorkbook({ tipo, rows: sheetRowsForTipo(tipo, rows), fileName });
 }
 
+// A análise percorre todas as rotas/cotações da origem e era refeita a cada
+// render da lista (digitar na busca já recalculava tudo). Guarda o resultado
+// enquanto as listas de rotas/cotações forem as mesmas referências.
+const cacheCoberturaOrigem = new WeakMap();
+
 export function analisarCoberturaOrigem(origem) {
   const rotas = Array.isArray(origem?.rotas) ? origem.rotas : [];
   const cotacoes = Array.isArray(origem?.cotacoes) ? origem.cotacoes : [];
+  if (origem && typeof origem === 'object') {
+    const cache = cacheCoberturaOrigem.get(origem);
+    if (cache && cache.rotas === rotas && cache.cotacoes === cotacoes) return cache.resultado;
+    const resultado = analisarCoberturaOrigemSemCache(rotas, cotacoes);
+    cacheCoberturaOrigem.set(origem, { rotas, cotacoes, resultado });
+    return resultado;
+  }
+  return analisarCoberturaOrigemSemCache(rotas, cotacoes);
+}
+
+function analisarCoberturaOrigemSemCache(rotas, cotacoes) {
 
   const chavesRotas = new Set(
     rotas.map((item) => normalizeRouteName(item?.cotacao || item?.nomeRota || item?.rota)).filter(Boolean)

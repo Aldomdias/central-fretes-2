@@ -1,5 +1,8 @@
+import { cubagemTrackingParaCalculo } from '../utils/trackingCubagem.js';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
-import { buscarBaseSimulacaoPorRotasDb, carregarBaseCompletaDb, carregarBaseTransportadorasDb, invalidarCacheBaseCompletaDb } from './freteDatabaseService';
+import { carregarAguardandoNovaFatura } from './baixaEntregaService';
+import { carregarRaizesAdicionaisPorId } from './transportadoraCnpjsService';
+import { buscarBaseSimulacaoPorRotasDb, carregarBaseCompletaDb, carregarBaseTransportadorasDb, carregarOrigensHubDb, invalidarCacheBaseCompletaDb } from './freteDatabaseService';
 import { calcularFreteFaixaPeso, calcularFretePercentual } from './freteCalcEngine';
 import { filtrarCpComercialCte } from './cteBasePolicy';
 import {
@@ -15,7 +18,9 @@ import { carregarMatrizIcmsUfCentralizada, resolverAliquotaIcmsUfContexto } from
 import { buscarTrackingParaRealizado, enriquecerRealizadoComTracking } from './realizadoTrackingEnrichment';
 import { obterRaizCnpj } from '../utils/cnpj.js';
 import { carregarMapaEquivalenciasOrigem } from './origemEquivalenciaService';
-import { ibgesOrigemEquivalentes, origemAceitaPorExcecao } from '../utils/origemEquivalencia';
+import { ibgesOrigemEquivalentes, normalizarTextoOrigemEquiv, origemAceitaPorExcecao } from '../utils/origemEquivalencia';
+import { cederThread, esperarLeve } from '../utils/cederThread';
+
 
 const PAGE_SIZE = 1000;
 const INSERT_CHUNK = 500;
@@ -57,7 +62,8 @@ function semCamposResultadoOpcionais(row) {
 
 // Alias local para o cache centralizado em freteDatabaseService (carregarBaseCompletaDb já cacheia).
 let _cacheBaseFrete = null;
-const _cacheBaseFretePorTransportadora = new Map();
+const _cacheBaseFretePorTransportadora = new Map(); // chave -> { ts, promessa }
+const CACHE_BASE_TRANSPORTADORA_MS = 30 * 60 * 1000;
 let _cacheMapaVinculosTransportadoras = null;
 // Exceções de origem (Ferramentas): transportadora emite CT-e numa cidade
 // diferente da origem cadastrada na tabela. Fica em cache de módulo porque o
@@ -111,13 +117,21 @@ function toBooleanFlag(value) {
   return Boolean(value);
 }
 
+// Memo: e chamada milhares de vezes por CT-e com os mesmos textos (nomes de rota, cidades). Resultado identico.
+const memoNormalizeText = new Map();
 function normalizeText(value) {
-  return String(value || '')
+  const chave = String(value || '');
+  const pronto = memoNormalizeText.get(chave);
+  if (pronto !== undefined) return pronto;
+  const normalizado = chave
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, ' ')
     .trim();
+  if (memoNormalizeText.size > 200000) memoNormalizeText.clear();
+  memoNormalizeText.set(chave, normalizado);
+  return normalizado;
 }
 
 function normalizeCompare(value) {
@@ -193,6 +207,40 @@ export async function precarregarEquivalenciasOrigemAuditoria() {
 
 export function invalidarCacheEquivalenciasOrigemAuditoria() {
   _cacheMapaEquivalenciasOrigem = new Map();
+}
+
+// ─── Tabela HUB ───────────────────────────────────────────────────────────
+// Origem marcada como HUB (ex.: WM Itajaí B2C) com as cidades em que a
+// transportadora EMITE o CT-e dessa carga (ex.: Itupeva). CT-e emitido numa
+// delas, no canal da origem HUB e a partir da vigência, é calculado pela
+// tabela HUB — mesmo existindo origem local cadastrada (a local tem outra
+// tabela). Escolha fixa por cadastro, nunca "a mais próxima do valor pago".
+let _cacheOrigensHub = { carregadoEm: 0, lista: [] };
+const TTL_ORIGENS_HUB_MS = 5 * 60 * 1000;
+
+async function precarregarOrigensHubAuditoria() {
+  if (Date.now() - _cacheOrigensHub.carregadoEm < TTL_ORIGENS_HUB_MS) return _cacheOrigensHub.lista;
+  try {
+    _cacheOrigensHub = { carregadoEm: Date.now(), lista: await carregarOrigensHubDb() };
+  } catch (error) {
+    console.warn('[Auditoria CT-e] origens HUB indisponíveis; seguindo sem elas.', error?.message || error);
+    _cacheOrigensHub = { carregadoEm: Date.now(), lista: [] };
+  }
+  return _cacheOrigensHub.lista;
+}
+
+function cidadeEmissaoHubBate(cidadesEmissao = [], cidadeCte = '', ibgeCte = '') {
+  const cidade = normalizarTextoOrigemEquiv(cidadeCte);
+  const ibge = String(ibgeCte || '').replace(/\D/g, '').slice(0, 7);
+  return (cidadesEmissao || []).some((item) => {
+    const valor = String(item || '').trim();
+    if (/^\d{7}$/.test(valor)) return Boolean(ibge) && valor === ibge;
+    return Boolean(cidade) && normalizarTextoOrigemEquiv(valor) === cidade;
+  });
+}
+
+function hubVigenteNaData(vigenciaInicio = '', dataIso = '') {
+  return !vigenciaInicio || !dataIso || dataIso >= String(vigenciaInicio).slice(0, 10);
 }
 
 export function invalidarCacheVinculosAuditoriaCte() {
@@ -299,7 +347,8 @@ function canalCategoria(value) {
   if (canal.includes('A DEFINIR') || canal.includes('SEM TABELA') || canal.includes('SEM VINCULO')) return 'A DEFINIR';
   if (canal.includes('INTERCOMPANY')) return 'INTERCOMPANY';
   if (canal.includes('REVERSA')) return 'REVERSA';
-  if (canal.includes('ATACADO') || canal === 'B2B' || canal.includes(' B2B')) return 'ATACADO';
+  // DIGITIRE e um canal de venda atacado (tabelas cadastradas como ATACADO).
+  if (canal.includes('ATACADO') || canal.includes('DIGITIRE') || canal === 'B2B' || canal.includes(' B2B')) return 'ATACADO';
   if (canal.includes('B2C') || canal.includes('MARKETPLACE') || canal.includes('ECOMMERCE')) return 'B2C';
   return canal;
 }
@@ -380,22 +429,40 @@ function getCotacaoPorRota(origem, rota, peso, cte = {}) {
     toNumber(a.pesoMax ?? a.pesoLimite ?? a.peso_max ?? a.peso_limite)
     - toNumber(b.pesoMax ?? b.pesoLimite ?? b.peso_max ?? b.peso_limite)
   ))[0] || null;
-  const cotacoesNoPeso = (origem?.cotacoes || []).filter(dentroDoPeso);
+  const lista = origem?.cotacoes || [];
+  const indice = indiceCotacoesPorRota(lista);
+  const naOrdem = (chaves) => {
+    const posicoes = [...new Set(chaves.flatMap((k) => indice.get(k) || []))].sort((a, b) => a - b);
+    return posicoes.map((i) => lista[i]).filter(dentroDoPeso);
+  };
 
   // A rota nominal exata sempre vence. Isso impede SUL II de fornecer o
   // percentual para SUL III e impede uma cotacao generica de passar na frente.
-  const exatas = cotacoesNoPeso.filter((item) => normalizeCompare(item.rota) === rotaNorm);
+  const exatas = naOrdem([rotaNorm]);
   if (exatas.length) return ordenarPorFaixa(exatas);
 
-  const porCodigoDestino = cotacoesNoPeso.filter((item) => {
-    const rotaCotacao = normalizeCompare(item.rota);
-    return (ufDestinoNorm && rotaCotacao === ufDestinoNorm)
-      || (ibgePrefixo && rotaCotacao === ibgePrefixo);
-  });
+  const porCodigoDestino = naOrdem([ufDestinoNorm, ibgePrefixo].filter(Boolean));
   if (porCodigoDestino.length) return ordenarPorFaixa(porCodigoDestino);
 
-  const genericas = cotacoesNoPeso.filter((item) => !normalizeCompare(item.rota));
+  const genericas = naOrdem(['']);
   return ordenarPorFaixa(genericas);
+}
+
+// Indice (por lista de cotacoes) rota normalizada -> posicoes na lista. Montado uma vez por lista e reaproveitado
+// em todas as buscas; as posicoes preservam a ordem original (o desempate de ordenarPorFaixa depende dela).
+const indicesCotacoesPorLista = new WeakMap();
+function indiceCotacoesPorRota(lista) {
+  let indice = indicesCotacoesPorLista.get(lista);
+  if (indice && indice.tamanho === lista.length) return indice.mapa;
+  const mapa = new Map();
+  lista.forEach((item, posicao) => {
+    const chave = normalizeCompare(item.rota);
+    if (!mapa.has(chave)) mapa.set(chave, []);
+    mapa.get(chave).push(posicao);
+  });
+  indice = { mapa, tamanho: lista.length };
+  indicesCotacoesPorLista.set(lista, indice);
+  return mapa;
 }
 
 function getTipoCalculo(origem = {}, cotacao = {}) {
@@ -473,11 +540,29 @@ function origemTemIcmsAtivoAuditoria(origem = {}) {
   );
 }
 
+// Raizes de CNPJ adicionais (Transportadoras > CNPJs adicionais), por id.
+// Preenchido por precarregarRaizesAdicionaisAuditoria nos pontos async de entrada.
+let _cacheRaizesAdicionaisPorId = new Map();
+
+export async function precarregarRaizesAdicionaisAuditoria() {
+  try {
+    _cacheRaizesAdicionaisPorId = await carregarRaizesAdicionaisPorId();
+  } catch (error) {
+    console.warn('[Auditoria CT-e] CNPJs adicionais indisponíveis; seguindo sem eles.', error?.message || error);
+    _cacheRaizesAdicionaisPorId = new Map();
+  }
+  return _cacheRaizesAdicionaisPorId;
+}
+
 export function normalizarTransportadoras(transportadoras = []) {
   return (transportadoras || []).map((transportadora) => ({
     ...transportadora,
+    raizesAdicionais: _cacheRaizesAdicionaisPorId.get(transportadora.id) || [],
     __nomeNorm: normalizeTransportadoraCompare(transportadora.nome),
     __cnpjRaiz: obterRaizCnpj(transportadora.cnpjRaiz || transportadora.cnpj),
+    __cnpjRaizesOrigens: Array.from(new Set((transportadora.origens || [])
+      .map((origem) => obterRaizCnpj(origem.cnpjRaiz || origem.cnpj))
+      .filter(Boolean))),
     origens: (transportadora.origens || []).map((origem) => ({
       ...origem,
       __cidadeNorm: normalizeCompare(origem.cidade),
@@ -552,6 +637,71 @@ function coletarGruposAlternativosTransportadora(transportadora = {}) {
   return Array.from(grupos);
 }
 
+// Vigência de um grupo (reajuste com data de início): início mais antigo e fim
+// mais tardio entre as origens da transportadora que definiram vigência pro grupo.
+// Origens sem vigência cadastrada não entram na conta. Vazio = alternativa comum.
+function vigenciaDoGrupoTransportadora(transportadora = {}, grupo) {
+  let inicio = '';
+  let fim = '';
+  (transportadora.origens || []).forEach((origem) => {
+    const v = origem?.vigenciasAlternativas?.[grupo];
+    if (!v) return;
+    if (v.inicio && (!inicio || v.inicio < inicio)) inicio = v.inicio;
+    if (v.fim && v.fim > fim) fim = v.fim;
+  });
+  return { inicio, fim };
+}
+
+// A vigência do reajuste é cadastrada POR ORIGEM. A entrada da tabela alternativa carrega a mais antiga entre as
+// origens carregadas (vigenciaDoGrupoTransportadora), e isso fazia o resultado depender de quais origens vieram
+// junto: com a malha inteira, a Serra "herdava" a vigência de Contagem; com a busca direcionada, não. Quando se
+// sabe a origem que calculou o CT-e e ela tem vigência própria para o grupo, vale a dela.
+function vigenciaPelaOrigem(entradas = [], origemId = '') {
+  if (!origemId) return entradas;
+  return (entradas || []).map((entrada) => {
+    if (!entrada?.tabelaAlternativaDe || !entrada.varianteTabela) return entrada;
+    const origem = (entrada.origens || []).find((o) => String(o?.id) === String(origemId));
+    const v = origem?.vigenciasAlternativas?.[entrada.varianteTabela];
+    if (!v || (!v.inicio && !v.fim)) return entrada;
+    return { ...entrada, vigenciaInicio: v.inicio || '', vigenciaFim: v.fim || '' };
+  });
+}
+
+// Data de emissão do CT-e em YYYY-MM-DD (aceita ISO e dd/mm/aaaa); '' se ausente.
+function dataEmissaoIsoCte(cte = {}) {
+  const valor = pick(cte, ['data_emissao', 'emissao', 'dataEmissao']);
+  if (!valor) return '';
+  const texto = String(valor).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(texto)) return texto.slice(0, 10);
+  const br = texto.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  return br ? `${br[3]}-${br[2]}-${br[1]}` : '';
+}
+
+// Aplica a vigência das tabelas alternativas de um grupo (principal + alternativas)
+// à data de emissão do CT-e. Alternativa com vigência é reajuste: só vale dentro da
+// janela. Se alguma está em vigor, ela SUBSTITUI a principal (e reajustes mais
+// antigos), de forma determinística pela data — sem escolher "a mais próxima do
+// valor cobrado", que deixaria uma cobrança indevida passar. Alternativas sem
+// vigência (OTR, rodas) continuam concorrendo como sempre. Se o CT-e ainda é
+// anterior ao início do reajuste, ele é descartado e a principal segue valendo.
+// Sem data de emissão não dá pra decidir: mantém o comportamento anterior.
+export function aplicarVigenciaNoGrupo(entradas = [], dataIso = '') {
+  const comVigencia = (entradas || []).filter((e) => e?.vigenciaInicio || e?.vigenciaFim);
+  if (!comVigencia.length) return { entradas, porVigencia: false };
+  if (!dataIso) return { entradas, porVigencia: false };
+
+  const semVigencia = entradas.filter((e) => !(e?.vigenciaInicio || e?.vigenciaFim));
+  const emVigor = comVigencia.filter((e) => (
+    (!e.vigenciaInicio || dataIso >= e.vigenciaInicio) && (!e.vigenciaFim || dataIso <= e.vigenciaFim)
+  ));
+  if (!emVigor.length) return { entradas: semVigencia, porVigencia: false };
+
+  const maisRecente = emVigor.reduce((max, e) => ((e.vigenciaInicio || '') > max ? (e.vigenciaInicio || '') : max), '');
+  const vigentes = emVigor.filter((e) => (e.vigenciaInicio || '') === maisRecente);
+  const alternativasComuns = semVigencia.filter((e) => e.tabelaAlternativaDe);
+  return { entradas: [...vigentes, ...alternativasComuns], porVigencia: true };
+}
+
 export function expandirTabelasAlternativasOficiais(transportadoras = []) {
   const expandido = [];
   (transportadoras || []).forEach((transportadora) => {
@@ -571,12 +721,15 @@ export function expandirTabelasAlternativasOficiais(transportadoras = []) {
     });
 
     grupos.forEach((grupo) => {
+      const vigencia = vigenciaDoGrupoTransportadora(transportadora, grupo);
       expandido.push({
         ...transportadora,
         id: `${idPrincipal}::alt::${grupo}`,
         negociacaoId: `${idPrincipal}::alt::${grupo}`,
         tabelaAlternativaDe: idPrincipal,
         varianteTabela: grupo,
+        vigenciaInicio: vigencia.inicio,
+        vigenciaFim: vigencia.fim,
         origens: (transportadora.origens || []).map((origem) => filtrarOrigemPorGrupoAlternativo(origem, grupo)),
       });
     });
@@ -610,6 +763,13 @@ function routeKeysRegistros(registros = []) {
       pick(cte, ['cidade_origem', 'cidadeOrigem', 'origem']),
       origem,
     ).forEach((valor) => origensBusca.add(valor));
+    // Tabela HUB: CT-e emitido numa cidade de emissão de um HUB também precisa
+    // das rotas do HUB (cadastradas com o IBGE da cidade do HUB).
+    const cidadeCte = pick(cte, ['cidade_origem', 'cidadeOrigem', 'origem']);
+    (_cacheOrigensHub.lista || []).forEach((hub) => {
+      if (!cidadeEmissaoHubBate(hub.hubCidadesEmissao, cidadeCte, origem)) return;
+      (hub.ibgesOrigem || []).forEach((valor) => origensBusca.add(valor));
+    });
 
     origensBusca.forEach((ibgeOrigemBusca) => {
       keys.add(`${ibgeOrigemBusca}-${destino}`);
@@ -624,6 +784,8 @@ function routeKeysRegistros(registros = []) {
 }
 
 async function carregarBaseFreteParaRegistros(registros = [], onProgress, transportadorasAlvo = [], mapaVinculos = null) {
+  await precarregarRaizesAdicionaisAuditoria();
+  await precarregarOrigensHubAuditoria();
   const routeKeys = routeKeysRegistros(registros);
   if (routeKeys.length > 0 && routeKeys.length <= 2500 && !(transportadorasAlvo || []).length) {
     onProgress?.({ etapa: 'carregando_tabelas_rotas', carregados: 0, total: routeKeys.length });
@@ -635,11 +797,27 @@ async function carregarBaseFreteParaRegistros(registros = [], onProgress, transp
     // trazer concorrentes e deixar de fora justamente a transportadora do CT-e
     // (especialmente quando a origem real e liberada por equivalencia). Nesse
     // caso seguimos para a busca por transportadora/base completa.
-    const cobreTransportadorasDosCtes = baseRotas.length > 0 && (registros || []).every((cte) => {
+    // Achar a transportadora tambem nao basta: se outro CT-e do lote trouxe rota
+    // da mesma transportadora, os CT-es cuja rota NAO veio na consulta enxuta
+    // caiam em SEM_ROTA — e o resultado passava a depender de quais CT-es foram
+    // recalculados juntos (fatura inteira x so os "sem calculo"). Exige que cada
+    // CT-e (em alguma de suas variantes, ex.: endereco corrigido) tenha tabela e
+    // rota na base carregada; senao usa a busca completa por transportadora.
+    const chaveCobertura = (cte) => onlyDigits(pick(cte, ['chave_cte', 'chaveCte', 'chave'])) || onlyDigits(pick(cte, ['numero_cte', 'numeroCte', 'cte', 'nro_cte'])) || String(pick(cte, ['id']) || '');
+    const porCte = new Map();
+    (registros || []).forEach((cte) => {
+      const chave = chaveCobertura(cte);
+      const variantes = porCte.get(chave) || [];
+      variantes.push(cte);
+      porCte.set(chave, variantes);
+    });
+    const cobreTransportadorasDosCtes = baseRotas.length > 0 && [...porCte.values()].every((variantes) => variantes.some((cte) => {
       const nome = nomeTransportadoraCte(cte, mapaVinculos);
       const cnpj = cnpjTransportadoraCte(cte);
-      return localizarTransportadoras(baseRotas, nome, cnpj).length > 0;
-    });
+      if (!localizarTransportadoras(baseRotas, nome, cnpj).length) return false;
+      const achou = localizarTabelaAuditoria(baseRotas, cte, mapaVinculos, '', { ignorarCubagem: true });
+      return !['SEM_TABELA', 'SEM_ORIGEM', 'SEM_ROTA'].includes(achou.status);
+    }));
     if (cobreTransportadorasDosCtes) return baseRotas;
   }
 
@@ -654,17 +832,41 @@ async function carregarBaseFreteParaRegistros(registros = [], onProgress, transp
   // no fallback de baixar a base inteira (~1,8 milhao de rotas) mesmo quando so
   // precisavam de um punhado de transportadoras especificas.
   if (nomes.length > 0 && nomes.length <= 40) {
-    const cacheKey = nomes.map((nome) => normalizeTransportadoraCompare(nome)).sort().join('|');
-    if (!_cacheBaseFretePorTransportadora.has(cacheKey)) {
+    // So os destinos dos CT-es (e as origens deles: ha rota cadastrada no sentido inverso). Se algum CT-e nao tem
+    // IBGE de destino, carrega a malha inteira como antes (o casamento dele pode depender de rota sem filtro).
+    const ibgesCtes = new Set();
+    let todosComDestino = (registros || []).length > 0;
+    (registros || []).forEach((cte) => {
+      const destino = pickDigits(cte, ['ibge_destino', 'ibgeDestino', 'codigo_ibge_destino']);
+      const destinoCorrigido = pickDigits(cte, ['ibge_corrigido_destino']);
+      const origem = pickDigits(cte, ['ibge_origem', 'ibgeOrigem']);
+      const origemCorrigida = pickDigits(cte, ['ibge_corrigido_origem']);
+      if (!destino && !destinoCorrigido) todosComDestino = false;
+      [destino, destinoCorrigido, origem, origemCorrigida].forEach((v) => { if (v && v.length === 7) ibgesCtes.add(v); });
+    });
+    const ibgesDestino = todosComDestino && ibgesCtes.size <= 600 ? [...ibgesCtes].sort() : null;
+    const cacheKey = nomes.map((nome) => normalizeTransportadoraCompare(nome)).sort().join('|')
+      + (ibgesDestino ? `#${ibgesDestino.join(',')}` : '');
+    // Guarda a PROMESSA (nao so o resultado): transportadora grande (ex.: FL Brasil, ~530 mil rotas) leva
+    // minutos para baixar; sem isso, cada bloco/chamada simultanea comecava outro download do zero e nenhum
+    // terminava (o robo travou assim em 23-25/11/2026). Expira em 30 min para pegar tabela republicada.
+    const entrada = _cacheBaseFretePorTransportadora.get(cacheKey);
+    if (!entrada || Date.now() - entrada.ts > CACHE_BASE_TRANSPORTADORA_MS) {
       onProgress?.({ etapa: 'carregando_tabelas_transportadora', carregados: 0, total: nomes.length });
       const cnpjs = (registros || []).map(cnpjTransportadoraCte).filter(Boolean);
-      const base = expandirTabelasAlternativasOficiais(normalizarTransportadoras(await carregarBaseTransportadorasDb(nomes, { cnpjs })));
       // Sem tabela para a transportadora (nem por nome nem por CNPJ): nao adianta
       // baixar a base inteira (~1M linhas) para uma fatura de poucos CT-es — o
       // resultado seria o mesmo "sem tabela", so que minutos depois.
-      _cacheBaseFretePorTransportadora.set(cacheKey, base);
+      const promessa = carregarBaseTransportadorasDb(nomes, { cnpjs, ibgesDestino })
+        .then((linhas) => expandirTabelasAlternativasOficiais(normalizarTransportadoras(linhas)));
+      // Com o filtro por destino cada lote gera uma chave: guarda so as mais recentes.
+      if (_cacheBaseFretePorTransportadora.size >= 40) _cacheBaseFretePorTransportadora.delete(_cacheBaseFretePorTransportadora.keys().next().value);
+      _cacheBaseFretePorTransportadora.set(cacheKey, { ts: Date.now(), promessa });
+      promessa.catch(() => {
+        if (_cacheBaseFretePorTransportadora.get(cacheKey)?.promessa === promessa) _cacheBaseFretePorTransportadora.delete(cacheKey);
+      });
     }
-    return _cacheBaseFretePorTransportadora.get(cacheKey);
+    return _cacheBaseFretePorTransportadora.get(cacheKey).promessa;
   }
 
   onProgress?.({ etapa: 'carregando_tabelas', carregados: 0, total: registros.length });
@@ -677,7 +879,9 @@ async function carregarBaseFreteParaRegistros(registros = [], onProgress, transp
 function localizarTransportadoras(transportadoras = [], nomeCte = '', cnpjCte = '') {
   const raizCte = obterRaizCnpj(cnpjCte);
   if (raizCte) {
-    const porCnpj = transportadoras.filter((item) => item.__cnpjRaiz === raizCte);
+    const porCnpj = transportadoras.filter((item) => item.__cnpjRaiz === raizCte
+      || (item.__cnpjRaizesOrigens || []).includes(raizCte)
+      || (item.raizesAdicionais || []).includes(raizCte));
     if (porCnpj.length) return porCnpj;
   }
 
@@ -884,6 +1088,563 @@ function inverterOrigemDestinoCte(cte = {}) {
   };
 }
 
+// Transportadoras marcadas "opera lotação" no cadastro (mesmo sem tabela vigente). Coluna ausente = sem marcadas.
+async function carregarNomesOperaLotacao(supabase) {
+  const { data, error } = await supabase.from('transportadoras').select('nome').eq('opera_lotacao', true);
+  if (error) return [];
+  return (data || []).map((t) => t.nome).filter(Boolean);
+}
+
+function transportadoraOperaLotacao(cte, contexto, mapaVinculos) {
+  const marcadas = contexto?.nomesOperaLotacao;
+  if (!marcadas?.length) return false;
+  const nomeBruto = pick(cte, ['transportadora', 'nome_transportadora', 'transportadora_realizada', 'transportador']);
+  const nomes = [nomeBruto, aplicarVinculoTransportadora(nomeBruto, mapaVinculos)].filter(Boolean);
+  return marcadas.some((marcada) => nomes.some((nome) => marcada === nome || nomeCompativel(marcada, nome)));
+}
+
+async function carregarContextoLotacaoAuditoria(supabase, mapaVinculos = null) {
+  const { data: tabelasDb, error: tabelasError } = await supabase
+    .from('lotacao_tabelas')
+    .select('id,nome,nome_normalizado,fontes_valor')
+    .eq('tipo', 'TRANSPORTADORA');
+  if (tabelasError) return { tabelas: [], origensFracionadoPorNome: new Map() };
+
+  const tabelasValidas = (tabelasDb || []).filter((tabela) => tabela.fontes_valor?.__governanca?.validado === true);
+  const ids = tabelasValidas.map((tabela) => tabela.id);
+  const rotas = [];
+  for (let inicio = 0; inicio < ids.length; inicio += 100) {
+    const loteIds = ids.slice(inicio, inicio + 100);
+    let pagina = 0;
+    while (loteIds.length) {
+      const { data, error } = await supabase
+        .from('lotacao_rotas')
+        .select('id,tabela_id,origem,uf_origem,destino,uf_destino,tipo_veiculo,valor,pedagio,prazo')
+        .in('tabela_id', loteIds)
+        .range(pagina * PAGE_SIZE, (pagina + 1) * PAGE_SIZE - 1);
+      if (error || !data?.length) break;
+      rotas.push(...data);
+      if (data.length < PAGE_SIZE) break;
+      pagina += 1;
+    }
+  }
+
+  const [{ data: transportadorasDb }, { data: origensDb }] = await Promise.all([
+    supabase.from('transportadoras').select('id,nome'),
+    supabase.from('origens').select('transportadora_id'),
+  ]);
+  const contagemPorId = new Map();
+  (origensDb || []).forEach((origem) => contagemPorId.set(origem.transportadora_id, (contagemPorId.get(origem.transportadora_id) || 0) + 1));
+  const origensFracionadoPorNome = new Map((transportadorasDb || []).map((transportadora) => [
+    normalizeTransportadoraCompare(transportadora.nome),
+    contagemPorId.get(transportadora.id) || 0,
+  ]));
+  const rotasPorTabela = new Map();
+  rotas.forEach((rota) => {
+    const lista = rotasPorTabela.get(rota.tabela_id) || [];
+    lista.push(rota);
+    rotasPorTabela.set(rota.tabela_id, lista);
+  });
+
+  return {
+    tabelas: tabelasValidas.map((tabela) => ({ ...tabela, rotas: rotasPorTabela.get(tabela.id) || [] })),
+    origensFracionadoPorNome,
+    mapaVinculos,
+    nomesOperaLotacao: await carregarNomesOperaLotacao(supabase),
+    fluxo: await carregarFluxoLotacaoAuditoria(supabase),
+    transgp: await carregarTransgpAuditoria(supabase),
+  };
+}
+
+// ─── Auditoria da TransGP (API do painel deles, sincronizada em transgp_auditoria_ctes) ───────
+// A TransGP audita cada DIST contra o frete contratado. CT-e que aparece lá (pela chave) segue a
+// decisão deles só quando ela é final: liberado_pagamento => vale o que cobrou; REPROVADO => não pagar.
+// DIVERGENTE fica com o motor normal (fluxo/saldo da DIST): na API real a divergência vem muito de CT-e
+// anexado em duas DISTs, e o valor deles é "aguardando análise", não decisão.
+// Demais situações (AGUARDANDO_CTE, CTE_SEM_VALOR, SEM_FRETE_CONTRATADO...) também seguem o motor normal.
+let _cacheTransgp = { em: 0, dados: null };
+
+async function carregarTransgpAuditoria(supabase) {
+  if (_cacheTransgp.dados && Date.now() - _cacheTransgp.em < 5 * 60 * 1000) return _cacheTransgp.dados;
+  const porChave = new Map();
+  for (let pagina = 0; ; pagina += 1) {
+    const { data, error } = await supabase
+      .from('transgp_auditoria_ctes')
+      .select('chave_cte,numero_cte,valor_cte,dist,transportadora,origem,destinos,frete_contratado,pedagio,total_contratado,qtd_ctes,cte_total,diferenca_total,situacao,liberado_pagamento,liberado_em,decisao_auditoria,sincronizado_em')
+      .range(pagina * PAGE_SIZE, (pagina + 1) * PAGE_SIZE - 1);
+    if (error) return { porChave }; // tabela ainda nao criada: segue sem TransGP
+    (data || []).forEach((row) => porChave.set(String(row.chave_cte), row));
+    if ((data || []).length < PAGE_SIZE) break;
+  }
+  _cacheTransgp = { em: Date.now(), dados: { porChave } };
+  return _cacheTransgp.dados;
+}
+
+const SITUACOES_TRANSGP_DECIDIDAS = ['AUTORIZADO_AUTOMATICO', 'AUTORIZADO_AUDITORIA', 'REPROVADO'];
+
+export function calcularCtePelaTransgp(cte = {}, contexto = null) {
+  const mapa = contexto?.transgp?.porChave;
+  if (!mapa?.size) return null;
+  const chave = pickDigits(cte, ['chave_cte', 'chaveCte', 'chave'], 0);
+  const linha = chave.length === 44 ? mapa.get(chave) : null;
+  if (!linha) return null;
+  const situacao = String(linha.situacao || '').toUpperCase();
+  const liberado = linha.liberado_pagamento === true;
+  if (!liberado && !SITUACOES_TRANSGP_DECIDIDAS.includes(situacao)) return null;
+  const valorCte = toNumber(pick(cte, ['valor_cte', 'valorCte', 'valor_frete', 'frete']));
+  if (!(valorCte > 0)) return null;
+  const valorCalculado = liberado || situacao.startsWith('AUTORIZADO') ? valorCte : 0; // REPROVADO = nao pagar
+  const decisao = linha.decisao_auditoria;
+  const base = montarResultadoBase(cte, 'CALCULADO', '', {
+    transportadora_tabela: linha.transportadora || '',
+    tipo_calculo: 'LOTACAO',
+    detalhes_calculo: {
+      modalidade: 'LOTACAO',
+      motor: 'transgp_api',
+      dist: linha.dist,
+      origem_cidade: linha.origem,
+      destino_cidade: linha.destinos,
+      transgp_situacao: situacao,
+      transgp_liberado_pagamento: liberado,
+      transgp_liberado_em: linha.liberado_em || null,
+      transgp_decisao_auditoria: decisao ?? null,
+      transgp_sincronizado_em: linha.sincronizado_em || null,
+      frete_viagem: toNumber(linha.frete_contratado),
+      pedagio: toNumber(linha.pedagio),
+      valor_autorizado_viagem: toNumber(linha.total_contratado),
+      ctes_viagem_qtd: toNumber(linha.qtd_ctes),
+      valor_cobrado_viagem: toNumber(linha.cte_total),
+      diferenca_viagem: toNumber(linha.diferenca_total),
+      observacao_lotacao: valorCalculado > 0
+        ? `Liberado para pagamento pela auditoria da TransGP (DIST ${linha.dist}, ${situacao}).`
+        : `Reprovado pela auditoria da TransGP (DIST ${linha.dist}): nao pagar.`,
+    },
+  });
+  // Calculado 0 ficaria "sem calculo": 0,01 para o CT-e aparecer como divergente integral (igual ao fluxo).
+  const valorFinal = valorCalculado > 0 ? valorCalculado : 0.01;
+  const diferenca = base.valor_cte - valorFinal;
+  return {
+    ...base,
+    valor_calculado: valorFinal,
+    diferenca,
+    diferenca_abs: Math.abs(diferenca),
+    percentual_diferenca: (diferenca / valorFinal) * 100,
+  };
+}
+
+// ─── Fluxo de lotação (lotacao_cargas) ─────────────────────────────────────
+// Viagens da operação (planilha "FLUXO CARGA LOTAÇÃO" / Lotação nativa) com os
+// CT-es emitidos e o frete combinado com a transportadora. Quando a rota não
+// está na tabela de lotação (ou a transportadora nem tem tabela — transferência
+// spot), o valor combinado da viagem é o que audita o CT-e. Uma viagem (DIST) pode
+// ter vários CT-es (às vezes em faturas diferentes): funciona como saldo — na ordem
+// de emissão, cada CT-e consome o que cobrou até o saldo acabar; o que passar vira
+// excedente daquele CT-e (vai para aprovação). Excedente aprovado pela operação
+// (lotacao_solicitacoes) aumenta o saldo da viagem.
+let _cacheFluxoLotacao = { em: 0, dados: null };
+// Mesmo criterio da Auditoria de Lotacao (totalAdicionalAutorizadoCarga em lotacaoFluxoCargas.js).
+const STATUS_ADICIONAL_APROVADO = ['APROVADO', 'APROVADO_OPERACAO'];
+
+async function carregarFluxoLotacaoAuditoria(supabase) {
+  if (_cacheFluxoLotacao.dados && Date.now() - _cacheFluxoLotacao.em < 5 * 60 * 1000) return _cacheFluxoLotacao.dados;
+  const cargas = [];
+  for (let pagina = 0; ; pagina += 1) {
+    const { data, error } = await supabase
+      .from('lotacao_cargas')
+      .select('id,dist,cte,transportadora,origem,uf_origem,destino,uf_destino,tipo_veiculo,frete_transp,pedagio,status,coleta_planejada,coleta_realizada,emissao_nf')
+      .range(pagina * PAGE_SIZE, (pagina + 1) * PAGE_SIZE - 1);
+    if (error) return { porNumeroCte: new Map(), adicionaisPorDist: new Map() };
+    cargas.push(...(data || []));
+    if ((data || []).length < PAGE_SIZE) break;
+  }
+  const adicionaisPorDist = new Map();
+  const { data: solicitacoes } = await supabase
+    .from('lotacao_solicitacoes')
+    .select('tipo,dist_key,dist,status,valor_adicional,valor_lancado,excedente')
+    .in('status', STATUS_ADICIONAL_APROVADO);
+  (solicitacoes || []).forEach((s) => {
+    const dist = normalizeText(s.dist_key || s.dist);
+    const valor = s.tipo === 'CUSTO_ADICIONAL'
+      ? (toNumber(s.valor_adicional) || toNumber(s.valor_lancado))
+      : toNumber(s.valor_adicional ?? s.excedente);
+    if (dist && valor > 0) adicionaisPorDist.set(dist, (adicionaisPorDist.get(dist) || 0) + valor);
+  });
+  const porNumeroCte = new Map();
+  const porId = new Map();
+  cargas.forEach((carga) => {
+    if (/CANCEL/i.test(String(carga.status || ''))) return;
+    const numeros = [...new Set(String(carga.cte || '').split(/[^0-9]+/).filter(Boolean).map((n) => String(Number(n))))];
+    const item = { ...carga, numerosCte: numeros };
+    porId.set(String(carga.id), item);
+    // Viagem sem frete no fluxo só vale pelo vínculo da Operação (que valida o valor na resposta).
+    if (toNumber(carga.frete_transp) > 0) numeros.forEach((numero) => porNumeroCte.set(numero, [...(porNumeroCte.get(numero) || []), item]));
+  });
+  // Questionamento respondido pela Operação (ela escolhe a DIST/viagem do CT-e): vale como vínculo do CT-e à viagem.
+  // O fluxo é reimportado e a viagem ganha outro id: sem o id, casa pela DIST (única no fluxo).
+  const porDist = new Map();
+  porId.forEach((carga) => {
+    const dist = normalizeText(carga.dist);
+    if (dist) porDist.set(dist, porDist.has(dist) ? null : carga);
+  });
+  const cargaPorChaveCte = new Map();
+  const { data: respostas } = await supabase
+    .from('audit_solicitacoes_informacao')
+    .select('chave_informada,carga_id,dist,status,resposta,resposta_operacao,justificativa_operacao,respondido_por_nome')
+    .in('status', ['RESPONDIDO_OPERACAO', 'FINALIZADO', 'TRATADO'])
+    .neq('carga_id', '');
+  (respostas || []).forEach((r) => {
+    const chave = onlyDigits(r.chave_informada);
+    const carga = porId.get(String(r.carga_id)) || porDist.get(normalizeText(r.dist));
+    if (chave.length === 44 && carga) {
+      cargaPorChaveCte.set(chave, {
+        ...carga,
+        respostaOperacao: [r.resposta_operacao || r.resposta, r.justificativa_operacao].filter(Boolean).join(' | '),
+        respondidoPor: r.respondido_por_nome || '',
+      });
+    }
+  });
+  const nomesTransportadoras = [...new Set(cargas.map((c) => String(c.transportadora || '').trim()).filter(Boolean))];
+  const dados = { porNumeroCte, adicionaisPorDist, cargaPorChaveCte, nomesTransportadoras };
+  _cacheFluxoLotacao = { em: Date.now(), dados };
+  return dados;
+}
+
+// Nome curto do fluxo ("TRANSGP", "1500", "CLC", "TRANSGP/SCAPINI") contra o nome do CT-e
+// (bruto e pelo vínculo de Ferramentas): igualdade/contém como nas tabelas ou palavra inteira.
+function transportadoraDoFluxoCompativel(nomeFluxo, nomesCte = []) {
+  const partes = String(nomeFluxo || '').split(/[/()]/).map((p) => normalizeTransportadoraCompare(p)).filter((p) => p.length >= 3);
+  return partes.some((parte) => nomesCte.some((nome) => {
+    const cte = normalizeTransportadoraCompare(nome);
+    if (!cte) return false;
+    return nomeCompativel(parte, nome) || ` ${cte} `.includes(` ${parte} `) || cte.replace(/\s+/g, '').startsWith(parte.replace(/\s+/g, ''));
+  }));
+}
+
+const raizDaChaveCte = (cte = {}) => {
+  const chave = pickDigits(cte, ['chave_cte', 'chaveCte', 'chave'], 0);
+  return chave.length === 44 ? chave.slice(6, 14) : '';
+};
+const numeroDoCte = (cte = {}) => {
+  const numero = pickDigits(cte, ['numero_cte', 'numeroCte', 'cte', 'nro_cte'], 0);
+  if (numero) return String(Number(numero));
+  const chave = pickDigits(cte, ['chave_cte', 'chaveCte', 'chave'], 0);
+  return chave.length === 44 ? String(Number(chave.slice(25, 34))) : '';
+};
+
+// Viagem do fluxo deste CT-e: mesmo numero de CT-e, transportadora compativel, data
+// proxima da emissao (numero de CT-e repete entre transportadoras/series). Mais de
+// uma viagem possivel e nenhuma bate origem/destino: nao chuta.
+function localizarViagemFluxoLotacao(cte = {}, contexto = null, mapaVinculos = null) {
+  const fluxo = contexto?.fluxo;
+  const numero = numeroDoCte(cte);
+  if (!fluxo?.porNumeroCte?.size || !numero) return null;
+  const vinculadaPelaOperacao = fluxo.cargaPorChaveCte?.get(pickDigits(cte, ['chave_cte', 'chaveCte', 'chave'], 0));
+  if (vinculadaPelaOperacao) {
+    return vinculadaPelaOperacao.numerosCte.includes(numero)
+      ? vinculadaPelaOperacao
+      : { ...vinculadaPelaOperacao, numerosCte: [...vinculadaPelaOperacao.numerosCte, numero] };
+  }
+  const nomeBruto = pick(cte, ['transportadora', 'nome_transportadora', 'transportadora_realizada', 'transportador']);
+  const nomes = [nomeBruto, aplicarVinculoTransportadora(nomeBruto, mapaVinculos)].filter(Boolean);
+  const emissao = dataEmissaoIsoCte(cte);
+  const dias = (a, b) => Math.abs(new Date(a).getTime() - new Date(b).getTime()) / 86400000;
+  let candidatas = (fluxo.porNumeroCte.get(numero) || []).filter((carga) => transportadoraDoFluxoCompativel(carga.transportadora, nomes));
+  candidatas = candidatas.filter((carga) => {
+    const dataCarga = String(carga.emissao_nf || carga.coleta_realizada || carga.coleta_planejada || '').slice(0, 10);
+    return !emissao || !dataCarga || dias(emissao, dataCarga) <= 20;
+  });
+  const distintas = [...new Map(candidatas.map((c) => [c.id, c])).values()];
+  if (distintas.length <= 1) return distintas[0] || null;
+  const origem = normalizeCompare(pick(cte, ['cidade_origem', 'cidadeOrigem', 'origem']));
+  const destino = normalizeCompare(pick(cte, ['cidade_destino', 'cidadeDestino', 'destino']));
+  const porRota = distintas.filter((c) => normalizeCompare(c.destino) === destino || normalizeCompare(c.origem) === origem);
+  return porRota.length === 1 ? porRota[0] : null;
+}
+
+// Antes do calculo: carrega valor cobrado e emissao dos outros CT-es de cada viagem (para o saldo).
+async function prepararFluxoLotacaoParaCtes(supabase, contexto = null, ctes = [], mapaVinculos = null) {
+  if (!contexto?.fluxo?.porNumeroCte?.size) return;
+  const valores = contexto.valoresCteFluxo || new Map();
+  const pendentes = new Map();
+  (ctes || []).forEach((cte) => {
+    const raiz = raizDaChaveCte(cte);
+    const numero = numeroDoCte(cte);
+    if (raiz && numero) valores.set(`${raiz}|${numero}`, { valor: toNumber(pick(cte, ['valor_cte', 'valorCte', 'valor_frete', 'frete'])), emissao: dataEmissaoIsoCte(cte) });
+  });
+  (ctes || []).forEach((cte) => {
+    const raiz = raizDaChaveCte(cte);
+    const viagem = raiz ? localizarViagemFluxoLotacao(cte, contexto, mapaVinculos) : null;
+    (viagem?.numerosCte || []).forEach((numero) => {
+      if (!valores.has(`${raiz}|${numero}`)) pendentes.set(`${raiz}|${numero}`, { raiz, numero });
+    });
+  });
+  const numeros = [...new Set([...pendentes.values()].map((p) => p.numero))];
+  for (let inicio = 0; inicio < numeros.length; inicio += 200) {
+    const { data, error } = await supabase.from(TABELA_CTES).select('chave_cte,numero_cte,valor_cte,data_emissao').in('numero_cte', numeros.slice(inicio, inicio + 200));
+    if (error) break;
+    (data || []).forEach((row) => {
+      const chave = onlyDigits(row.chave_cte);
+      if (chave.length !== 44) return;
+      const chaveMapa = `${chave.slice(6, 14)}|${String(Number(onlyDigits(row.numero_cte)))}`;
+      if (pendentes.has(chaveMapa)) valores.set(chaveMapa, { valor: toNumber(row.valor_cte), emissao: dataEmissaoIsoCte(row) });
+    });
+  }
+  contexto.valoresCteFluxo = valores;
+}
+
+export function calcularCtePeloFluxoLotacao(cte = {}, contexto = null, mapaVinculos = null) {
+  const viagem = localizarViagemFluxoLotacao(cte, contexto, mapaVinculos);
+  if (!viagem) return null;
+  if (!(toNumber(viagem.frete_transp) > 0)) return calcularCteValidadoPelaOperacao(cte, viagem);
+  const raiz = raizDaChaveCte(cte);
+  const numero = numeroDoCte(cte);
+  const valorCte = toNumber(pick(cte, ['valor_cte', 'valorCte', 'valor_frete', 'frete']));
+  const emissaoCte = dataEmissaoIsoCte(cte);
+  // CT-es da viagem ja emitidos (os que ainda nao estao na base nao consumiram saldo).
+  const ctesViagem = viagem.numerosCte
+    .map((n) => (n === numero ? { numero: n, valor: valorCte, emissao: emissaoCte } : { numero: n, ...(contexto.valoresCteFluxo?.get(`${raiz}|${n}`) || {}) }))
+    .filter((item) => item.valor !== undefined);
+  const adicionais = toNumber(contexto.fluxo.adicionaisPorDist.get(normalizeText(viagem.dist)));
+  const pedagio = toNumber(viagem.pedagio);
+  let autorizado = toNumber(viagem.frete_transp) + adicionais;
+  const cobradoViagem = ctesViagem.reduce((acc, item) => acc + toNumber(item.valor), 0);
+  // O frete do fluxo vem sem pedágio; viagem que cobrou o pedágio junto não é cobrança a maior.
+  const pedagioIncluido = pedagio > 0 && cobradoViagem > autorizado + 0.01 && cobradoViagem <= autorizado + pedagio + 0.5;
+  if (pedagioIncluido) autorizado += pedagio;
+  // Saldo: na ordem de emissao (empate pelo numero), cada CT-e anterior consome o que cobrou.
+  const ordenados = ctesViagem.slice().sort((a, b) => String(a.emissao || '').localeCompare(String(b.emissao || '')) || Number(a.numero) - Number(b.numero));
+  let saldo = autorizado;
+  for (const item of ordenados) {
+    if (item.numero === numero) break;
+    saldo -= Math.min(toNumber(item.valor), Math.max(saldo, 0));
+  }
+  const saldoAntes = Math.max(Number(saldo.toFixed(2)), 0);
+  const valorCalculado = Number(Math.min(valorCte, saldoAntes).toFixed(2));
+  const excedente = Number((valorCte - valorCalculado).toFixed(2));
+  if (!(valorCalculado > 0) && !(excedente > 0)) return null;
+  const base = montarResultadoBase(cte, 'CALCULADO', '', {
+    transportadora_tabela: viagem.transportadora,
+    tipo_calculo: 'LOTACAO',
+    detalhes_calculo: {
+      modalidade: 'LOTACAO',
+      motor: 'fluxo_lotacao',
+      dist: viagem.dist,
+      carga_id: viagem.id,
+      origem_cidade: viagem.origem,
+      destino_cidade: viagem.destino,
+      tipo_veiculo: viagem.tipo_veiculo,
+      frete_viagem: toNumber(viagem.frete_transp),
+      adicionais_aprovados: adicionais,
+      pedagio,
+      pedagio_incluido: pedagioIncluido,
+      valor_autorizado_viagem: autorizado,
+      ctes_viagem: viagem.numerosCte,
+      ctes_viagem_emitidos: ordenados.map((item) => ({ numero: item.numero, valor: item.valor, emissao: item.emissao || null })),
+      valor_cobrado_viagem: Number(cobradoViagem.toFixed(2)),
+      saldo_antes_deste_cte: saldoAntes,
+      excedente_viagem: excedente,
+      observacao_lotacao: excedente > 0
+        ? `CT-e passa ${excedente.toFixed(2)} do saldo da viagem ${viagem.dist}: enviar o excedente para aprovacao.`
+        : '',
+    },
+  });
+  // Saldo zerado (viagem ja consumida por outros CT-es): calculado 0 ficaria "sem calculo";
+  // o valor auditado e 0,01 para o CT-e aparecer como divergente (excedente integral).
+  const valorFinal = valorCalculado > 0 ? valorCalculado : 0.01;
+  const diferenca = base.valor_cte - valorFinal;
+  return {
+    ...base,
+    valor_calculado: valorFinal,
+    diferenca,
+    diferenca_abs: Math.abs(diferenca),
+    percentual_diferenca: (diferenca / valorFinal) * 100,
+  };
+}
+
+// A Operação respondeu o questionamento escolhendo a DIST e justificando o valor, mas a viagem está sem
+// frete no fluxo: a resposta é a aprovação — o CT-e vale o que cobrou (resposta registrada no detalhe).
+function calcularCteValidadoPelaOperacao(cte = {}, viagem = {}) {
+  if (!viagem.respostaOperacao) return null;
+  const valorCte = toNumber(pick(cte, ['valor_cte', 'valorCte', 'valor_frete', 'frete']));
+  if (!(valorCte > 0)) return null;
+  const base = montarResultadoBase(cte, 'CALCULADO', '', {
+    transportadora_tabela: viagem.transportadora,
+    tipo_calculo: 'LOTACAO',
+    detalhes_calculo: {
+      modalidade: 'LOTACAO',
+      motor: 'resposta_operacao_lotacao',
+      dist: viagem.dist,
+      carga_id: viagem.id,
+      origem_cidade: viagem.origem,
+      destino_cidade: viagem.destino,
+      tipo_veiculo: viagem.tipo_veiculo,
+      resposta_operacao: viagem.respostaOperacao,
+      respondido_por: viagem.respondidoPor,
+      observacao_lotacao: `Valor validado pela Operação na resposta do questionamento (viagem ${viagem.dist} sem frete no fluxo).`,
+    },
+  });
+  return { ...base, valor_calculado: valorCte, diferenca: 0, diferenca_abs: 0, percentual_diferenca: 0 };
+}
+
+// CHAVE DA REGRA DE LOTAÇÃO (26/11/2026): as tabelas de lotação ainda não estão 100% atualizadas, então
+// a lotação é auditada SÓ pela DIST do fluxo. Ordem com false: TransGP → DIST do fluxo → fracionado →
+// SEM_DIST_LOTACAO (pede a viagem para a Operação). Quando as tabelas estiverem atualizadas, voltar para
+// true: TransGP → tabela de lotação → fracionado → DIST do fluxo (opera lotação: DIST antes da tabela).
+const USAR_TABELA_LOTACAO = false;
+
+// Só DIST: a tabela de lotação não calcula; ela serve apenas para reconhecer que o CT-e é de lotação
+// (sem DIST, vai para a Operação em vez de ficar como "sem tabela").
+function calcularLotacaoSoPelaDist(cte, contexto, mapaVinculos, calcularFracionado, b2c) {
+  const pelaDist = calcularCtePeloFluxoLotacao(cte, contexto, mapaVinculos);
+  if (pelaDist) return pelaDist;
+  const resultado = calcularFracionado();
+  if (toNumber(resultado?.valor_calculado) > 0) return resultado;
+  if (b2c) return resultado;
+  const temTabelaLotacao = Boolean(localizarTabelaLotacaoContexto(cte, contexto, mapaVinculos));
+  return cteDeLotacao(cte, contexto, mapaVinculos, temTabelaLotacao, resultado) ? marcarSemDistLotacao(resultado) : resultado;
+}
+
+// Tabela de lotação primeiro; depois o fracionado. Se nenhum dos dois calculou
+// (rota fora da tabela de lotação, transportadora sem tabela, origem/rota fora do
+// fracionado), usa o valor combinado da viagem no fluxo de lotação.
+// (Com USAR_TABELA_LOTACAO = false, vale calcularLotacaoSoPelaDist.)
+function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
+  // CT-e auditado pela TransGP (achado pela chave na API deles) segue a decisão de lá.
+  const pelaTransgp = calcularCtePelaTransgp(cte, contexto);
+  if (pelaTransgp) return pelaTransgp;
+  // B2C nunca é lotação (envios B2C são manuais, fora do fluxo): sem tabela/fluxo de lotação e sem
+  // questionamento/autorização para a Operação Lotação. Sem cálculo, fica na auditoria para revisar.
+  // Exceção: transportadora marcada "opera lotação" procura a DIST (tabela de lotação ou fluxo) pelo número do
+  // CT-e; sem DIST, o B2C segue o cálculo normal (fracionado), sem ir para a Operação.
+  const b2c = canalCategoria(pick(cte, ['canal', 'canal_original'])) === 'B2C';
+  const operaLotacao = transportadoraOperaLotacao(cte, contexto, mapaVinculos);
+  if (b2c && !operaLotacao) return calcularFracionado();
+  if (!USAR_TABELA_LOTACAO) return calcularLotacaoSoPelaDist(cte, contexto, mapaVinculos, calcularFracionado, b2c);
+  // Transportadora marcada "opera lotação" (ex.: Rodotista): primeiro a DIST da viagem no fluxo de lotação
+  // (pelo número do CT-e); só sem DIST vai para a tabela de lotação e depois para o fracionado.
+  if (operaLotacao) {
+    const pelaDist = calcularCtePeloFluxoLotacao(cte, contexto, mapaVinculos);
+    if (pelaDist) return pelaDist;
+  }
+  const porTabela = calcularCtePelaTabelaLotacao(cte, contexto, mapaVinculos);
+  if (porTabela && toNumber(porTabela.valor_calculado) > 0) return porTabela;
+  const resultado = porTabela || calcularFracionado();
+  if (toNumber(resultado?.valor_calculado) > 0) return resultado;
+  const peloFluxo = calcularCtePeloFluxoLotacao(cte, contexto, mapaVinculos);
+  if (peloFluxo) return peloFluxo;
+  return cteDeLotacao(cte, contexto, mapaVinculos, porTabela, resultado) ? marcarSemDistLotacao(resultado) : resultado;
+}
+
+// CT-e de lotação (não fracionado): transportadora com tabela de lotação, que aparece no fluxo, ou canal
+// de lotação. B2C nunca (ex.: TransGP/Movvi B2C não vão para a Operação Lotação). Sem DIST na tabela nem no fluxo, quem informa a viagem é a Operação.
+// Fora: INTERCOMPANY (transferência não tem DIST no fluxo) e transportadora com tabela fracionada cadastrada
+// (SEM_ORIGEM/SEM_ROTA: o fracionado achou a transportadora, o problema é a rota) — ex.: Brasil Web, S3 Cargo.
+function cteDeLotacao(cte, contexto, mapaVinculos, porTabela, resultado = null) {
+  const canal = canalCategoria(pick(cte, ['canal', 'canal_original']));
+  if (canal === 'INTERCOMPANY' || canal === 'B2C') return false;
+  if (porTabela) return true;
+  if (transportadoraOperaLotacao(cte, contexto, mapaVinculos)) return true;
+  if (['SEM_ORIGEM', 'SEM_ROTA'].includes(resultado?.status_calculo)) return false;
+  if (['LOTACAO', 'LOTAÇÃO'].includes(canal)) return true;
+  const nomeBruto = pick(cte, ['transportadora', 'nome_transportadora', 'transportadora_realizada', 'transportador']);
+  const nomes = [nomeBruto, aplicarVinculoTransportadora(nomeBruto, mapaVinculos)].filter(Boolean);
+  return (contexto?.fluxo?.nomesTransportadoras || []).some((nome) => transportadoraDoFluxoCompativel(nome, nomes));
+}
+
+function marcarSemDistLotacao(resultado = {}) {
+  return {
+    ...resultado,
+    status_calculo: 'SEM_DIST_LOTACAO',
+    motivo_sem_calculo: 'Lotacao: DIST nao localizada na tabela nem no fluxo de lotacao (pedir a viagem para a Operacao).',
+    detalhes_calculo: { ...(resultado.detalhes_calculo || {}), modalidade: 'LOTACAO', motivo_original: resultado.motivo_sem_calculo || '' },
+  };
+}
+
+function localizarTabelaLotacaoContexto(cte = {}, contexto = null, mapaVinculos = null) {
+  if (!contexto?.tabelas?.length) return null;
+  const nomeBruto = pick(cte, ['transportadora', 'nome_transportadora', 'transportadora_realizada', 'transportador']);
+  const nomeCanonico = aplicarVinculoTransportadora(nomeBruto, mapaVinculos) || nomeBruto;
+  const nomeNorm = normalizeTransportadoraCompare(nomeCanonico);
+  const tabela = contexto.tabelas.find((item) => nomeCompativel(item.nome, nomeCanonico));
+  if (!tabela) return null;
+
+  const totalOrigensFracionado = contexto.origensFracionadoPorNome.get(nomeNorm)
+    ?? contexto.origensFracionadoPorNome.get(normalizeTransportadoraCompare(tabela.nome))
+    ?? 0;
+  const canal = canalCategoria(pick(cte, ['canal', 'canal_original']));
+  if (canal === 'B2C') return null;
+  const somenteLotacao = totalOrigensFracionado === 0;
+  const canalLotacao = canal === 'INTERCOMPANY' || canal === 'LOTACAO' || canal === 'LOTAÇÃO';
+  if (!somenteLotacao && !canalLotacao) return null;
+  return { tabela, somenteLotacao, totalOrigensFracionado };
+}
+
+export function calcularCtePelaTabelaLotacao(cte = {}, contexto = null, mapaVinculos = null) {
+  const localizada = localizarTabelaLotacaoContexto(cte, contexto, mapaVinculos);
+  if (!localizada) return null;
+  const { tabela, somenteLotacao } = localizada;
+  const origem = normalizeCompare(pick(cte, ['cidade_origem', 'cidadeOrigem', 'origem']));
+  const destino = normalizeCompare(pick(cte, ['cidade_destino', 'cidadeDestino', 'destino']));
+  const ufOrigem = normalizeText(pick(cte, ['uf_origem', 'ufOrigem']));
+  const ufDestino = normalizeText(pick(cte, ['uf_destino', 'ufDestino']));
+  const candidatas = (tabela.rotas || []).filter((rota) => (
+    normalizeCompare(rota.origem) === origem
+    && normalizeCompare(rota.destino) === destino
+    && (!ufOrigem || !rota.uf_origem || normalizeText(rota.uf_origem) === ufOrigem)
+    && (!ufDestino || !rota.uf_destino || normalizeText(rota.uf_destino) === ufDestino)
+  ));
+
+  if (!candidatas.length) {
+    return montarResultadoBase(cte, 'SEM_ROTA_LOTACAO', 'Rota não cadastrada na tabela de Lotação.', {
+      transportadora_tabela: tabela.nome,
+      tipo_calculo: 'LOTACAO',
+      detalhes_calculo: { tabela_id_aplicada: tabela.id, modalidade: 'LOTACAO', somente_lotacao: somenteLotacao },
+    });
+  }
+
+  const valores = candidatas.filter((rota) => toNumber(rota.valor) > 0);
+  if (!valores.length) {
+    return montarResultadoBase(cte, 'SEM_VALOR_LOTACAO', 'Rota encontrada, mas sem valor válido na tabela de Lotação.', {
+      transportadora_tabela: tabela.nome,
+      tipo_calculo: 'LOTACAO',
+    });
+  }
+  const tiposValores = new Set(valores.map((rota) => `${normalizeText(rota.tipo_veiculo)}|${toNumber(rota.valor).toFixed(2)}`));
+  if (tiposValores.size > 1) {
+    return montarResultadoBase(cte, 'SELECIONAR_VEICULO_LOTACAO', 'A rota possui mais de um tipo de veículo na tabela de Lotação; selecione a DIST/viagem para definir o valor.', {
+      transportadora_tabela: tabela.nome,
+      tipo_calculo: 'LOTACAO',
+    });
+  }
+
+  const rota = valores[0];
+  const base = montarResultadoBase(cte, 'CALCULADO', '', {
+    transportadora_tabela: tabela.nome,
+    tipo_calculo: 'LOTACAO',
+    detalhes_calculo: {
+      tabela_id_aplicada: tabela.id,
+      tabela_nome_aplicada: tabela.nome,
+      modalidade: 'LOTACAO',
+      somente_lotacao: somenteLotacao,
+      origem_cidade: rota.origem,
+      destino_cidade: rota.destino,
+      tipo_veiculo: rota.tipo_veiculo,
+      pedagio: rota.pedagio,
+      prazo: rota.prazo,
+      motor: 'tabela_lotacao',
+    },
+  });
+  const valorCalculado = toNumber(rota.valor);
+  const diferenca = base.valor_cte - valorCalculado;
+  return {
+    ...base,
+    valor_calculado: valorCalculado,
+    diferenca,
+    diferenca_abs: Math.abs(diferenca),
+    percentual_diferenca: valorCalculado > 0 ? (diferenca / valorCalculado) * 100 : 0,
+  };
+}
+
 function cteParaLinhaSimulador(cte = {}, transportadoraSimulada = '', canalOverride = '') {
   const cubagemTotal = toNumber(pick(cte, ['cubagem', 'cubagem_total', 'cubagemTotal']));
   return {
@@ -973,6 +1734,8 @@ function calcularValorParaTabelaEspecifica(cte, tabelaEntry, canaisTentativa, ci
           canal: linha.canal,
           ignorarCubagem: opcoes.ignorarCubagem,
           percentualContingenciaPeso: opcoes.percentualContingenciaPeso,
+          // Custo de transferência da Tabela HUB não é cobrado no CT-e.
+          ignorarCustoTransferencia: true,
         },
         cidadePorIbge,
       });
@@ -981,6 +1744,24 @@ function calcularValorParaTabelaEspecifica(cte, tabelaEntry, canaisTentativa, ci
     }
   }
   return null;
+}
+
+// ─── Transferência entre unidades (ex.: CPX → CPX) ────────────────────────
+// CT-e em que remetente e destinatário são a MESMA empresa (mesma raiz de CNPJ)
+// é transferência e tem negociação própria (ex.: % sobre a NF). A transportadora
+// cadastra uma tabela alternativa cujo rótulo contém "TRANSFERENCIA"; o CT-e de
+// transferência é calculado SÓ por ela (não procura rota na tabela principal) e
+// os demais CT-es nunca a usam como candidata.
+function ctePareceTransferencia(cte = {}) {
+  const remetente = obterRaizCnpj(pickDigits(cte, ['documento_remetente', 'documentoRemetente', 'cnpj_remetente'], 14));
+  const destinatario = obterRaizCnpj(pickDigits(cte, ['documento_destinatario', 'documentoDestinatario', 'cnpj_destinatario'], 14));
+  return Boolean(remetente) && remetente.length === 8 && remetente === destinatario;
+}
+
+function ehTabelaTransferencia(entrada = {}) {
+  if (!entrada?.tabelaAlternativaDe) return false;
+  // normalizeCompare devolve minúsculo: comparar com 'transferencia'.
+  return normalizeCompare(entrada.varianteTabela || '').includes('transferencia');
 }
 
 // Calcula o comparativo entre a tabela vencedora (que já gerou `detalheVencedor`)
@@ -1003,8 +1784,16 @@ function montarComparativoTabelas(cte, transportadoras, transportadoraTabela, de
   ))) || (grupos.length === 1 ? grupos[0] : null);
   if (!grupoAlvo || grupoAlvo.length <= 1) return null;
 
+  // Reajuste com vigência: pela data de emissão decide quais tabelas concorrem
+  // (a tabela em vigor substitui a principal).
+  const grupoSemTransferencia = grupoAlvo.filter((entrada) => !ehTabelaTransferencia(entrada));
+  if (grupoSemTransferencia.length <= 1 && grupoSemTransferencia.length !== grupoAlvo.length) return null;
+  const { entradas: entradasGrupo, porVigencia } = aplicarVigenciaNoGrupo(
+    vigenciaPelaOrigem(grupoSemTransferencia, detalheVencedor?.origemId),
+    dataEmissaoIsoCte(cte),
+  );
   const valorCtePago = toNumber(pick(cte, ['valor_cte', 'valorCte', 'valor_frete', 'frete']));
-  const candidatos = grupoAlvo.map((entrada) => {
+  const candidatos = entradasGrupo.map((entrada) => {
     const detalhe = calcularValorParaTabelaEspecifica(cte, entrada, canaisTentativa, cidadePorIbge, opcoes, usarRotaInvertida);
     if (!detalhe) return null;
     const valorCalculado = toNumber(detalhe.valorSimulado);
@@ -1016,6 +1805,8 @@ function montarComparativoTabelas(cte, transportadoras, transportadoraTabela, de
         || entrada.descricaoTabela
         || (entrada.tabelaAlternativaDe ? 'Alternativa' : 'Principal'),
       principal: !entrada.tabelaAlternativaDe,
+      vigenciaInicio: entrada.vigenciaInicio || '',
+      vigenciaFim: entrada.vigenciaFim || '',
       transportadoraNome: entrada.nome,
       valorCalculado,
       divergencia: Math.abs(valorCtePago - valorCalculado),
@@ -1023,10 +1814,18 @@ function montarComparativoTabelas(cte, transportadoras, transportadoraTabela, de
     };
   }).filter(Boolean);
 
-  if (candidatos.length <= 1) return null;
+  // Reajuste em vigor mas sem cálculo possível nele (ex.: rota ausente na tabela
+  // nova): não escolhe outra "por proximidade"; o chamador mantém o cálculo pela
+  // principal e sinaliza o aviso.
+  const vigenteCalculou = candidatos.some((c) => c.vigenciaInicio || c.vigenciaFim);
+  if (porVigencia && !vigenteCalculou) {
+    return { candidatos: [], melhor: null, porVigencia: true, semCalculoVigente: true };
+  }
+  if (!candidatos.length) return null;
+  if (candidatos.length <= 1 && !porVigencia) return null;
 
   const melhor = escolherMelhorTabela(candidatos, valorCtePago);
-  return { candidatos, melhor };
+  return { candidatos, melhor, porVigencia };
 }
 
 // processarCteComMotorSimulador roda uma vez por CT-e do lote. transportadorasPrincipais
@@ -1064,6 +1863,26 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
 
   let detalhe = null;
   let calculoInvertido = false;
+  let transferenciaAplicada = false;
+
+  if (ctePareceTransferencia(cte)) {
+    const tabelasTransferencia = (transportadoras || []).filter((t) => (
+      ehTabelaTransferencia(t) && (t.nome === transportadoraTabela || nomeCompativel(t.nome, transportadoraTabela))
+    ));
+    if (tabelasTransferencia.length) {
+      for (const entrada of tabelasTransferencia) {
+        detalhe = calcularValorParaTabelaEspecifica(cte, entrada, canaisTentativa, cidadePorIbge, opcoes, false);
+        if (detalhe) break;
+      }
+      if (!detalhe) {
+        return montarResultadoBase(cte, 'SEM_ROTA', 'CT-e de transferência (remetente e destinatário do mesmo grupo): rota não encontrada na tabela alternativa de transferência.', {
+          transportadora_tabela: transportadoraTabela,
+        });
+      }
+      transferenciaAplicada = true;
+    }
+  }
+
   const tentativasCte = [cte, inverterOrigemDestinoCte(cte)];
   for (let tentativaIndex = 0; tentativaIndex < tentativasCte.length && !detalhe; tentativaIndex += 1) {
     const cteTentativa = tentativasCte[tentativaIndex];
@@ -1077,6 +1896,8 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
           canal: linha.canal,
           ignorarCubagem: opcoes.ignorarCubagem,
           percentualContingenciaPeso: opcoes.percentualContingenciaPeso,
+          // Custo de transferência da Tabela HUB não é cobrado no CT-e.
+          ignorarCustoTransferencia: true,
         },
         cidadePorIbge,
       });
@@ -1112,6 +1933,7 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
       componentes_base: detalhe.detalhes?.frete,
       componente_base: detalhe.detalhes?.frete?.componenteBase,
       origem_validada: Boolean(detalhe.origemValidada),
+      origem_id: detalhe.origemId || null,
       motor: 'simulador_realizado',
       calculo_devolucao_invertida: calculoInvertido,
       observacao_devolucao: calculoInvertido ? 'CT-e de devolucao calculado pela rota de ida equivalente.' : '',
@@ -1136,14 +1958,36 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
   // com todas e sugere (sem forçar) a mais próxima do valor pago no CT-e. Só
   // roda quando existe de fato mais de uma tabela pra transportadora — CT-e sem
   // alternativas cadastradas sai byte-a-byte igual a antes desta mudança.
+  if (transferenciaAplicada) {
+    return {
+      ...resultado,
+      detalhes_calculo: {
+        ...resultado.detalhes_calculo,
+        transferencia_entre_unidades: true,
+        observacao_transferencia: 'CT-e de transferência (remetente e destinatário do mesmo grupo) calculado pela tabela alternativa de transferência.',
+      },
+    };
+  }
   const comparativoTabelas = montarComparativoTabelas(cte, transportadoras, transportadoraTabela, detalhe, canaisTentativa, cidadePorIbge, opcoes, calculoInvertido);
   if (!comparativoTabelas) return resultado;
 
-  const { candidatos, melhor } = comparativoTabelas;
+  if (comparativoTabelas.semCalculoVigente) {
+    return {
+      ...resultado,
+      detalhes_calculo: {
+        ...resultado.detalhes_calculo,
+        aviso_vigencia: 'Há tabela de reajuste em vigor na data do CT-e, mas ela não calculou este CT-e (rota/cotação ausente); calculado pela tabela principal.',
+      },
+    };
+  }
+
+  const { candidatos, melhor, porVigencia } = comparativoTabelas;
   const candidatosResumo = candidatos.map((c) => ({
     tabela_id: c.tabelaId,
     variante: c.variante,
     principal: c.principal,
+    vigencia_inicio: c.vigenciaInicio || null,
+    vigencia_fim: c.vigenciaFim || null,
     transportadora_tabela: c.detalhe?.transportadoraSimulada || c.transportadoraNome,
     tabela_nome: c.detalhe?.tabelaNome || c.variante,
     tipo_calculo: c.detalhe?.detalhes?.frete?.tipoCalculo || null,
@@ -1165,7 +2009,10 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
   }));
 
   const diferencaAtual = diferencaAbs;
-  const usarMelhor = melhor && melhor.detalhe && melhor.divergencia + 0.0001 < diferencaAtual;
+  // Com reajuste em vigor a escolha é pela data, não pela proximidade do valor
+  // cobrado: usa a tabela vigente mesmo que a principal "fechasse" melhor.
+  const usarMelhor = melhor && melhor.detalhe
+    && (porVigencia || melhor.divergencia + 0.0001 < diferencaAtual);
   if (!usarMelhor) {
     return {
       ...resultado,
@@ -1208,6 +2055,8 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
       comparativo_tabelas: candidatosResumo,
       melhor_comparativo_tabela: melhor.variante || '',
       tabela_alternativa_aplicada: melhor.variante || '',
+      tabela_por_vigencia: Boolean(porVigencia),
+      vigencia_inicio_aplicada: melhor.vigenciaInicio || null,
     },
   };
 }
@@ -1275,11 +2124,15 @@ function anexarComparativoPesos(resultado, cte, transportadoras, mapaVinculos, t
     altCubado = resumirAlternativaPeso('Cubagem Tracking x fator tabela', cubado, valorPago, cubagem);
     if (altCubado?.peso_cubado_calculado > 0) {
       const pesoCubadoCalculado = altCubado.peso_cubado_calculado;
+      // Peso taxavel = maior entre fisico e cubado. Cubado menor que o peso do
+      // CT-e (ex.: cubagem unitaria gravada no lugar do total) nunca pode
+      // rebaixar o peso cobrado.
+      const pesoTaxavel = Math.max(pesoCubadoCalculado, pesoDeclarado);
       const cteComPesoCubado = {
         ...cte,
-        peso: pesoCubadoCalculado,
-        peso_declarado: pesoCubadoCalculado,
-        pesoDeclarado: pesoCubadoCalculado,
+        peso: pesoTaxavel,
+        peso_declarado: pesoTaxavel,
+        pesoDeclarado: pesoTaxavel,
         peso_cubado: 0,
         pesoCubado: 0,
         cubagem: 0,
@@ -1307,7 +2160,9 @@ function anexarComparativoPesos(resultado, cte, transportadoras, mapaVinculos, t
   if (alternativas.length < 2) return resultado;
   const melhor = alternativas.slice().sort((a, b) => a.diferenca_abs - b.diferenca_abs)[0];
   const diferencaAtual = Math.abs(toNumber(valorPago) - toNumber(resultado.valor_calculado));
-  const usarMelhor = melhor && melhor.diferenca_abs + 0.0001 < diferencaAtual;
+  // Com o modo de peso escolhido na fatura (Tracking), nao troca sozinho pela
+  // alternativa mais proxima do valor pago: respeita a escolha do usuario.
+  const usarMelhor = !opcoes.pesoForcado && melhor && melhor.diferenca_abs + 0.0001 < diferencaAtual;
   const resultadoBase = usarMelhor
     ? {
       ...resultado,
@@ -1349,14 +2204,194 @@ function anexarComparativoPesos(resultado, cte, transportadoras, mapaVinculos, t
   };
 }
 
+// ─── Canal cobrado divergente (ex.: WM Itajaí) ───────────────────────────
+// Algumas transportadoras faturam CT-e de um canal pela tabela do OUTRO canal
+// (ex.: pedido leve de ATACADO cobrado pela faixa de peso do B2C). Uma tabela
+// alternativa não serve aqui: o comparativo de alternativas escolhe a mais
+// próxima do valor pago e aprovaria a cobrança a maior. Então o CT-e continua
+// auditado pela tabela do canal DELE (valor_calculado/diferença não mudam e a
+// regra de sinalizar a maior/a menor segue valendo); quando não bate, recalcula
+// pelo outro canal e, se o valor pago fecha com ele, só anota pro auditor qual
+// tabela foi cobrada e se ficou a maior ou a menor que a correta.
+const TOLERANCIA_CANAL_COBRADO = 0.1;
+
+// Flag "aceita canal invertido" no cadastro da transportadora (ex.: WM, que
+// atende B2C e ATACADO e às vezes recebe o pedido com o canal trocado). Com ele
+// ligado, o CT-e que diverge (ou não calcula) pelo canal dele e FECHA pelo
+// outro canal, dentro da mesma tolerância do robô, é aceito por esse cálculo —
+// evita laudo só por causa do canal errado no pedido.
+const TOLERANCIA_CANAL_INVERTIDO = { acima: 1, abaixo: 5 };
+const dentroToleranciaCanalInvertido = (dif) => Number.isFinite(dif)
+  && dif <= TOLERANCIA_CANAL_INVERTIDO.acima && dif >= -TOLERANCIA_CANAL_INVERTIDO.abaixo;
+
+function transportadoraAceitaCanalInvertido(resultado, cte, transportadoras, mapaVinculos, transportadoraAlvo) {
+  const nomes = [resultado?.transportadora_tabela, transportadoraAlvo, nomeTransportadoraCte(cte, mapaVinculos)].filter(Boolean);
+  if (!nomes.length) return false;
+  return (transportadoras || []).some((t) => t?.aceitaCanalInvertido
+    && nomes.some((nome) => t.nome === nome || nomeCompativel(t.nome, nome)));
+}
+
+function anexarCanalCobradoDivergente(resultado, cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes = {}) {
+  if (!resultado || opcoes.semCanalCruzado) return resultado;
+  const aceitaInvertido = transportadoraAceitaCanalInvertido(resultado, cte, transportadoras, mapaVinculos, transportadoraAlvo);
+  const calculado = resultado.status_calculo === 'CALCULADO';
+  // Sem cálculo pelo canal do CT-e: só tenta o outro canal com o flag ligado.
+  if (!calculado && !aceitaInvertido) return resultado;
+  const valorPago = toNumber(resultado.valor_cte);
+  const valorCorreto = calculado ? toNumber(resultado.valor_calculado) : 0;
+  if (!(valorPago > 0)) return resultado;
+  if (calculado && !(valorCorreto > 0)) return resultado;
+  if (calculado && Math.abs(valorPago - valorCorreto) <= TOLERANCIA_CANAL_COBRADO) return resultado;
+  if (calculado && aceitaInvertido && dentroToleranciaCanalInvertido(valorPago - valorCorreto)) return resultado;
+
+  const canalCte = normalizarCanalResultado(pick(cte, ['canal', 'canal_original']));
+  const outroCanal = canalCte === 'ATACADO' ? 'B2C' : canalCte === 'B2C' ? 'ATACADO' : '';
+  if (!outroCanal) return resultado;
+
+  const outro = processarCte({ ...cte, canal: outroCanal, canal_original: outroCanal }, transportadoras, mapaVinculos, transportadoraAlvo, {
+    ...opcoes,
+    semCanalCruzado: true,
+  });
+  if (outro?.status_calculo !== 'CALCULADO') return resultado;
+  const valorOutro = toNumber(outro.valor_calculado);
+  // Mesmo valor = mesma tabela (origem AMBOS): não há canal trocado a apontar.
+  if (!(valorOutro > 0) || (calculado && Math.abs(valorOutro - valorCorreto) <= TOLERANCIA_CANAL_COBRADO)) return resultado;
+
+  if (aceitaInvertido) {
+    if (!dentroToleranciaCanalInvertido(valorPago - valorOutro)) return resultado;
+    const observacao = `Canal invertido aceito: CT-e ${canalCte} calculado pela tabela ${outroCanal} (R$ ${valorOutro.toFixed(2)}), `
+      + (calculado ? `pela tabela ${canalCte} daria R$ ${valorCorreto.toFixed(2)}.` : `sem cálculo pela tabela ${canalCte} (${resultado.motivo_sem_calculo || resultado.status_calculo}).`);
+    return {
+      ...outro,
+      // Mantém o canal do CT-e no resultado; só o cálculo vem do outro canal.
+      canal: resultado.canal ?? pick(cte, ['canal', 'canal_original']) ?? null,
+      detalhes_calculo: {
+        ...(outro.detalhes_calculo || {}),
+        canal_invertido_aceito: {
+          canal_cte: canalCte,
+          canal_calculado: outroCanal,
+          valor_tabela_canal_calculado: valorOutro,
+          valor_tabela_canal_cte: calculado ? valorCorreto : null,
+          status_canal_cte: resultado.status_calculo,
+          observacao,
+        },
+      },
+    };
+  }
+
+  if (!calculado) return resultado;
+  if (Math.abs(valorPago - valorOutro) > TOLERANCIA_CANAL_COBRADO) return resultado;
+
+  const aMaior = valorPago > valorCorreto;
+  const detOutro = outro.detalhes_calculo || {};
+  return {
+    ...resultado,
+    detalhes_calculo: {
+      ...(resultado.detalhes_calculo || {}),
+      canal_cobrado_divergente: {
+        canal_cte: canalCte,
+        canal_tabela_cobrada: outroCanal,
+        valor_tabela_canal_cobrado: valorOutro,
+        valor_tabela_canal_correto: valorCorreto,
+        diferenca: Number((valorPago - valorCorreto).toFixed(2)),
+        situacao: aMaior ? 'COBRADO_A_MAIOR' : 'COBRADO_A_MENOR',
+        origem_cidade: detOutro.origem_cidade || null,
+        rota_nome: detOutro.rota_nome || null,
+        observacao: `Canal incorreto: CT-e ${canalCte} cobrado pela tabela ${outroCanal} (R$ ${valorOutro.toFixed(2)}). `
+          + `Tabela ${canalCte} = R$ ${valorCorreto.toFixed(2)} — cobrado a ${aMaior ? 'maior' : 'menor'}.`,
+      },
+    },
+  };
+}
+
+// Origem HUB da transportadora do CT-e que atende este CT-e (cidade de emissão,
+// canal e vigência). Devolve também o IBGE do HUB pra reescrever a origem.
+function localizarOrigemHubCte(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = '') {
+  const nome = transportadoraAlvo || nomeTransportadoraCte(cte, mapaVinculos);
+  if (!nome) return null;
+  const cidadeCte = pick(cte, ['cidade_origem', 'cidadeOrigem', 'origem']);
+  const ibgeCte = pickDigits(cte, ['ibge_origem', 'ibgeOrigem', 'ibge_corrigido_origem']);
+  const canalCte = pick(cte, ['canal', 'canal_original']);
+  const dataIso = dataEmissaoIsoCte(cte);
+  for (const transportadora of transportadoras || []) {
+    if (transportadora?.tabelaAlternativaDe) continue;
+    if (transportadora.nome !== nome && !nomeCompativel(transportadora.nome, nome)) continue;
+    for (const origem of transportadora.origens || []) {
+      if (!origem?.hub) continue;
+      if (!cidadeEmissaoHubBate(origem.hubCidadesEmissao, cidadeCte, ibgeCte)) continue;
+      if (!canalCompativel(origem.canal, canalCte)) continue;
+      if (!hubVigenteNaData(origem.hubVigenciaInicio, dataIso)) continue;
+      // IBGE do HUB = o mais frequente nas rotas dele, ignorando o da cidade de
+      // emissão (rotas antigas duplicadas com o IBGE de emissão).
+      const contagem = new Map();
+      (origem.rotas || []).forEach((rota) => {
+        const ibge = String(rota.ibgeOrigem || '').replace(/\D/g, '').slice(0, 7);
+        if (ibge.length === 7 && ibge !== ibgeCte) contagem.set(ibge, (contagem.get(ibge) || 0) + 1);
+      });
+      const ibgeHub = [...contagem.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (ibgeHub) return { origem, ibgeHub };
+    }
+  }
+  return null;
+}
+
 export function processarCte(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = '', opcoes = {}) {
+  if (!opcoes.hubAplicado) {
+    const hub = localizarOrigemHubCte(cte, transportadoras, mapaVinculos, transportadoraAlvo);
+    if (hub) {
+      const cidadeEmissao = pick(cte, ['cidade_origem', 'cidadeOrigem', 'origem']);
+      const cteHub = {
+        ...cte,
+        cidade_origem: hub.origem.cidade,
+        cidadeOrigem: hub.origem.cidade,
+        origem: hub.origem.cidade,
+        ibge_origem: hub.ibgeHub,
+        ibgeOrigem: hub.ibgeHub,
+        ibge_corrigido_origem: hub.ibgeHub,
+        uf_origem: UF_POR_CODIGO_IBGE[hub.ibgeHub.slice(0, 2)] || '',
+        ufOrigem: UF_POR_CODIGO_IBGE[hub.ibgeHub.slice(0, 2)] || '',
+      };
+      const resultadoHub = processarCte(cteHub, transportadoras, mapaVinculos, transportadoraAlvo, { ...opcoes, hubAplicado: true });
+      if (resultadoHub?.status_calculo === 'CALCULADO') {
+        const original = montarResultadoBase(cte, 'CALCULADO', '');
+        return {
+          ...resultadoHub,
+          cidade_origem: original.cidade_origem,
+          uf_origem: original.uf_origem,
+          ibge_origem: original.ibge_origem,
+          detalhes_calculo: {
+            ...(resultadoHub.detalhes_calculo || {}),
+            tabela_hub: {
+              origem_hub: hub.origem.cidade,
+              cidade_emissao_cte: cidadeEmissao || null,
+              vigencia_inicio: hub.origem.hubVigenciaInicio || null,
+              observacao: `Tabela HUB: CT-e emitido em ${cidadeEmissao || '?'} calculado pela tabela de ${hub.origem.cidade}.`,
+            },
+          },
+        };
+      }
+      // HUB não calculou (rota/cotação ausente): segue pela origem local.
+    }
+  }
+  // Checagem de canal no resultado FINAL (simulador ou contingência).
+  const resultado = processarCteSemChecagemCanal(cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes);
+  return anexarCanalCobradoDivergente(resultado, cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes);
+}
+
+function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = '', opcoes = {}) {
   const resultadoSimulador = processarCteComMotorSimulador(cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes);
+  if (resultadoSimulador && opcoes?.semComparativoPesos) return resultadoSimulador;
   if (resultadoSimulador) return anexarComparativoPesos(resultadoSimulador, cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes);
 
-  const tabelaDireta = localizarTabelaAuditoria(transportadoras, cte, mapaVinculos, transportadoraAlvo, opcoes);
+  // Contingência (ex.: CT-e sem peso): a tabela TRANSFERENCIA só vale pra CT-e
+  // de transferência — sem este filtro ela entrava como candidata comum.
+  const transportadorasContingencia = ctePareceTransferencia(cte)
+    ? transportadoras
+    : (transportadoras || []).filter((entrada) => !ehTabelaTransferencia(entrada));
+  const tabelaDireta = localizarTabelaAuditoria(transportadorasContingencia, cte, mapaVinculos, transportadoraAlvo, opcoes);
   const tabelaInvertida = tabelaDireta.status === 'OK'
     ? null
-    : localizarTabelaAuditoria(transportadoras, inverterOrigemDestinoCte(cte), mapaVinculos, transportadoraAlvo, opcoes);
+    : localizarTabelaAuditoria(transportadorasContingencia, inverterOrigemDestinoCte(cte), mapaVinculos, transportadoraAlvo, opcoes);
   const calculoInvertido = tabelaDireta.status !== 'OK' && tabelaInvertida?.status === 'OK';
   const cteCalculo = calculoInvertido ? inverterOrigemDestinoCte(cte) : cte;
   const tabela = calculoInvertido ? tabelaInvertida : tabelaDireta;
@@ -1483,15 +2518,20 @@ export function processarCte(cte, transportadoras = [], mapaVinculos = null, tra
     // Chamar processarCte com uma unica entrada nao recursa: nao ha comparativo
     // quando o array possui apenas uma tabela.
     const nomeAlvo = transportadoraAlvo || nomeTransportadoraCte(cte, mapaVinculos);
-    const gruposVinculados = agruparTabelasAlternativasPorTransportadora(transportadoras, nomeAlvo);
+    const gruposVinculados = agruparTabelasAlternativasPorTransportadora(transportadorasContingencia, nomeAlvo);
     const tabelaAtualId = String(transportadora.negociacaoId || transportadora.id || '');
     const entradasVinculadas = gruposVinculados.find((grupo) => grupo.some((entrada) => (
       String(entrada.negociacaoId || entrada.id || '') === tabelaAtualId
     )));
     if (!entradasVinculadas?.length) return resultadoDireto;
 
-    const candidatos = entradasVinculadas.map((entrada) => {
-      const calculadoTabela = processarCte(cteCalculo, [entrada], mapaVinculos, entrada.nome, opcoes);
+    // Reajuste com vigência: a data de emissão decide quais tabelas concorrem.
+    const { entradas: entradasVigentes, porVigencia } = aplicarVigenciaNoGrupo(
+      vigenciaPelaOrigem(entradasVinculadas, resultadoDireto?.detalhes_calculo?.origem_id),
+      dataEmissaoIsoCte(cte),
+    );
+    const candidatos = entradasVigentes.map((entrada) => {
+      const calculadoTabela = processarCteSemChecagemCanal(cteCalculo, [entrada], mapaVinculos, entrada.nome, opcoes);
       if (calculadoTabela?.status_calculo !== 'CALCULADO' || !(Number(calculadoTabela.valor_calculado) > 0)) return null;
       if (calculadoTabela.detalhes_calculo?.calculo_devolucao_invertida) return null;
       const detalhesTabela = calculadoTabela.detalhes_calculo || {};
@@ -1506,6 +2546,8 @@ export function processarCte(cte, transportadoras = [], mapaVinculos = null, tra
         tabela_nome: nomeTabela,
         variante: nomeTabela,
         principal: !entrada.tabelaAlternativaDe,
+        vigencia_inicio: entrada.vigenciaInicio || null,
+        vigencia_fim: entrada.vigenciaFim || null,
         valor_calculado: Number(calculadoTabela.valor_calculado),
         divergencia: Math.abs(Number(cte.valor_cte ?? cte.valorCte ?? cte.valor_frete ?? 0) - Number(calculadoTabela.valor_calculado)),
         origem_cidade: detalhesTabela.origem_cidade,
@@ -1524,7 +2566,9 @@ export function processarCte(cte, transportadoras = [], mapaVinculos = null, tra
         resultado: calculadoTabela,
       };
     }).filter(Boolean);
-    if (candidatos.length <= 1) return resultadoDireto;
+    const vigenteCalculou = candidatos.some((c) => c.vigencia_inicio || c.vigencia_fim);
+    if (porVigencia && !vigenteCalculou) return resultadoDireto;
+    if (candidatos.length <= 1 && !porVigencia) return resultadoDireto;
 
     const melhor = candidatos.toSorted((a, b) => a.divergencia - b.divergencia)[0];
     const escolhido = melhor?.resultado || resultadoDireto;
@@ -1535,6 +2579,7 @@ export function processarCte(cte, transportadoras = [], mapaVinculos = null, tra
         comparativo_tabelas: candidatos.map(({ resultado: _resultado, ...resumo }) => resumo),
         melhor_comparativo_tabela: melhor?.tabela_nome || '',
         tabela_alternativa_aplicada: escolhido.detalhes_calculo?.tabela_nome_aplicada || '',
+        tabela_por_vigencia: Boolean(porVigencia),
       },
     };
   } catch (error) {
@@ -1584,7 +2629,11 @@ async function buscarCtesMesBruto({ supabase, competencia, dataInicio, dataFim, 
   };
 
   const porData = await carregarPorFiltro('data');
-  if (porData.length > 0 || temPeriodo) return porData;
+  if (porData.length > 0 || temPeriodo) {
+    // Marca que a carga foi por data de emissao: o salvar precisa limpar pelo mesmo criterio.
+    porData.faixaDatas = datas;
+    return porData;
+  }
 
   return carregarPorFiltro('competencia');
 }
@@ -1623,14 +2672,32 @@ function calcularResumo(registros = [], competencia = '') {
   };
 }
 
-async function salvarResultadosMes({ supabase, competencia, registros, resumo, onProgress }) {
-  const { error: deleteError } = await supabase
-    .from(TABELA_RESULTADOS)
-    .delete()
-    .eq('competencia', competencia);
-
-  if (deleteError) {
-    throw new Error(`Erro ao limpar resultado anterior: ${deleteError.message}`);
+async function salvarResultadosMes({ supabase, competencia, registros, resumo, onProgress, faixaDatas = null }) {
+  // CT-e emitido num mes mas com competencia de outro (ex.: emitido em out/2026, competencia 2026-11)
+  // e carregado pela data de emissao. Limpar so por competencia apagava os resultados desses CT-es
+  // gravados pelo processamento do outro mes (ficavam "sem calculo"); quando a carga foi por
+  // emissao, limpa pela faixa de emissao + os da competencia sem data (legado).
+  if (faixaDatas) {
+    const delFaixa = await supabase
+      .from(TABELA_RESULTADOS)
+      .delete()
+      .gte('data_emissao', faixaDatas.inicio)
+      .lte('data_emissao', faixaDatas.fim);
+    if (delFaixa.error) throw new Error(`Erro ao limpar resultado anterior: ${delFaixa.error.message}`);
+    const delSemData = await supabase
+      .from(TABELA_RESULTADOS)
+      .delete()
+      .eq('competencia', competencia)
+      .is('data_emissao', null);
+    if (delSemData.error) throw new Error(`Erro ao limpar resultado anterior: ${delSemData.error.message}`);
+  } else {
+    const { error: deleteError } = await supabase
+      .from(TABELA_RESULTADOS)
+      .delete()
+      .eq('competencia', competencia);
+    if (deleteError) {
+      throw new Error(`Erro ao limpar resultado anterior: ${deleteError.message}`);
+    }
   }
 
   for (let index = 0; index < registros.length; index += INSERT_CHUNK) {
@@ -1673,6 +2740,7 @@ export async function resimularRegistros({ registros, transportadorasAlvo, onPro
   await onCheckpoint?.({ etapa: 'cruzado', registros: registrosParaCalcular });
 
   const mapaVinculos = await carregarMapaVinculosAuditoria();
+  const contextoLotacao = await carregarContextoLotacaoAuditoria(ensureSupabase(), mapaVinculos);
   await precarregarEquivalenciasOrigemAuditoria();
   const transportadoras = await carregarBaseFreteParaRegistros(registrosParaCalcular, onProgress, transportadorasAlvo, mapaVinculos);
   const alvosNormalizados = Array.from(new Set(
@@ -1683,15 +2751,17 @@ export async function resimularRegistros({ registros, transportadorasAlvo, onPro
   ));
   const transportadoraAlvo = alvosNormalizados.length === 1 ? alvosNormalizados[0] : '';
 
-  if (!transportadoras.length) {
+  if (!transportadoras.length && !contextoLotacao.tabelas.length && !contextoLotacao.fluxo?.porNumeroCte?.size) {
     throw new Error('Nenhuma tabela de frete cadastrada foi encontrada para resimular.');
   }
 
+  await prepararFluxoLotacaoParaCtes(ensureSupabase(), contextoLotacao, registrosParaCalcular, mapaVinculos);
   const out = [];
   for (let index = 0; index < registros.length; index += 1) {
     const original = registros[index] || {};
     const paraCalculo = registrosParaCalcular[index] || original;
-    const novo = processarCte(paraCalculo, transportadoras, mapaVinculos, transportadoraAlvo, { ignorarCubagem, percentualContingenciaPeso });
+    const novo = calcularLotacaoOuFracionado(paraCalculo, contextoLotacao, mapaVinculos,
+      () => processarCte(paraCalculo, transportadoras, mapaVinculos, transportadoraAlvo, { ignorarCubagem, percentualContingenciaPeso }));
 
     const temVerum = original.valor_calculado_verum !== undefined && original.valor_calculado_verum !== null;
     const verum = temVerum ? toNumber(original.valor_calculado_verum) : novo.valor_calculado_verum;
@@ -1710,7 +2780,7 @@ export async function resimularRegistros({ registros, transportadorasAlvo, onPro
 
     if (index % 200 === 0 || index === registros.length - 1) {
       onProgress?.({ etapa: 'resimulando', carregados: index + 1, total: registros.length });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await cederThread();
     }
   }
 
@@ -1724,7 +2794,7 @@ export async function carregarOpcoesPreFiltroAuditoria() {
     for (let tentativa = 0; tentativa < 3; tentativa += 1) {
       resposta = await consulta();
       if (!resposta.error || !/PGRST002|schema cache|503/i.test(`${resposta.error.code || ''} ${resposta.error.message || ''}`)) return resposta;
-      await new Promise((resolve) => setTimeout(resolve, 350 * (tentativa + 1)));
+      await esperarLeve(350 * (tentativa + 1));
     }
     return resposta;
   };
@@ -1807,6 +2877,11 @@ export async function enriquecerCtesComFaturas(registros = []) {
       porIdentificador.get(id).set(fatura.id, fatura);
     });
   });
+  // CT-es retirados de uma fatura por falta de entrega e ainda sem nova fatura.
+  const chavesSemFatura = registros
+    .map((row) => somenteDigitos(row.chave_cte) || somenteDigitos(row.numero_cte))
+    .filter((id) => id && !porIdentificador.has(id));
+  const aguardandoPorChave = await carregarAguardandoNovaFatura(chavesSemFatura);
   return registros.map((row) => {
     const vinculadas = new Map();
     const chave = somenteDigitos(row.chave_cte);
@@ -1822,6 +2897,8 @@ export async function enriquecerCtesComFaturas(registros = []) {
     return {
       ...row,
       tem_fatura: lista.length > 0,
+      aguardando_nova_fatura: lista.length === 0 && aguardandoPorChave.has(idsLinha[0]),
+      aguardando_nova_fatura_info: lista.length === 0 ? (aguardandoPorChave.get(idsLinha[0]) || null) : null,
       faturas_vinculadas: lista,
       numeros_fatura: lista.map((fatura) => fatura.numero_fatura).filter(Boolean),
       transportadora_validada_atual: validacaoAtual?.validada,
@@ -1840,7 +2917,7 @@ export async function enriquecerCtesComFaturasEmLotes(registros = [], { tamanhoL
     resultado.push(...await enriquecerCtesComFaturas(lote));
     const carregados = Math.min(inicio + lote.length, registros.length);
     onProgress?.({ etapa: 'enriquecendo_faturas', carregados, total: registros.length });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await cederThread();
   }
   return resultado;
 }
@@ -1994,6 +3071,8 @@ async function enriquecerCtesComTrackingAoVivo(ctes = [], onProgress) {
         peso_cubado: enriquecida.pesoCubado || cte.peso_cubado,
         cubagem: enriquecida.cubagemTotal || cte.cubagem,
         cubagemTotal: enriquecida.cubagemTotal || cte.cubagemTotal,
+        peso_tracking: enriquecida.pesoTracking || 0,
+        peso_cubado_tracking_300: enriquecida.pesoCubadoTracking300 || 0,
         documento_destinatario: enriquecida.documentoDestinatario || cte.documento_destinatario || '',
       };
     });
@@ -2005,7 +3084,7 @@ async function enriquecerCtesComTrackingAoVivo(ctes = [], onProgress) {
   for (let inicio = 0; inicio < lotes.length; inicio += concorrenciaMaxima) {
     const grupo = lotes.slice(inicio, inicio + concorrenciaMaxima);
     await Promise.all(grupo.map((loteCtes, offset) => processarLote(loteCtes, inicio + offset)));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await cederThread();
   }
 
   return resultadoPorLote.flat();
@@ -2018,11 +3097,9 @@ export async function processarESalvarAuditoriaMes({ competencia, dataInicio, da
 
   const supabase = ensureSupabase();
   const mapaVinculos = await carregarMapaVinculosAuditoria();
+  const contextoLotacao = await carregarContextoLotacaoAuditoria(supabase, mapaVinculos);
   await precarregarEquivalenciasOrigemAuditoria();
-
-  if (!ctesUnicos.length) {
-    return { registros: [], encontrados: 0, naoEncontrados: normalizadas.length };
-  }
+  await precarregarRaizesAdicionaisAuditoria();
 
   onProgress?.({ etapa: 'carregando_tabelas', carregados: 0, total: null });
   if (!_cacheBaseFrete) {
@@ -2037,11 +3114,12 @@ export async function processarESalvarAuditoriaMes({ competencia, dataInicio, da
   }
   const transportadoras = _cacheBaseFrete;
 
-  if (!transportadoras.length) {
+  if (!transportadoras.length && !contextoLotacao.tabelas.length && !contextoLotacao.fluxo?.porNumeroCte?.size) {
     throw new Error('Nenhuma tabela de frete cadastrada foi encontrada para processar a auditoria.');
   }
 
   let ctes = await buscarCtesMesBruto({ supabase, competencia, dataInicio, dataFim, onProgress });
+  const faixaDatasCarga = ctes.faixaDatas || null;
   if (canais?.length) {
     const cSet = new Set(canais);
     ctes = ctes.filter((r) => cSet.has(normalizarCanalResultado(r.canal || r.canal_original)));
@@ -2057,13 +3135,15 @@ export async function processarESalvarAuditoriaMes({ competencia, dataInicio, da
   }
 
   const registros = [];
+  await prepararFluxoLotacaoParaCtes(supabase, contextoLotacao, ctes, mapaVinculos);
 
   for (let index = 0; index < ctes.length; index += 1) {
-    registros.push(processarCte(ctes[index], transportadoras, mapaVinculos, '', { ignorarCubagem, percentualContingenciaPeso }));
+    registros.push(calcularLotacaoOuFracionado(ctes[index], contextoLotacao, mapaVinculos,
+      () => processarCte(ctes[index], transportadoras, mapaVinculos, '', { ignorarCubagem, percentualContingenciaPeso })));
 
     if (index % 500 === 0 || index === ctes.length - 1) {
       onProgress?.({ etapa: 'processando_ctes', carregados: index + 1, total: ctes.length });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await cederThread();
     }
   }
 
@@ -2074,7 +3154,7 @@ export async function processarESalvarAuditoriaMes({ competencia, dataInicio, da
   // não apagar o restante do mês salvo.
   const temPeriodo = Boolean(dataInicio || dataFim);
   if (!temPeriodo) {
-    await salvarResultadosMes({ supabase, competencia, registros, resumo, onProgress });
+    await salvarResultadosMes({ supabase, competencia, registros, resumo, onProgress, faixaDatas: faixaDatasCarga });
   }
 
   onProgress?.({ etapa: 'concluido', carregados: registros.length, total: registros.length });
@@ -2158,6 +3238,7 @@ export async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}
   await carregarMatrizIcmsUfCentralizada();
   verificarCancelamento();
   const mapaVinculos = await carregarMapaVinculosAuditoria();
+  const contextoLotacao = await carregarContextoLotacaoAuditoria(supabase, mapaVinculos);
   verificarCancelamento();
   await precarregarEquivalenciasOrigemAuditoria();
   verificarCancelamento();
@@ -2192,9 +3273,25 @@ export async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}
   });
 
   onProgress?.({ etapa: 'carregando_tabelas', carregados: 0, total: null });
-  const transportadoras = await carregarBaseFreteParaRegistros(ctesUnicos, onProgress, [], mapaVinculos);
+  // Endereco/canal corrigidos manualmente mudam a rota calculada: a busca
+  // direcionada de tabelas precisa incluir a rota corrigida, senao a rota nova
+  // nunca e carregada e o CT-e cai em SEM_ROTA.
+  const ctesParaBuscaBase = ctesUnicos.flatMap((cte) => {
+    const ov = opcoesCalculo.trackingOverridePorChave?.[onlyDigits(pick(cte, ['chave_cte', 'chaveCte', 'chave']))]
+      ?? opcoesCalculo.trackingOverridePorChave?.[onlyDigits(pick(cte, ['numero_cte', 'numeroCte', 'cte', 'nro_cte']))];
+    if (!ov || !(ov.ibgeOrigem || ov.ibgeDestino || ov.canal)) return [cte];
+    return [cte, {
+      ...cte,
+      ibge_origem: ov.ibgeOrigem || cte.ibge_origem,
+      ibge_destino: ov.ibgeDestino || cte.ibge_destino,
+      cidade_origem: ov.cidadeOrigem || cte.cidade_origem,
+      canal: ov.canal || cte.canal,
+      canal_original: ov.canal || cte.canal_original,
+    }];
+  });
+  const transportadoras = await carregarBaseFreteParaRegistros(ctesParaBuscaBase, onProgress, [], mapaVinculos);
   verificarCancelamento();
-  if (!transportadoras.length) {
+  if (!transportadoras.length && !contextoLotacao.tabelas.length && !contextoLotacao.fluxo?.porNumeroCte?.size) {
     throw new Error('Nenhuma tabela de frete cadastrada foi encontrada para recalcular.');
   }
 
@@ -2204,11 +3301,32 @@ export async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}
   const faltaDocumentoDestinatario = ctesUnicos.some((cte) => (
     !pickDigits(cte, ['documento_destinatario', 'documentoDestinatario', 'cnpj_destinatario'], 14)
   ));
-  const deveConsultarTracking = opcoesCalculo.consultarTrackingAoVivo !== false
-    && (opcoesCalculo.apenasDadosCompletos === false || faltaDocumentoDestinatario);
-  const ctesParaCalculo = deveConsultarTracking
-    ? await enriquecerCtesComTrackingAoVivo(ctesUnicos, onProgress)
-    : ctesUnicos.map((cte) => ({ ...cte, trackingNaoConsultado: opcoesCalculo.apenasDadosCompletos === false }));
+  // Decisao por CT-e (nao pelo lote): antes, bastava UM CT-e sem documento do
+  // destinatario para o tracking reescrever peso/cubagem de TODOS do lote, e o
+  // mesmo CT-e calculava diferente conforme os outros recalculados junto.
+  const semDocumentoDestinatario = (cte) => !pickDigits(cte, ['documento_destinatario', 'documentoDestinatario', 'cnpj_destinatario'], 14);
+  // modoPeso: 'cte' (padrao) | 'tracking' (peso do Tracking x cubagem, maior
+  // vale) | 'tracking_original' (so o peso fisico que veio no Tracking).
+  // Pode vir por CT-e (modoPesoPorChave, escolhido na linha da fatura) ou geral.
+  const modoValido = (valor) => (['tracking', 'tracking_original'].includes(valor) ? valor : 'cte');
+  const modoPesoDoCte = (cte) => {
+    const chave = onlyDigits(pick(cte, ['chave_cte', 'chaveCte', 'chave']));
+    const numero = onlyDigits(pick(cte, ['numero_cte', 'numeroCte', 'cte', 'nro_cte']));
+    return modoValido(opcoesCalculo.modoPesoPorChave?.[chave] ?? opcoesCalculo.modoPesoPorChave?.[numero] ?? opcoesCalculo.modoPeso);
+  };
+  const indicesTracking = opcoesCalculo.consultarTrackingAoVivo === false
+    ? []
+    : ctesUnicos.map((cte, indice) => indice).filter((indice) => (
+      modoPesoDoCte(ctesUnicos[indice]) !== 'cte' || opcoesCalculo.apenasDadosCompletos === false || semDocumentoDestinatario(ctesUnicos[indice])
+    ));
+  const deveConsultarTracking = indicesTracking.length > 0;
+  const enriquecidos = deveConsultarTracking
+    ? await enriquecerCtesComTrackingAoVivo(indicesTracking.map((indice) => ctesUnicos[indice]), onProgress)
+    : [];
+  const enriquecidoPorIndice = new Map(indicesTracking.map((indice, posicao) => [indice, enriquecidos[posicao]]));
+  const ctesParaCalculo = ctesUnicos.map((cte, indice) => (
+    enriquecidoPorIndice.get(indice) || { ...cte, trackingNaoConsultado: opcoesCalculo.apenasDadosCompletos === false }
+  ));
   verificarCancelamento();
   if (typeof window !== 'undefined') {
     ctesParaCalculo.forEach((cte) => {
@@ -2226,8 +3344,9 @@ export async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}
     });
   }
   onProgress?.({ etapa: 'calculando_amd', carregados: 0, total: ctesUnicos.length });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await cederThread();
 
+  await prepararFluxoLotacaoParaCtes(supabase, contextoLotacao, ctesParaCalculo, mapaVinculos);
   const registros = [];
   for (let index = 0; index < ctesUnicos.length; index += 1) {
     verificarCancelamento();
@@ -2311,11 +3430,63 @@ export async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}
         cubagemTotal: 0,
       }
       : cteComNfManual;
-    const registro = processarCte(cteParaMotor, transportadoras, mapaVinculos, '', {
+    // Modo de peso do CT-e. Peso manual (pesoOverride) sempre tem prioridade.
+    const modoPeso = modoPesoDoCte(cteBase);
+    const pesoTracking = toNumber(cteParaMotor.peso_tracking);
+    const aplicaModoTracking = modoPeso !== 'cte' && pesoOverride <= 0 && pesoTracking > 0 && cteParaMotor.trackingMatch;
+    let cteFinal = cteParaMotor;
+    let ignorarCubagemFinal = pesoOverride > 0 ? true : opcoesCalculo.ignorarCubagem;
+    if (aplicaModoTracking) {
+      // Peso cubado do proprio Tracking (cubagem final x 300), igual ao que a
+      // tela de Tracking mostra; nao depende do fator cadastrado na tabela.
+      // Cubagem total do Tracking x 300 (ex.: 1,008 -> 302,4). Nao usa a cubagem
+      // enriquecida (pode vir multiplicada de novo pelos volumes) nem o
+      // peso_cubado agregado (pode vir como a cubagem unitaria, 0,252).
+      // Modo "Tracking com cubagem": maior entre o peso fisico do Tracking e a cubagem total do Tracking x FATOR DE
+      // CUBAGEM DA TABELA da transportadora (ex.: TRANSLOVATO Serra = 200: 0,188 m3 -> 37,6 kg). Antes usava 300 fixo
+      // (0,188 -> 56,4 kg), que nao bate com a tabela. O fator vem do proprio calculo da tabela (sonda com o peso fisico);
+      // sem fator cadastrado, mantem 300. "Tracking, peso original" continua sem cubagem.
+      const cubagemTracking = cubagemTrackingParaCalculo(cteParaMotor);
+      let pesoModo = pesoTracking;
+      if (modoPeso === 'tracking' && cubagemTracking > 0) {
+        const sonda = processarCteComMotorSimulador(
+          { ...cteParaMotor, peso: pesoTracking, peso_declarado: pesoTracking, pesoDeclarado: pesoTracking, peso_cubado: 0, pesoCubado: 0 },
+          transportadoras, mapaVinculos, '', { ...opcoesCalculo, ignorarCubagem: true, percentualContingenciaPeso: 0 },
+        );
+        const fatorTabela = toNumber(sonda?.detalhes_calculo?.componentes_base?.fatorCubagem) || 300;
+        pesoModo = Math.max(pesoTracking, Number((cubagemTracking * fatorTabela).toFixed(3)));
+      }
+      cteFinal = {
+        ...cteParaMotor,
+        peso: pesoModo,
+        peso_declarado: pesoModo,
+        pesoDeclarado: pesoModo,
+        peso_cubado: 0,
+        pesoCubado: 0,
+        cubagem: 0,
+        cubagem_total: 0,
+        cubagemTotal: 0,
+      };
+      ignorarCubagemFinal = true;
+    }
+    const registroBase = calcularLotacaoOuFracionado(cteFinal, contextoLotacao, mapaVinculos, () => processarCte(cteFinal, transportadoras, mapaVinculos, '', {
       ...opcoesCalculo,
-      ignorarCubagem: pesoOverride > 0 ? true : opcoesCalculo.ignorarCubagem,
-      percentualContingenciaPeso: pesoOverride > 0 ? 0 : opcoesCalculo.percentualContingenciaPeso,
-    });
+      ignorarCubagem: ignorarCubagemFinal,
+      percentualContingenciaPeso: (pesoOverride > 0 || aplicaModoTracking) ? 0 : opcoesCalculo.percentualContingenciaPeso,
+      pesoForcado: aplicaModoTracking,
+    }));
+    // A grade da fatura le `peso`; no modo Tracking ele precisa refletir o peso
+    // realmente usado no calculo (cubado), nao so o peso fisico do Tracking.
+    const pesoUsadoModo = toNumber(registroBase.detalhes_calculo?.peso_considerado);
+    const registro = modoPeso === 'cte' ? registroBase : {
+      ...registroBase,
+      ...(aplicaModoTracking && pesoUsadoModo > 0 ? { peso: pesoUsadoModo } : {}),
+      detalhes_calculo: {
+        ...(registroBase.detalhes_calculo || {}),
+        modo_peso_fatura: aplicaModoTracking ? modoPeso : 'cte_sem_tracking',
+        peso_tracking_original: pesoTracking,
+      },
+    };
     if (reentrega && Number(registro.valor_calculado || 0) > 0) {
       const valorOriginal = Number(registro.valor_calculado || 0);
       const valorReentrega = Number((valorOriginal * 0.5).toFixed(2));
@@ -2341,7 +3512,7 @@ export async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}
     // trabalho por CT-e. Devolver o controle ao navegador a cada registro
     // mantém a interface e o botao Cancelar responsivos durante lotes grandes.
     onProgress?.({ etapa: 'calculando_amd', carregados: index + 1, total: ctesUnicos.length });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await cederThread();
     verificarCancelamento();
   }
   return { registros, encontrados: ctesUnicos.length, naoEncontrados: Math.max(0, normalizadas.length - ctesUnicos.length) };

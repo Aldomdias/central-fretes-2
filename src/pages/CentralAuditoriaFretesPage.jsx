@@ -1,12 +1,26 @@
+import { medirProcesso } from '../services/telemetriaService';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { buscarStatusEntregaCtes, chaveEntregaRegistro, ROTULO_ENTREGA, STATUS_ENTREGA } from '../services/auditoriaEntregaCteService';
+import { carregarRespostasEntregaFatura, salvarPendenciasEntrega, urlAnexoEntrega, urlPortalEntrega, validarRespostaEntrega } from '../services/entregaPortalService';
+import { carregarDivergenciasFatura, ctesCobrancaAcima, descontoValidoDivergencia, salvarDivergenciasFatura, validarRespostaDivergencia } from '../services/divergenciaPortalService';
+import { buscarPesosTrackingPorChaves } from '../services/realizadoTrackingEnrichment';
+import { buscarChavesNfeTracking, buscarStatusEntregaCtes, chaveEntregaRegistro, ROTULO_ENTREGA, STATUS_ENTREGA } from '../services/auditoriaEntregaCteService';
 import BaseCtesStatus from '../components/BaseCtesStatus';
 import AmdProcessingOverlay from '../components/AmdProcessingOverlay';
 import ModalEnviarProtocoloFinanceiro from '../components/ModalEnviarProtocoloFinanceiro';
 import DadosBancariosTransportadoras from '../components/DadosBancariosTransportadoras';
+import VincularPagamentosSap from '../components/VincularPagamentosSap';
+import ProvisaoCtesPainel from '../components/ProvisaoCtesPainel';
+import DesfazerVinculosSap from '../components/DesfazerVinculosSap';
+import BaixaEntregaFatura, { BaixaEntregaAprovacaoGestao } from '../components/BaixaEntregaFatura';
+import { listarRetiradasDaFatura, MOTIVOS_RETIRADA_CTE, registrarAguardandoNovaFatura, registrarRetiradaCtes } from '../services/baixaEntregaService';
+import RespostasCteSemNfFatura from '../components/RespostasCteSemNfFatura';
 import { carregarSessao, usuarioEhGestorAuditoria } from '../utils/authLocal';
+import { montarCorpoEmailLaudo, montarEml, slugArquivoEmail } from '../utils/emailLaudoTransportador';
 import { obterRaizCnpj, raizCnpjValida } from '../utils/cnpj';
+import { importarRelatorioSap } from '../services/importacaoSapCore';
+import { lerCteXml } from '../utils/cteXml';
+import { registrarImportacao } from '../services/importacoesStatusService';
 import {
   atualizarStatusJornada,
   buscarJornadaPorIdentificadores,
@@ -22,7 +36,21 @@ import {
   detalhesDaFatura,
   parseDetalheFaturaVerum,
   parseFaturaVerum,
+  lerOmsInvoiceId,
+  camposDaReimportacao,
+  faturaJaTratada,
+  planejarCtesReimportacao,
 } from '../utils/auditoriaFretesImport';
+import { omsInvoiceIdValido } from '../utils/omsEnvioPuro';
+import { STATUS_LIBERADAS_OMS, aptidaoEnvioSap } from '../utils/diagnosticoFaturas';
+import { carregarResumoCtesFaturas } from '../services/diagnosticoFaturasService';
+import OmsCtesFaltantesPanel from '../components/OmsCtesFaltantesPanel';
+import { guardarXmlsOriginais, montarRegistroXml } from '../services/cteXmlOriginalService';
+import { importarIdsOmsDaPlanilha, resumirImportacaoIds } from '../services/omsIdFaturasService';
+import { ROTULO_ENVIO_OMS, STATUS_LIBERADOS_AMD, atualizarEnvioOms, estadoEnvioOms, faturasComMesmoCte, listarEnviosOms, liberarFaturaNoOms, liberarNoOmsAposAprovacao } from '../services/omsFaturasEnvioService';
+import AlertaBloqueioOms from '../components/AlertaBloqueioOms';
+import { explicarTravasOms } from '../utils/omsEnvioPuro';
+import { getSupabaseClient as getSupabaseOms } from '../lib/supabaseClient';
 import {
   buscarDetalhesFaturasPorCtesSupabase,
   carregarDetalhesFaturaSupabase,
@@ -37,8 +65,6 @@ import {
   SOLICITACAO_FINANCEIRA_TIPOS,
   calcularDashboard,
   conciliarPagamentos,
-  conciliarPagamentosSap,
-  pareceRelatorioPagamentosSap,
   diasAte,
   faixaVencimento,
   isoDate,
@@ -50,29 +76,41 @@ import {
 } from '../utils/auditoriaFretesDomain';
 import {
   atualizarFaturaAuditoria,
+  salvarReferenciaSapFatura,
   atenderSolicitacaoFinanceira,
   buscarReferenciaCtes,
+  importarCteXmlNaBase,
   corrigirBaseCtesPeloTracking,
   buscarResumoOrigensFaturas,
   carregarPlataformaAuditoria,
   carregarPlataformaAuditoriaFinanceiro,
   criarProtocoloFinanceiro,
+  fecharLoteProtocolos,
+  registrarDevolutivaProtocolo,
   criarSolicitacaoFinanceira,
   buscarFaturasExistentesPorNumero,
+  chaveFaturaPorCnpj,
+  listarFaturasExcluidas,
   detectarCanaisFaturas,
   reauditarFatura,
+  vincularChavesDetalhesPorNumero,
+  excluirFaturasAuditoria,
   registrarDoccob,
   restaurarDemonstracaoAuditoria,
   salvarBoletoFinanceiro,
   salvarCarteiraAuditoria,
   salvarPagamentosFinanceiros,
-  salvarPagamentosFinanceirosEmLote,
+  reaplicarPagamentosNasFaturas,
   atualizarStatusFaturasPagasEmLote,
-  marcarFaturasLancadasFinanceiroEmLote,
   vincularNovaFatura,
   registrarHistoricoCarteiraAuditoria,
   listarHistoricoCarteiraAuditoria,
+  listarDecisoesGestao,
   gerarLinkConfirmacaoFatura,
+  registrarNumerosLaudoConfirmacao,
+  atribuirAuditorEmLote,
+  carregarMapaNomeOficialPorRaizCnpj,
+  corrigirNomesFaturasPorCnpj,
 } from '../services/auditoriaFretesService';
 import {
   buscarCtesPorIdentificadores,
@@ -82,20 +120,72 @@ import {
   invalidarCacheBaseFreteAuditoriaCte,
   buscarResultadoAuditoriaPorChave,
 } from '../services/auditoriaCteProcessamentoService';
+import {
+  AUDITORIA_MAX_CTES_EXECUCAO,
+  AUDITORIA_MAX_FATURAS_BLOCO,
+  AUDITORIA_MAX_FATURAS_LOTE,
+  pausaAuditoria,
+  processarEmBlocosLimitados,
+} from '../utils/auditoriaLimites';
 import { salvarRecorteCarregadoAuditoria } from '../services/auditoriaService';
 import { listarUsuariosSupabase } from '../services/usuariosSupabaseService';
 import { getSupabaseClient } from '../lib/supabaseClient';
-import { carregarVinculosTransportadoras, criarMapaVinculosTransportadoras, aplicarVinculoTransportadora } from '../services/vinculosTransportadorasService';
+import { carregarVinculosTransportadoras, criarMapaVinculosTransportadoras, aplicarVinculoTransportadora, salvarVinculosTransportadoras } from '../services/vinculosTransportadorasService';
 import { buscarTrackingPorChaveNfeManual } from '../services/trackingSupabaseService';
 import { consultarMunicipiosIbge } from '../services/ibgeService';
 import { listarProtocolosComDesconto } from '../services/descontosObtidosService';
-import { autorizarPelaGestao, carregarDecisoesPorChave, carregarSaldosAutorizadosPorChave, enviarAnexosAutorizacao, enviarParaAutorizacao, enviarParaSuprimentos } from '../services/transporteAutorizacoesService';
+import { salvarDemanda } from '../services/auditoriaDemandasService';
+import { autorizarPelaGestao, normalizarCanalAutorizacao, carregarDecisoesPorChave, carregarSaldosAutorizadosPorChave, enviarAnexosAutorizacao, enviarParaAutorizacao, enviarParaSuprimentos } from '../services/transporteAutorizacoesService';
 import AnaliseFreteTabela from '../components/AnaliseFreteTabela';
+import ProdutividadeDiaFaturas from '../components/ProdutividadeDiaFaturas';
+import MeuPainelAuditor from '../components/MeuPainelAuditor';
+import DiagnosticoFaturasPainel from '../components/DiagnosticoFaturasPainel';
+import { carregarPartidasCtes } from '../services/diagnosticoFaturasService';
+import BoletoDaFatura from '../components/BoletoDaFatura';
+import BoletosPendentesPainel from '../components/BoletosPendentesPainel';
+import RoboAuditoriaPainel from '../components/RoboAuditoriaPainel';
+import LancamentosRoboFatura from '../components/LancamentosRoboFatura';
+import CampoCidadeIbge from '../components/CampoCidadeIbge';
+import { urlBaseApp } from '../utils/urlBaseApp';
+import { enviarLaudoPorEmail } from '../services/laudoEmailService';
+import { ctesSemNfDe, listarFilaAuditorRobo, listarRoboTransportadoras, normNome, ROBO_ENVIO_DIRETO_POR, ROBO_SEM_NF_POR, STATUS_ROBO_AUDITA } from '../services/auditorRoboService';
+import { parseDetalhesCalculoAuditoria, numeroFlexAuditoria, numeroValorNfAuditoria, numeroPesoAuditoria, montarCorrecoesCalculoFatura, escolherMaiorPeso } from '../utils/correcoesCalculoFatura';
+import { conferirNfseLancada, ehLinhaNfse } from '../utils/nfseFatura';
+import { listarLancamentosComFatura } from '../services/robosLancamentosService';
+import { normalizarNumeroFatura } from '../utils/robos/historicoLancamentos';
 import { TIPOS_AJUSTE_TABELA } from '../components/ModalChamadoAmdTabela';
 
+// Abre o detalhe completo de uma fatura por cima da tela atual (sem navegar): carrega a plataforma
+// sob demanda e usa o mesmo FaturaDetalhe da aba Faturas. Fechar volta para a tela de origem.
+export function FaturaDetalheModal({ faturaId, onClose }) {
+  const [estado, setEstado] = useState(null);
+  const [erro, setErro] = useState('');
+  useEffect(() => {
+    let ativo = true;
+    carregarPlataformaAuditoria().then((r) => { if (ativo) setEstado(r); }).catch((e) => { if (ativo) setErro(e.message || String(e)); });
+    return () => { ativo = false; };
+  }, []);
+  const fatura = estado?.faturas?.find((f) => String(f.id) === String(faturaId));
+  return (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 3000, overflow: 'auto', background: '#eef3f9', padding: 16 }}>
+      {!estado && !erro && <div className="panel-card">Carregando a fatura...</div>}
+      {erro && <div className="panel-card"><p className="error-text">Erro ao carregar: {erro}</p><button className="btn-secondary" onClick={onClose}>Fechar</button></div>}
+      {estado && !fatura && <div className="panel-card"><p>Fatura nao encontrada.</p><button className="btn-secondary" onClick={onClose}>Fechar</button></div>}
+      {estado && fatura && <FaturaDetalhe state={estado} fatura={fatura} onClose={onClose} onState={setEstado} />}
+    </div>
+  );
+}
+
+// Justificativa gravada quando a gestao libera uma fatura sem diferenca e nao escreve nada;
+// e o texto que seguira para a Verum na integracao.
+const JUSTIFICATIVA_PADRAO_SEM_DIVERGENCIA = 'Sem divergencia';
+
 const TABS = [
+  ['meu-painel', 'Meu Painel'],
+  ['robo', 'Robo'],
   ['dashboard', 'Dashboard'],
   ['painel', 'Painel'],
+  ['diagnostico', 'Diagnóstico'],
   ['faturas', 'Faturas'],
   ['aprovacao', 'Aprovacao da Gestao'],
   ['gestao', 'Centro de Gestores'],
@@ -199,6 +289,105 @@ function aplicarMascaraLaudoTransportador(linhas = [], opts = OPCOES_LAUDO_TRANS
   });
 }
 
+// Script (ES5) embutido nos laudos HTML: monta o Excel detalhado e formatado (cabecalho agrupado,
+// numeros como numero, chave como texto, cores e colunas ajustadas). Usado pelo laudo da fatura e pelo consolidado.
+const SCRIPT_EXCEL_LAUDO = `
+    function mapaDetalheLaudo(det){
+      var mapa={};
+      if(det&&det.classList.contains('detail-row')){
+        det.querySelectorAll('.calc-box').forEach(function(box){
+          var t=String(box.querySelector('h4')&&box.querySelector('h4').textContent||'Detalhes').trim();
+          box.querySelectorAll('.calc-line').forEach(function(l){
+            var k=String(l.querySelector('span')&&l.querySelector('span').textContent||'').trim();
+            var v=String(l.querySelector('strong')&&l.querySelector('strong').textContent||'').trim();
+            if(k)mapa[t+' - '+k]=v;
+          });
+        });
+      }
+      return mapa;
+    }
+    function escXls(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+    function celulaXls(v,texto){
+      var t=String(v==null?'':v).replace(/\\u00a0/g,' ').trim();
+      if(texto)return '<td style="mso-number-format:\\'\\\\@\\'">'+escXls(t)+'</td>';
+      var m;
+      if((m=t.match(/^R\\$\\s*(-?[\\d.]+,\\d+)$/))){var n=m[1].replace(/\\./g,'').replace(',','.');return '<td x:num="'+n+'" style="mso-number-format:\\'#,##0.00\\'">'+escXls(m[1])+'</td>'}
+      if((m=t.match(/^(-?[\\d.]+,\\d+)\\s*%$/))){var p=(parseFloat(m[1].replace(/\\./g,'').replace(',','.'))/100);return '<td x:num="'+p+'" style="mso-number-format:\\'0.00%\\'">'+escXls(t)+'</td>'}
+      if((m=t.match(/^(-?[\\d.]*\\d,\\d+)\\s*kg$/))){var k=m[1].replace(/\\./g,'').replace(',','.');return '<td x:num="'+k+'" style="mso-number-format:\\'#,##0.000\\'">'+escXls(m[1])+'</td>'}
+      if(/^-?\\d+(\\.\\d{3})*,\\d+$/.test(t)){var d=t.replace(/\\./g,'').replace(',','.');return '<td x:num="'+d+'" style="mso-number-format:\\'#,##0.00\\'">'+escXls(t)+'</td>'}
+      return '<td>'+escXls(t)+'</td>';
+    }
+    function montarXlsLaudo(fixas,registros){
+      var colunas=[];
+      registros.forEach(function(r){Object.keys(r.mapa).forEach(function(k){
+        if(colunas.indexOf(k)<0){colunas.push(k)}
+      })});
+      var porGrupo={};var ordemGrupos=[];
+      colunas.forEach(function(k){
+        var i=k.indexOf(' - ');var g=i>0?k.slice(0,i):'Detalhes';var campo=i>0?k.slice(i+3):k;
+        if(!porGrupo[g]){porGrupo[g]=[];ordemGrupos.push(g)}
+        porGrupo[g].push({chave:k,campo:campo});
+      });
+      var cores=['#1d4ed8','#0f766e','#9a3412','#6d28d9','#475569','#0e7490'];
+      var th='border:1px solid #94a3b8;color:#ffffff;font-weight:bold;text-align:center;vertical-align:middle;white-space:nowrap;';
+      var l1='<tr><th colspan="'+fixas.length+'" style="'+th+'background:#071d49">'+'CT-e'+'</th>';
+      var l2='<tr>';
+      fixas.forEach(function(n){l2+='<th style="'+th+'background:#071d49">'+escXls(n)+'</th>'});
+      var ordemCols=[];
+      ordemGrupos.forEach(function(g,gi){
+        var cor=cores[gi%cores.length];
+        l1+='<th colspan="'+porGrupo[g].length+'" style="'+th+'background:'+cor+'">'+escXls(g)+'</th>';
+        porGrupo[g].forEach(function(c){l2+='<th style="'+th+'background:'+cor+'">'+escXls(c.campo)+'</th>';ordemCols.push(c.chave)});
+      });
+      l1+='</tr>';l2+='</tr>';
+      var textoFixas={};fixas.forEach(function(n,i){if(/chave|cte|fatura|rota|canal|status|entrega|transportadora/i.test(n))textoFixas[i]=1});
+      var corpo='';
+      registros.forEach(function(r,idx){
+        var bg=idx%2?'#f1f5f9':'#ffffff';
+        var tr='<tr style="background:'+bg+'">';
+        r.base.forEach(function(v,i){tr+=celulaXls(v,/chave/i.test(fixas[i])||/^CT-e$/i.test(fixas[i])||!/peso|frete|calculo|diferenca/i.test(fixas[i]))});
+        ordemCols.forEach(function(k){tr+=celulaXls(r.mapa[k]||'',false)});
+        corpo+=tr+'</tr>';
+      });
+      var cab='<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8">'
+        +'<!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Laudo</x:Name><x:WorksheetOptions><x:FreezePanes/><x:FrozenNoSplit/><x:SplitHorizontal>2</x:SplitHorizontal><x:TopRowBottomPane>2</x:TopRowBottomPane><x:ActivePane>2</x:ActivePane></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->'
+        +'<style>table{border-collapse:collapse;font-family:Calibri,Arial;font-size:11px}td{border:1px solid #cbd5e1;padding:3px 6px;mso-number-format:General}</style></head><body>';
+      return cab+'<table>'+l1+l2+corpo+'</table></body></html>';
+    }
+    function gerarXlsLaudo(fixas,registros,nomeArquivo){
+      var html=montarXlsLaudo(fixas,registros);
+      var blob=new Blob(['\\ufeff',html],{type:'application/vnd.ms-excel;charset=utf-8'});
+      var url=URL.createObjectURL(blob);
+      var link=document.createElement('a');
+      link.href=url;link.download=nomeArquivo;
+      document.body.appendChild(link);link.click();link.remove();
+      setTimeout(function(){URL.revokeObjectURL(url)},1000);
+    }
+`;
+
+// Mesmo Excel do botao "Exportar Excel" do laudo consolidado, gerado aqui no app a partir do HTML do laudo.
+// Vai anexado no e-mail: a pre-visualizacao do Outlook nao roda o script do laudo, entao o botao nao funciona la.
+const FIXAS_EXCEL_CONSOLIDADO = ['Fatura', 'Transportadora', 'CT-e', 'Chave', 'Rota', 'Canal', 'Peso', 'Frete pago', 'Calculo AMD', 'Diferenca', 'Status', 'Entrega'];
+function gerarXlsDoLaudoConsolidado(htmlLaudo) {
+  if (typeof DOMParser === 'undefined') return '';
+  // eslint-disable-next-line no-new-func
+  const { mapaDetalheLaudo, montarXlsLaudo } = new Function(`${SCRIPT_EXCEL_LAUDO}; return { mapaDetalheLaudo: mapaDetalheLaudo, montarXlsLaudo: montarXlsLaudo };`)();
+  const doc = new DOMParser().parseFromString(htmlLaudo, 'text/html');
+  const corpo = doc.getElementById('tabela-faturas-body');
+  if (!corpo) return '';
+  const regs = [];
+  [...corpo.children].filter((tr) => tr.classList.contains('main-row')).forEach((fat) => {
+    const grupo = fat.nextElementSibling;
+    if (!grupo || !grupo.classList.contains('detail-row')) return;
+    grupo.querySelectorAll('tbody .main-row').forEach((cte) => {
+      const base = [fat.cells[0].textContent.trim(), fat.cells[1].textContent.trim()];
+      for (let j = 0; j < cte.cells.length; j += 1) base.push(cte.cells[j].textContent.trim());
+      regs.push({ base, mapa: mapaDetalheLaudo(cte.nextElementSibling) });
+    });
+  });
+  return `\ufeff${montarXlsLaudo(FIXAS_EXCEL_CONSOLIDADO, regs)}`;
+}
+
 function detalhesCalculoHtmlFatura(item = {}, opts = {}) {
   const { masked = false, calculadoPublico, diffPublico } = opts;
   if (masked) {
@@ -267,6 +456,13 @@ function detalhesCalculoHtmlFatura(item = {}, opts = {}) {
     </div>
   </div>`;
 }
+// Numeros de fatura colados (um por linha, virgula, ponto e virgula ou espaco): qualquer tamanho (ex.: 4592), sem
+// zeros a esquerda. Diferente do filtro de CT-e, que exige 5+ digitos para nao pegar lixo.
+function extrairNumerosFatura(texto = '') {
+  return [...new Set(String(texto || '').split(/[\s,;]+/).map((p) => p.replace(/\D/g, '').replace(/^0+(?=\d)/, '')).filter(Boolean))];
+}
+const numeroFaturaComparavel = (numero) => String(numero || '').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+
 function extrairIdentificadoresCte(texto = '') {
   return [...new Set(String(texto || '').match(/\d{5,}/g) || [])];
 }
@@ -398,6 +594,16 @@ function mesclarDetalheComReferenciaAuditoria(item = {}, referenciaCtes = new Ma
     // prioriza sempre ele; item.detalhes_calculo costuma ser antigo/vazio
     // (veio da importacao da fatura, sem o calculo detalhado).
     detalhes_calculo: base.detalhes_calculo || item.detalhes_calculo || null,
+    // Campos leves da origem do valor (a listagem nao carrega o detalhe completo).
+    origem_motor: base.origem_motor || item.origem_motor || '',
+    origem_dist: base.origem_dist || item.origem_dist || '',
+    origem_tabela: base.origem_tabela || item.origem_tabela || '',
+    origem_rota: base.origem_rota || item.origem_rota || '',
+    origem_cidade: base.origem_cidade || item.origem_cidade || '',
+    origem_destino_cidade: base.origem_destino_cidade || item.origem_destino_cidade || '',
+    origem_transgp_situacao: base.origem_transgp_situacao || item.origem_transgp_situacao || '',
+    origem_contratado: base.origem_contratado || item.origem_contratado || '',
+    origem_transportadora: base.origem_transportadora || item.origem_transportadora || '',
     calculado_frete_verum: verum || Number(item.calculado_frete_verum || 0),
     diferenca_verum: diferencaVerum,
     calculado_frete: amd,
@@ -406,25 +612,25 @@ function mesclarDetalheComReferenciaAuditoria(item = {}, referenciaCtes = new Ma
     // Idem: se a base calculou com sucesso (motivo vazio), nao reaproveitar
     // o motivo antigo do item ("Transportadora nao encontrada" de uma
     // checagem anterior) so porque o texto da base esta vazio.
-    motivo_divergencia: amd > 0 ? (base.motivo_sem_calculo || '') : (base.motivo_sem_calculo || item.motivo_divergencia || ''),
+    // Canal cobrado divergente (CT-e cobrado pela tabela do outro canal) vira o
+    // motivo da linha pro auditor enxergar sem abrir o detalhe.
+    motivo_divergencia: amd > 0
+      ? (base.motivo_sem_calculo || base.detalhes_calculo?.canal_cobrado_divergente?.observacao || base.detalhes_calculo?.canal_invertido_aceito?.observacao || '')
+      : (base.motivo_sem_calculo || item.motivo_divergencia || ''),
   };
 }
-function parseDetalhesCalculoAuditoria(valor) {
-  if (!valor) return {};
-  if (typeof valor === 'object') return valor;
-  try { return JSON.parse(valor); } catch { return {}; }
-}
-
-function numeroFlexAuditoria(valor) {
-  if (typeof valor === 'number') return Number.isFinite(valor) ? valor : 0;
-  const texto = String(valor ?? '').trim();
-  if (!texto) return 0;
-  const limpo = texto.replace(/R\$|kg|%/gi, '').replace(/\s/g, '');
-  const normalizado = limpo.includes(',')
-    ? limpo.replace(/\./g, '').replace(',', '.')
-    : limpo;
-  const n = Number(normalizado);
-  return Number.isFinite(n) ? n : 0;
+// Peso do Tracking com o fator de cubagem da TABELA da transportadora (o mesmo do calculo), e nao 300 fixo.
+// `pt` vem de buscarPesosTrackingPorChaves (pesoCubado = cubagem x 300). Sem fator conhecido, mantem o x300.
+function pesoTrackingComFatorTabela(pt, ...detalhes) {
+  if (!pt) return pt;
+  const fatorDe = (d) => {
+    const det = parseDetalhesCalculoAuditoria(d);
+    return Number(det.fatorCubagem || det.fator_cubagem || det.componentes_base?.fatorCubagem || det.componentes_base?.fator_cubagem || 0);
+  };
+  const fator = detalhes.map(fatorDe).find((v) => v > 0) || 0;
+  if (!fator) return pt;
+  const pesoCubado = Number(((Number(pt.pesoCubado || 0) / 300) * fator).toFixed(3));
+  return { ...pt, pesoCubado, pesoCalculado: Math.max(Number(pt.pesoFisico || 0), pesoCubado), fatorCubagem: fator };
 }
 
 function percentualAplicadoAuditoria(frete = {}, detalhes = {}, resultado = {}) {
@@ -437,71 +643,6 @@ function percentualAplicadoAuditoria(frete = {}, detalhes = {}, resultado = {}) 
   );
   const valorNf = numeroValorNfAuditoria(resultado);
   return valorPercentual > 0 && valorNf > 0 ? (valorPercentual / valorNf) * 100 : 0;
-}
-
-function numeroValorNfAuditoria(item = {}, base = null) {
-  const detalhes = parseDetalhesCalculoAuditoria(item.detalhes_calculo || base?.detalhes_calculo);
-  const candidatos = [
-    item.valor_nf,
-    item.valorNF,
-    item.nf_venda,
-    item.valor_nota,
-    item.valor_mercadoria,
-    item.valorMercadoria,
-    item.valor_produtos,
-    item.valorProdutos,
-    base?.valor_nf,
-    base?.valorNF,
-    base?.nf_venda,
-    base?.valor_nota,
-    base?.valor_mercadoria,
-    base?.valorMercadoria,
-    detalhes.valor_nf,
-    detalhes.valorNF,
-    detalhes.valorNf,
-    detalhes.valor_nota,
-    detalhes.valorNfInformado,
-    detalhes.valorNFInformado,
-    detalhes.resumo?.valor_nf,
-    detalhes.resumo?.valorNF,
-    detalhes.resumo?.valorNf,
-    detalhes.frete?.valorNFInformado,
-    detalhes.frete?.valorNf,
-    detalhes.frete?.valor_nf,
-  ];
-  for (const candidato of candidatos) {
-    const n = numeroFlexAuditoria(candidato);
-    if (n > 0) return n;
-  }
-  return 0;
-}
-
-function numeroPesoAuditoria(item = {}, base = null) {
-  const detalhes = parseDetalhesCalculoAuditoria(item.detalhes_calculo || base?.detalhes_calculo);
-  const candidatos = [
-    item.peso,
-    item.peso_declarado,
-    item.pesoDeclarado,
-    item.peso_final,
-    item.pesoFinal,
-    item.peso_total,
-    item.pesoTotal,
-    item.peso_kg,
-    base?.peso,
-    base?.peso_declarado,
-    base?.pesoDeclarado,
-    base?.peso_final,
-    base?.pesoFinal,
-    detalhes.peso_considerado,
-    detalhes.peso_declarado_cte,
-    detalhes.componentes_base?.pesoConsiderado,
-    detalhes.frete?.pesoConsiderado,
-  ];
-  for (const candidato of candidatos) {
-    const n = numeroFlexAuditoria(candidato);
-    if (n > 0) return n;
-  }
-  return 0;
 }
 
 function temChaveNfAuditoria(item = {}, base = null) {
@@ -559,6 +700,50 @@ function motivoAuditoriaLinha(item = {}, semValorNf = false) {
   if (/sem\s+valor\s+nf|informar\s+chave\s+nf/i.test(motivo)) return '-';
   return nomeStatus(motivo || '-');
 }
+// De onde veio o valor da coluna AMD: DIST (TransGP / fluxo / resposta da Operacao) ou tabela.
+// A listagem traz so campos leves (origem_*); o detalhe completo, quando existe, tem prioridade.
+function origemValorAuditoria(item = {}) {
+  if (!Number(item.calculado_frete || 0)) return { txt: '-', title: 'Sem cálculo' };
+  const det = item.detalhes_calculo || {};
+  const d = {
+    motor: det.motor || item.origem_motor || '',
+    dist: det.dist || item.origem_dist || '',
+    tabela: det.tabela_nome_aplicada || det.tabela_alternativa_aplicada || item.origem_tabela || '',
+    tabelaId: det.tabela_id_aplicada || '',
+    rota: det.rota_nome || item.origem_rota || '',
+    origem: det.origem_cidade || item.origem_cidade || '',
+    destino: det.destino_cidade || item.origem_destino_cidade || '',
+    situacao: det.transgp_situacao || item.origem_transgp_situacao || '',
+    contratado: det.valor_autorizado_viagem ?? item.origem_contratado ?? '',
+    tipoVeiculo: det.tipo_veiculo || '',
+    transportadora: item.transportadora_tabela || det.transportadora_tabela || item.origem_transportadora || '',
+  };
+  const dist = String(d.dist || '').trim();
+  const contratado = Number(d.contratado) > 0 ? dinheiro(d.contratado) : '';
+  const trajeto = [d.origem, d.destino].filter(Boolean).join(' → ');
+  switch (d.motor) {
+    case 'transgp_api':
+      return { txt: dist ? `DIST ${dist}` : 'DIST TransGP', sub: `TransGP · ${contratado ? `contratado ${contratado}` : 'sem contratado'}`, title: `Auditoria da TransGP (${d.situacao || 'situação não informada'}): a DIST decidiu o pagamento. O AMD repete o valor do CT-e; o frete contratado da DIST é ${contratado || 'vazio'}.` };
+    case 'fluxo_lotacao':
+      return { txt: dist ? `DIST ${dist}` : 'DIST do fluxo', sub: `Fluxo de lotação${contratado ? ` · ${contratado}` : ''}`, title: `Valor da DIST no fluxo de lotação (tabela lotacao_cargas, campo frete da viagem${contratado ? `: ${contratado}` : ''}). Não vem de tabela de frete.${trajeto ? ` Rota: ${trajeto}.` : ''}${d.tipoVeiculo ? ` Veículo: ${d.tipoVeiculo}.` : ''}` };
+    case 'resposta_operacao_lotacao':
+      return { txt: dist ? `DIST ${dist}` : 'DIST (Operação)', sub: 'Resposta da Operação', title: 'DIST escolhida pela Operação ao responder o questionamento.' };
+    case 'tabela_lotacao':
+      return { txt: 'Tabela de lotação', sub: trajeto || 'Lotação', title: `Tabela de lotação${trajeto ? `: ${trajeto}` : ''}${d.tipoVeiculo ? ` (${d.tipoVeiculo})` : ''}` };
+    case 'simulador_realizado':
+      return { txt: 'Simulador', sub: 'Realizado', title: 'Valor simulado pelo realizado.' };
+    default: {
+      const tabela = d.tabela || (d.tabelaId ? `Tabela ${d.tabelaId}` : 'Principal');
+      const rota = d.rota || trajeto;
+      return {
+        txt: `Tabela: ${tabela}`,
+        sub: rota ? `Rota: ${rota}` : (d.origem ? `Origem: ${d.origem}` : 'Frete'),
+        title: ['Calculado pela tabela de frete da transportadora.', d.transportadora && `Transportadora: ${d.transportadora}`, `Tabela: ${tabela}`, d.origem && `Origem da tabela: ${d.origem}`, rota && `Rota: ${rota}`].filter(Boolean).join(' | '),
+      };
+    }
+  }
+}
+
 function resumirDetalhesAuditoria(lista = [], tolerancia = TOLERANCIA_PADRAO) {
   const total = lista.length;
   const calculados = lista.filter((item) => Number(item.calculado_frete || 0) > 0).length;
@@ -592,6 +777,113 @@ function resumirDetalhesAuditoria(lista = [], tolerancia = TOLERANCIA_PADRAO) {
     totalDescontar: Math.max(0, cobrancaAcima - cobrancaAbaixo),
   };
 }
+
+function auditoriaEstaIncompleta(resumo = {}) {
+  const total = Number(resumo.total || 0);
+  const calculados = Number(resumo.calculados || 0);
+  const semCalculo = Number(resumo.semCalculo || 0);
+  return total === 0 || semCalculo > 0 || calculados < total;
+}
+
+// Detalhes dos CT-es das faturas EXATAMENTE como a tela da fatura os monta:
+// fatura_detalhes deduplicado + resultado fresco da auditoria + saldo autorizado.
+// Lista, liberacao em lote e tela da fatura precisam usar o mesmo numero.
+async function carregarDetalhesExatosFaturas(faturaIds = []) {
+  const saida = new Map();
+  const ids = [...new Set(faturaIds.filter(Boolean))];
+  for (let i = 0; i < ids.length; i += 10) {
+    const parte = ids.slice(i, i + 10);
+    const brutos = await Promise.all(parte.map((id) => carregarDetalhesFaturaSupabase(id)));
+    const unicos = brutos.map((lista) => deduplicarDetalhesFatura(lista || []));
+    const todos = unicos.flat();
+    const referencia = await buscarReferenciaCtes(todos.flatMap((item) => [item.chave_cte, item.numero_cte]), { lancarErro: true });
+    const chaves = todos.flatMap((item) => [
+      item.chave_cte, item.chave_nfe,
+      referencia.get(normalizarChaveCte(item.chave_cte))?.chave_nfe,
+    ]).filter(Boolean);
+    const saldos = chaves.length ? await carregarSaldosAutorizadosPorChave(chaves) : new Map();
+    parte.forEach((id, idx) => {
+      saida.set(id, unicos[idx]
+        .map((item) => mesclarDetalheComReferenciaAuditoria(item, referencia))
+        .map((item) => aplicarSaldoTransporteNoDetalhe(item, saldos, referencia)));
+    });
+  }
+  return saida;
+}
+
+// Resumo exato por fatura para a lista: valor a descontar (mesmo calculo do
+// detalhe) + entrega dos CT-es (tracking/comprovantes).
+export async function resumirFaturasExato(faturaIds = []) {
+  const resultado = new Map();
+  const detalhesPorFatura = await carregarDetalhesExatosFaturas(faturaIds);
+  const tolerancia = carregarToleranciaAuditoria();
+  const todos = [];
+  detalhesPorFatura.forEach((lista, id) => lista.forEach((item) => todos.push({ ...item, __fatura: id })));
+  let entrega = new Map();
+  try { entrega = await buscarStatusEntregaCtes(todos); } catch { entrega = null; }
+  detalhesPorFatura.forEach((lista, id) => {
+    const resumo = resumirDetalhesAuditoria(lista, tolerancia);
+    let entregues = 0;
+    let semTracking = 0;
+    lista.forEach((item) => {
+      const st = entrega?.get(chaveEntregaRegistro(item))?.status;
+      if (st === STATUS_ENTREGA.ENTREGUE) entregues += 1;
+      else if (st !== STATUS_ENTREGA.NAO_ENTREGUE) semTracking += 1;
+    });
+    resultado.set(id, {
+      total: lista.length,
+      calculados: resumo.calculados,
+      entregues,
+      pendentes: entrega ? lista.length - entregues : null,
+      semTracking,
+      fretePago: Number(resumo.fretePago.toFixed(2)),
+      calculoAmd: Number(resumo.calculoAmd.toFixed(2)),
+      maior: Number(resumo.cobrancaAcima.toFixed(2)),
+      menor: Number(resumo.cobrancaAbaixo.toFixed(2)),
+      semCalculo: resumo.semCalculo,
+      divergentes: resumo.divergentes,
+    });
+  });
+  return resultado;
+}
+
+// Robo auditor: garante que os CT-es das faturas tenham o calculo AMD gravado (mesmo passo do
+// "Recalcular CT-es" da lista), sem mexer no status da fatura. Depois disso o resumo exato
+// (resumirFaturasExato) enxerga o resultado fresco.
+export async function calcularCtesFaturasParaRobo(faturas = [], aoProgredir = () => {}) {
+  const MAX_CTES_BLOCO = 300;
+  const chaves = [];
+  for (let i = 0; i < faturas.length; i += 1) {
+    const fatura = faturas[i];
+    aoProgredir({ etapa: 'buscando_ctes', atual: i + 1, total: faturas.length });
+    let detalhes = await carregarDetalhesFaturaSupabase(fatura.id);
+    if (detalhes.some((item) => !item.chave_cte)) {
+      detalhes = (await vincularChavesDetalhesPorNumero(fatura, detalhes)).detalhes;
+    }
+    detalhes.forEach((item) => { if (item.chave_cte) chaves.push(item.chave_cte); });
+  }
+  const unicas = [...new Set(chaves)];
+  let calculados = 0;
+  for (let i = 0; i < unicas.length; i += MAX_CTES_BLOCO) {
+    aoProgredir({ etapa: 'calculando', atual: Math.min(i + MAX_CTES_BLOCO, unicas.length), total: unicas.length });
+    const { registros } = await processarCtesPorChave(unicas.slice(i, i + MAX_CTES_BLOCO), () => {}, { ignorarCubagem: true });
+    if (registros.length) {
+      const competenciaRef = registros.find((r) => r.competencia)?.competencia || new Date().toISOString().slice(0, 7);
+      await salvarRecorteCarregadoAuditoria({ competencia: competenciaRef, registros });
+      calculados += registros.length;
+    }
+  }
+  return { ctes: unicas.length, calculados };
+}
+
+// Valor a descontar da fatura conforme a escolha do auditor (salva na fatura):
+// considerar cobranca a menor = maior - menor (minimo zero); senao so a maior.
+export function descontoConformeEscolha(cobrancaAcima, cobrancaAbaixo, considerarMenor) {
+  const maior = Number(cobrancaAcima || 0);
+  const menor = Number(cobrancaAbaixo || 0);
+  return Number((considerarMenor ? Math.max(0, maior - menor) : maior).toFixed(2));
+}
+export const faturaConsideraMenor = (fatura) => Boolean(fatura?.auditoria_considerar_menor);
 
 const AUDITORIA_TOLERANCIA_KEY = 'amd_auditoria_cte_tolerancia_v1';
 const TOLERANCIA_PADRAO = { acima: 1, abaixo: 5 };
@@ -791,6 +1083,17 @@ function PainelDetalheCalculo({ resultado, onMudarPagina, onAbrirTransportadoras
           {linhaDetalhe('Tabela específica', det.tabela_nome_aplicada || det.tabela_alternativa_aplicada || (det.tabela_id_aplicada ? `Tabela ${det.tabela_id_aplicada}` : 'Principal'), true)}
           {det.tabela_id_aplicada ? linhaDetalhe('ID da tabela', det.tabela_id_aplicada) : null}
           {linhaDetalhe('Canal', resultado.canal || det.canal || '-')}
+          {det.canal_cobrado_divergente ? (
+            <div style={{ margin: '6px 0', padding: '6px 8px', borderRadius: 6, fontSize: 12, fontWeight: 700, background: det.canal_cobrado_divergente.situacao === 'COBRADO_A_MAIOR' ? '#fef2f2' : '#f0fdf4', color: det.canal_cobrado_divergente.situacao === 'COBRADO_A_MAIOR' ? '#b91c1c' : '#15803d' }}>
+              {det.canal_cobrado_divergente.observacao}
+            </div>
+          ) : null}
+          {det.canal_invertido_aceito ? (
+            <div style={{ margin: '6px 0', padding: '6px 8px', borderRadius: 6, fontSize: 12, fontWeight: 700, background: '#eff6ff', color: '#1d4ed8' }}>
+              {det.canal_invertido_aceito.observacao}
+            </div>
+          ) : null}
+          {det.tabela_hub ? linhaDetalhe('Tabela HUB', det.tabela_hub.observacao || `Calculado pela tabela de ${det.tabela_hub.origem_hub}.`, true) : null}
           {linhaDetalhe('Origem tabela', det.origem_cidade || '-')}
           {linhaDetalhe('Tabela validada?', det.origem_validada ? `Sim${det.origem_validado_por ? ` (${det.origem_validado_por})` : ''}` : 'Não')}
           {det.calculo_devolucao_invertida ? linhaDetalhe('Regra devolucao', det.observacao_devolucao || 'Calculado pela rota de ida equivalente.', true) : null}
@@ -903,11 +1206,11 @@ function PainelDetalheCalculo({ resultado, onMudarPagina, onAbrirTransportadoras
           {linhaTaxa('TRT', taxas.trt)}
           {linhaTaxa('Suframa', taxas.suframa)}
           {linhaTaxa('Outras', taxas.outras)}
-          {linhaTaxa('Taxa extra', taxas.taxaExtra)}
+          {linhaTaxa('Taxas coringa (total)', taxas.taxaExtra)}
           {taxaExtraDetalhes
             .filter((taxa) => !ocultarZeradas || Number(taxa.valor) > 0)
             .map((taxa, i) => linhaDetalhe(
-              `${taxa.nome || `Extra ${i + 1}`}${Number(taxa.valorPorPeso) > 0 ? ` (${dinheiroMaybe(taxa.valorPorPeso)} / ${Number(taxa.pesoBase) || 100} kg)` : ''}`,
+              `${taxa.nome || `Extra ${i + 1}`}${Number(taxa.valorPorPeso) > 0 ? ` (${dinheiroMaybe(taxa.valorPorPeso)} / ${Number(taxa.pesoBase) || 100} kg)` : ''}${Number(taxa.valorKg) > 0 ? ` (${dinheiroMaybe(taxa.valorKg)}/kg${Number(taxa.franquiaKg) > 0 ? ` acima de ${Number(taxa.franquiaKg)} kg` : ''}${Number(taxa.min) > 0 ? `, mín. ${dinheiroMaybe(taxa.min)}` : ''})` : ''}`,
               dinheiroMaybe(taxa.valor)
             ))}
           {linhaDetalhe('Total taxas', dinheiroMaybe(totalTaxas), true)}
@@ -969,17 +1272,21 @@ function faturaNaJanelaVencimento(fatura, preset) {
 // Fatura 100% auditada: todos os CT-es vinculados já passaram pelo cálculo
 // (auditados >= totais, com pelo menos 1 CT-e). Não exige "sem divergência" —
 // só que o resultado já é definitivo, não tem mais nada pendente de cálculo.
-function faturaTotalmenteAuditada(fatura) {
-  const totais = Number(fatura.ctes_totais || 0);
-  const auditados = Number(fatura.ctes_auditados || 0);
-  return totais > 0 && auditados >= totais;
+// Com a contagem exata (a mesma da tela da fatura, de resumirFaturasExato) o numero gravado na fatura, que pode estar
+// velho, deixa de valer: "100% auditada" na capa so aparece se a tela da fatura tambem mostra tudo calculado.
+function contagemAuditoria(fatura, exato) {
+  if (exato) return { total: Number(exato.total || 0), calculados: Number(exato.calculados || 0), exata: true };
+  return { total: Number(fatura.ctes_totais || 0), calculados: Number(fatura.ctes_auditados || 0), exata: false };
+}
+function faturaTotalmenteAuditada(fatura, exato = null) {
+  const { total, calculados } = contagemAuditoria(fatura, exato);
+  return total > 0 && calculados >= total;
 }
 
 function situacaoPagamentoFatura(fatura) {
   if (fatura.status === 'PAGA' || fatura.status === 'PAGA_COM_DESCONTO') return 'PAGO';
   if (fatura.status === 'PAGA_COM_DIVERGENCIA') return 'PAGO_DIVERGENTE';
-  if (fatura.partida) return 'PARTIDA_LANCADA';
-  if (fatura.lancamento_financeiro) return 'LANCADA_FINANCEIRO';
+  if (fatura.partida || fatura.lancamento_financeiro) return 'LANCADA_FINANCEIRO';
   return 'NAO_PAGO';
 }
 
@@ -992,9 +1299,71 @@ function corAlerta(fatura) {
   return '#04a484';
 }
 
-function Card({ label, value, detail, color = '#9153F0' }) {
+// Lista com busca: digita um pedaço do nome e filtra as opções (sem acento,
+// sem diferenciar maiúscula). opcoes = [{ value, label }].
+function SelectBuscavel({ value, onChange, opcoes = [], placeholder = 'Digite para buscar...', style, disabled = false }) {
+  const [aberto, setAberto] = useState(false);
+  const [busca, setBusca] = useState('');
+  const ref = useRef(null);
+  useEffect(() => {
+    const fora = (e) => { if (ref.current && !ref.current.contains(e.target)) setAberto(false); };
+    document.addEventListener('mousedown', fora);
+    return () => document.removeEventListener('mousedown', fora);
+  }, []);
+  const normalizar = (texto) => String(texto || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const termo = normalizar(busca.trim());
+  const filtradas = termo ? opcoes.filter((o) => normalizar(o.label).includes(termo)) : opcoes;
+  const selecionada = opcoes.find((o) => String(o.value) === String(value));
+  const escolher = (o) => { onChange(o.value); setAberto(false); setBusca(''); };
   return (
-    <div className="summary-card audit-kpi" style={{ borderLeft: `4px solid ${color}` }}>
+    <div ref={ref} style={{ position: 'relative', minWidth: 260, ...style }}>
+      <input
+        value={aberto ? busca : (selecionada?.label || '')}
+        onChange={(e) => { setBusca(e.target.value); if (!aberto) setAberto(true); }}
+        onFocus={() => { setBusca(''); setAberto(true); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setAberto(false);
+          if (e.key === 'Enter' && filtradas.length) { e.preventDefault(); escolher(filtradas[0]); }
+        }}
+        placeholder={placeholder}
+        title={selecionada?.label || ''}
+        autoComplete="off"
+        disabled={disabled}
+        style={{ width: '100%', boxSizing: 'border-box', textOverflow: 'ellipsis' }}
+      />
+      {aberto && !disabled ? (
+        <div style={{ position: 'absolute', zIndex: 60, top: '100%', left: 0, right: 0, marginTop: 4, maxHeight: 280, overflowY: 'auto', background: '#fff', border: '1px solid #cbd5e1', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,0.12)', minWidth: 320 }}>
+          {filtradas.slice(0, 300).map((o) => {
+            const ativa = String(o.value) === String(value);
+            return (
+              <div
+                key={o.value}
+                onMouseDown={(e) => { e.preventDefault(); escolher(o); }}
+                style={{ padding: '7px 10px', fontSize: 13, cursor: 'pointer', borderBottom: '1px solid #f1f5f9', background: ativa ? '#eff6ff' : '#fff', fontWeight: ativa ? 700 : 500 }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = '#f1f5f9'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = ativa ? '#eff6ff' : '#fff'; }}
+              >
+                {o.label}
+              </div>
+            );
+          })}
+          {!filtradas.length ? <div style={{ padding: '8px 10px', fontSize: 12, color: '#94a3b8' }}>Nada encontrado.</div> : null}
+          {filtradas.length > 300 ? <div style={{ padding: '6px 10px', fontSize: 11, color: '#94a3b8' }}>Mostrando 300. Refine a busca.</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function Card({ label, value, detail, color = '#9153F0', onClick, ativo = false, titulo }) {
+  return (
+    <div
+      className="summary-card audit-kpi"
+      style={{ borderLeft: `4px solid ${color}`, ...(onClick ? { cursor: 'pointer' } : {}), ...(ativo ? { boxShadow: `0 0 0 2px ${color}`, background: '#f8fafc' } : {}) }}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      title={onClick ? (titulo || 'Clique para filtrar os CT-es') : undefined}
+    >
       <span>{label}</span>
       <strong>{value}</strong>
       {detail && <small>{detail}</small>}
@@ -1109,6 +1478,8 @@ function Dashboard({ state }) {
 }
 
 const JANELA_VENCIMENTO_OPCOES = [7, 10, 15, 20, 30];
+const A_VENCER_ALERTA_DIAS = 10;
+const ATRASO_MAX_ALERTA_DIAS = 60; // atrasadas: so ate 2 meses para tras
 // "Lancada"/"paga" nao e o campo status (RECEBIDA/COM_DIVERGENCIA/...) — e o
 // status de PAGAMENTO (situacaoPagamentoFatura, mesmo usado na coluna
 // "Pagamento" da lista de faturas), que depende de lancamento_financeiro/
@@ -1127,6 +1498,8 @@ const ROTULO_PAGAMENTO = {
 // "Liberada" = passou da auditoria pro fluxo de pagamento. Se isso aconteceu
 // sem 100% dos CT-es auditados, alguem pulou etapa.
 const STATUS_LIBERADAS = new Set(['PRONTA_PARA_PAGAMENTO', 'LIBERADA_COM_DESCONTO', 'ENVIADA_AO_FINANCEIRO', 'PAGA', 'PAGA_COM_DESCONTO', 'PAGA_COM_DIVERGENCIA']);
+// Fatura em aberto sem o Id do OMS: nao consegue ser liberada no OMS/SAP (importe o Id pela planilha da Verum).
+const semIdOms = (f) => Boolean(f) && !ENCERRADOS.has(f.status) && !String(f.status || '').startsWith('PAGA') && !omsInvoiceIdValido(f.oms_invoice_id);
 // Gerar o laudo pro transportador marca AGUARDANDO_TRANSPORTADORA, exceto
 // quando a fatura ja esta mais adiante no fluxo (reimprimir o laudo nao pode
 // fazer uma fatura ja liberada/paga/cancelada "voltar" de status).
@@ -1646,24 +2019,147 @@ ${blocos || '<section>Nenhuma fatura na janela/filtros selecionados.</section>'}
   );
 }
 
+// Liberacao em lote para pagamento (lista de faturas e Diagnostico usam esta MESMA regra): sem cobranca a maior e com a
+// auditoria completa vai para PRONTA_PARA_PAGAMENTO (e segue ao OMS/SAP, com a trava de partidas); senao vai para
+// AGUARDANDO_APROVACAO_GESTAO e so vai ao OMS quando a gestao aprovar. respostaAuditor = respostas do questionario.
+// Trava do AMD (pedido do usuario, 22/11/2026): a fatura so segue para liberacao (pagamento OU aprovacao da gestao)
+// com TODOS os CT-es com partida no SAP e nenhuma partida compensada (Fenix ou outra). NFS-e nao entra na conta.
+// Identifica ANTES de aprovar, e nao so na hora do envio ao OMS. Map(faturaId -> { apta, mensagem, pendentes }).
+export async function conferirPartidasParaLiberar(faturas = []) {
+  const mapa = await carregarResumoCtesFaturas(faturas.map((f) => f.id));
+  return new Map(faturas.map((f) => [f.id, aptidaoEnvioSap(mapa.get(String(f.id)))]));
+}
+
+export async function liberarFaturasEmLote({ state, faturas: faturasEntrada = [], respostaAuditor = '', sessao, aoProgredir = () => {} }) {
+  const aptidoes = await conferirPartidasParaLiberar(faturasEntrada);
+  const bloqueadasPartida = faturasEntrada.filter((f) => !aptidoes.get(f.id)?.apta)
+    .map((f) => ({ fatura: f, mensagem: aptidoes.get(f.id)?.mensagem || 'CT-es sem partida no SAP.' }));
+  const faturas = faturasEntrada.filter((f) => aptidoes.get(f.id)?.apta);
+  const textoBloqueadas = bloqueadasPartida.length
+    ? ` NÃO liberadas (${bloqueadasPartida.length}) por CT-e sem partida no SAP: ${bloqueadasPartida.slice(0, 5).map((b) => `${b.fatura.numero_fatura} (${b.mensagem})`).join(' | ')}${bloqueadasPartida.length > 5 ? ` +${bloqueadasPartida.length - 5}` : ''}. Lance/atualize as partidas no SAP e libere de novo.`
+    : '';
+  if (!faturas.length) {
+    return { next: state, mensagem: `Nenhuma fatura liberada.${textoBloqueadas}`, enviadasParaAprovacao: 0, liberadasOms: { total: 0, pendentes: [] }, bloqueadasPartida };
+  }
+  let next = state;
+  let enviadasParaAprovacao = 0;
+  const liberadasOms = { total: 0, pendentes: [] };
+  // Uma unica carga agrupada garante o mesmo snapshot para todo o lote e
+  // evita repetir detalhes + referencia + saldos uma fatura por vez.
+  const detalhesExatosLote = await carregarDetalhesExatosFaturas(faturas.map((item) => item.id));
+  for (let i = 0; i < faturas.length; i += 1) {
+    const fatura = next.faturas.find((item) => item.id === faturas[i].id) || faturas[i];
+    aoProgredir({ etapa: 'atualizando_faturas_lote', carregados: i + 1, total: faturas.length });
+    let payload = { ...fatura };
+    let evento = {
+      acao: 'EDICAO_EM_MASSA',
+      descricao: 'Fatura atualizada em massa.',
+      usuario_nome: sessao?.nome || sessao?.email || 'Usuario local',
+      usuario_email: sessao?.email || '',
+    };
+    const detalhesFatura = detalhesExatosLote.get(fatura.id) || [];
+    const resumo = resumirDetalhesAuditoria(detalhesFatura, carregarToleranciaAuditoria());
+    // valor_fatura (confiavel) - calculado, nao cobrancaAcima-cobrancaAbaixo:
+    // essas duas dependem da soma do valor_frete por CT-e, que fica errada
+    // quando algum CT-e veio com valor_frete zerado/incompleto no arquivo.
+    const saldo = Number((Number(fatura.valor_fatura || 0) - resumo.calculoAmd).toFixed(2));
+    // Em lote nao da pra perguntar item a item se o desconto vai ser
+    // aplicado — quem nao fecha (saldo acima da tolerancia) vai direto
+    // pra aprovacao da gestao em vez de liberar com a divergencia solta.
+    // Desconto = cobranca a MAIOR por CT-e (o saldo liquido pode ser negativo e esconder CT-es cobrados a mais);
+    // so abate a cobranca a menor se a fatura foi marcada para considera-la.
+    const descontoDevido = descontoConformeEscolha(resumo.cobrancaAcima, resumo.cobrancaAbaixo, faturaConsideraMenor(fatura));
+    // A escolha de considerar a menor altera o valor, mas nao cria uma
+    // aprovacao sem valor: desconto final zero libera normalmente.
+    const cobrancaMenor = Number(resumo.cobrancaAbaixo.toFixed(2));
+    const auditoriaIncompleta = auditoriaEstaIncompleta(resumo);
+    const precisaAprovacao = auditoriaIncompleta || descontoDevido > TOLERANCIA_DESCONTO_PENDENTE;
+    const statusNovo = precisaAprovacao ? 'AGUARDANDO_APROVACAO_GESTAO' : 'PRONTA_PARA_PAGAMENTO';
+    if (precisaAprovacao) enviadasParaAprovacao += 1;
+    payload = {
+      ...payload,
+      status: statusNovo,
+      valor_calculado: Number(resumo.calculoAmd.toFixed(2)),
+      diferenca: saldo,
+      valor_recuperado: descontoDevido,
+      ctes_totais: resumo.total || payload.ctes_totais,
+      ctes_auditados: resumo.calculados,
+      ctes_divergentes: resumo.divergentes,
+      ctes_sem_calculo: resumo.semCalculo,
+      auditoria_cobranca_acima: Number(resumo.cobrancaAcima.toFixed(2)),
+      auditoria_cobranca_abaixo: Number(resumo.cobrancaAbaixo.toFixed(2)),
+      auditoria_total_descontar: descontoDevido,
+      desconto_aplicado_confirmado: !precisaAprovacao,
+      desconto_pendente_valor: precisaAprovacao && !auditoriaIncompleta ? descontoDevido : 0,
+      ...(precisaAprovacao ? {
+        observacao_aprovacao: auditoriaIncompleta
+          ? `[AUDITORIA INCOMPLETA] ${resumo.semCalculo} de ${resumo.total} CT-e(s) sem calculo.${respostaAuditor ? ` ${respostaAuditor}` : ''}`
+          : respostaAuditor,
+      } : {}),
+    };
+    evento = {
+      ...evento,
+      acao: precisaAprovacao ? 'ENVIADA_APROVACAO_GESTAO_EM_MASSA' : 'LIBERACAO_PAGAMENTO_EM_MASSA',
+      status_anterior: fatura.status,
+      status_novo: statusNovo,
+      descricao: precisaAprovacao
+        ? (auditoriaIncompleta
+          ? `Enviada para aprovacao da gestao (liberacao em massa): auditoria incompleta, com ${resumo.semCalculo} de ${resumo.total} CT-e(s) sem calculo. A liberacao para pagamento exige decisao da gestao.`
+          : `Enviada para aprovacao da gestao (liberacao em massa): valor a descontar de ${dinheiro(descontoDevido)}${faturaConsideraMenor(fatura) && cobrancaMenor > 0 ? `, ja abatendo cobranca a menor de ${dinheiro(cobrancaMenor)}` : ''}.${respostaAuditor ? ` ${respostaAuditor}` : ''}`)
+        : `Liberada em massa para pagamento. Cobran�a acima ${dinheiro(resumo.cobrancaAcima)}, cobran�a abaixo ${dinheiro(resumo.cobrancaAbaixo)}, saldo a descontar ${dinheiro(Math.max(saldo, 0))}.`,
+    };
+    next = await atualizarFaturaAuditoria(next, payload, evento);
+    // So as que ficaram liberadas (as que foram para a gestao so vao ao OMS quando a gestao aprovar).
+    const r = await liberarNoOmsAposAprovacao({ fatura, statusNovo: payload.status, nomeAuditor: sessao?.nome || sessao?.email || 'Auditor' });
+    if (r) { liberadasOms.total += 1; if (!['enviado', 'ja_liberada'].includes(r.resultado)) liberadasOms.pendentes.push(`${fatura.numero_fatura}: ${r.mensagem}`); }
+  }
+  const mensagem = `${faturas.length} fatura(s) processada(s).`
+    + (faturas.length - enviadasParaAprovacao ? ` ${faturas.length - enviadasParaAprovacao} liberada(s) para pagamento.` : '')
+    + (enviadasParaAprovacao ? ` ${enviadasParaAprovacao} foram para aprovacao da gestao por desconto ou auditoria incompleta.` : '')
+    + (liberadasOms.total ? ` OMS/SAP: ${liberadasOms.total - liberadasOms.pendentes.length} de ${liberadasOms.total} liberada(s) no OMS.${liberadasOms.pendentes.length ? ` Pendentes: ${liberadasOms.pendentes.slice(0, 5).join(' | ')}` : ''}` : '');
+  return { next, mensagem: `${mensagem}${textoBloqueadas}`, enviadasParaAprovacao, liberadasOms, bloqueadasPartida };
+}
+
+// Faturas do lote com cobranca a maior (vao para a gestao): o questionario de desconto e obrigatorio para elas.
+export async function conferirCobrancaAMaiorLote(faturas = []) {
+  const resumos = await resumirFaturasExato(faturas.map((item) => item.id));
+  const comCobranca = faturas.filter((item) => {
+    const exato = resumos.get(item.id);
+    return exato && descontoConformeEscolha(exato.maior, exato.menor, faturaConsideraMenor(item)) > TOLERANCIA_DESCONTO_PENDENTE;
+  });
+  return { resumos, comCobranca };
+}
+
 function FaturaDetalhe({ state, fatura, onClose, onState }) {
   const sessao = carregarSessao();
   const detalheRef = useRef(null);
   const [tab, setTab] = useState('resumo');
   const [selecionados, setSelecionados] = useState([]);
+  const [modalRetirada, setModalRetirada] = useState(false);
+  const [retiradaMotivo, setRetiradaMotivo] = useState(MOTIVOS_RETIRADA_CTE[0]);
+  const [retiradaJustificativa, setRetiradaJustificativa] = useState('');
+  const [retiradaSalvando, setRetiradaSalvando] = useState(false);
+  const [retiradaErro, setRetiradaErro] = useState('');
+  const [retiradas, setRetiradas] = useState([]);
   const [buscaCtes, setBuscaCtes] = useState('');
   const [filtroStatusCte, setFiltroStatusCte] = useState('todos');
   const [filtroCanalCte, setFiltroCanalCte] = useState('todos');
   const [carregandoDetalhes, setCarregandoDetalhes] = useState(false);
   const [erroDetalhes, setErroDetalhes] = useState('');
+  const [emlLaudoFatura, setEmlLaudoFatura] = useState(null);
   const [novaFaturaId, setNovaFaturaId] = useState('');
   const [reauditando, setReauditando] = useState(false);
   const [recalculando, setRecalculando] = useState(false);
+  const [pesosTracking, setPesosTracking] = useState(() => new Map());
+  const [pesosCteBase, setPesosCteBase] = useState(() => new Map());
+  const [modoPesoCte, setModoPesoCte] = useState({});
   const [cancelandoRecalculo, setCancelandoRecalculo] = useState(false);
   const cancelarRecalculoRef = useRef(false);
   const [mensagemLiberacao, setMensagemLiberacao] = useState('');
   const [ocorrenciaDraft, setOcorrenciaDraft] = useState(fatura.ocorrencia_texto || '');
   const [salvandoOcorrencia, setSalvandoOcorrencia] = useState(false);
+  const [referenciaSapDraft, setReferenciaSapDraft] = useState(fatura.referencia_sap || '');
+  const [salvandoReferenciaSap, setSalvandoReferenciaSap] = useState(false);
   const [infoRecalculo, setInfoRecalculo] = useState('');
   const [progressoRecalculo, setProgressoRecalculo] = useState(null);
   const [referenciaCtes, setReferenciaCtes] = useState(new Map());
@@ -1680,9 +2176,35 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
   const [chaveNfVisivel, setChaveNfVisivel] = useState({});
   const [entregaCtes, setEntregaCtes] = useState(null);
   const [entregaErroFatura, setEntregaErroFatura] = useState('');
+  const [atualizandoEntregaPartida, setAtualizandoEntregaPartida] = useState(false);
+  const [msgEntregaPartida, setMsgEntregaPartida] = useState('');
   const [filtroEntregaCte, setFiltroEntregaCte] = useState('todos');
-  const [opcoesLaudoTransportador, setOpcoesLaudoTransportador] = useState(OPCOES_LAUDO_TRANSPORTADOR_PADRAO);
+  // "Cobranca a menor" reflete a escolha salva na fatura (padrao: so a maior).
+  const [opcoesLaudoTransportador, setOpcoesLaudoTransportador] = useState(() => ({ ...OPCOES_LAUDO_TRANSPORTADOR_PADRAO, mostrarCobrancaMenor: faturaConsideraMenor(fatura) }));
   const [protocoloAberto, setProtocoloAberto] = useState(false);
+  const [perguntaProtocolo, setPerguntaProtocolo] = useState(false);
+  const [enviosOms, setEnviosOms] = useState([]);
+  const [atualizandoOms, setAtualizandoOms] = useState(false);
+  // Bloqueio do OMS explicado ao auditor (trava do ultimo envio ou resultado do envio recem feito).
+  const [bloqueioOms, setBloqueioOms] = useState(null);
+  const ultimoEnvioOms = enviosOms[0];
+  useEffect(() => {
+    const travas = ultimoEnvioOms?.outcome === 'blocked' || ultimoEnvioOms?.status === 'recusado' ? (ultimoEnvioOms.blocking_checks || []) : [];
+    const explicacoes = explicarTravasOms(travas);
+    if (!explicacoes.length || !fatura?.id) { setBloqueioOms(null); return undefined; }
+    let ativo = true;
+    const base = { numero: fatura.numero_fatura, explicacoes, duplicadas: [] };
+    setBloqueioOms(base);
+    if (explicacoes.some((x) => x.codigo === 'CTE_ALREADY_BILLED')) {
+      faturasComMesmoCte(fatura.id).then((duplicadas) => { if (ativo) setBloqueioOms({ ...base, duplicadas }); }).catch(() => {});
+    }
+    return () => { ativo = false; };
+  }, [ultimoEnvioOms, fatura?.id, fatura?.numero_fatura]);
+  useEffect(() => {
+    let vivo = true;
+    if (fatura?.id) listarEnviosOms(fatura.id).then((l) => { if (vivo) setEnviosOms(l); }).catch(() => { if (vivo) setEnviosOms([]); });
+    return () => { vivo = false; };
+  }, [fatura?.id]);
   const toleranciaFatura = carregarToleranciaAuditoria();
   const detalhesOriginais = state.detalhes[fatura.id] || [];
   const detalhes = useMemo(
@@ -1692,6 +2214,32 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     [detalhesOriginais, referenciaCtes, saldosTransporte]
   );
   const duplicadosRemovidos = Math.max(0, detalhesOriginais.length - detalhes.length);
+
+  // Partida no SAP de cada CT-e (relatorio SAP importado): card com/sem partida e coluna na tabela.
+  const [partidasCtes, setPartidasCtes] = useState(null);
+  const [erroPartidasCtes, setErroPartidasCtes] = useState('');
+  const [filtroPartidaCte, setFiltroPartidaCte] = useState('todos');
+  useEffect(() => {
+    if (!detalhesOriginais.length) { setPartidasCtes(new Map()); return undefined; }
+    let ativo = true;
+    setPartidasCtes(null);
+    setErroPartidasCtes('');
+    carregarPartidasCtes(detalhesOriginais)
+      .then((mapa) => { if (ativo) setPartidasCtes(mapa); })
+      .catch((error) => { if (ativo) setErroPartidasCtes(error.message || String(error)); });
+    return () => { ativo = false; };
+  }, [detalhesOriginais]);
+  const resumoPartidasCtes = useMemo(() => {
+    if (!partidasCtes) return null;
+    const r = { com: 0, sem: 0, estornados: 0, nfse: 0, valorSem: 0 };
+    detalhes.forEach((item) => {
+      const sit = partidasCtes.get(item.id)?.situacao;
+      if (sit === 'COM_PARTIDA') r.com += 1;
+      else if (sit === 'NFSE') r.nfse += 1;
+      else { r.sem += 1; r.valorSem += Number(item.valor_frete || 0); if (sit === 'ESTORNADO') r.estornados += 1; }
+    });
+    return r;
+  }, [partidasCtes, detalhes]);
 
   // Saldo autorizado pelo gestor do transporte (B2C/Atacado) por chave do CT-e
   // ou da NF — coluna propria na tabela de CT-es; soma ao calculado na reauditoria.
@@ -1708,10 +2256,83 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
   }, [detalhesOriginais.length, fatura.id, mensagemLiberacao, referenciaCtes]);
   const saldoTransporteDoCte = (item) => Number(item.saldo_autorizado || 0);
   const resumoAuditoriaFatura = useMemo(() => resumirDetalhesAuditoria(detalhes, toleranciaFatura), [detalhes, toleranciaFatura.acima, toleranciaFatura.abaixo]);
+  // Ao Verum/OMS vai SEMPRE o valor integral da fatura. O desconto so existe no protocolo do
+  // financeiro, e quando a fatura passou pela gestao ele e o que o aprovador CONFIRMOU:
+  // com desconto = valor confirmado (pode diferir do sugerido); sem desconto, sem diferenca
+  // ou auditoria futura = 0 (valor integral). Vale a decisao de liberacao mais recente.
+  const decisaoGestaoDesconto = useMemo(() => {
+    if (!STATUS_LIBERADOS_AMD.has(fatura.status)) return null;
+    const ultima = state.historico
+      .filter((item) => item.fatura_id === fatura.id && STATUS_LIBERADOS_AMD.has(item.status_novo))
+      .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))[0];
+    if (!String(ultima?.acao || '').startsWith('APROVACAO_GESTAO_')) return null;
+    if (ultima.acao === 'APROVACAO_GESTAO_CONFIRMOU_DESCONTO') {
+      return { acao: ultima.acao, desconto: fatura.desconto_aplicado_confirmado ? Number(fatura.valor_recuperado || 0) : 0 };
+    }
+    return { acao: ultima.acao, desconto: 0 };
+  }, [state.historico, fatura.id, fatura.status, fatura.desconto_aplicado_confirmado, fatura.valor_recuperado]);
+  const liberadaAuditoriaFutura = decisaoGestaoDesconto?.acao === 'APROVACAO_GESTAO_LIBEROU_AUDITORIA_FUTURA';
+  const totalDescontarFatura = decisaoGestaoDesconto
+    ? decisaoGestaoDesconto.desconto
+    : descontoConformeEscolha(resumoAuditoriaFatura.cobrancaAcima, resumoAuditoriaFatura.cobrancaAbaixo, faturaConsideraMenor(fatura));
+  const diferencaAtualFatura = Number((Number(fatura.valor_fatura || 0) - resumoAuditoriaFatura.calculoAmd).toFixed(2));
+  // Marcar/desmarcar "Cobranca a menor" grava a escolha na fatura: a lista e a
+  // liberacao (individual e em lote) passam a seguir a mesma regra.
+  const mudarOpcoesLaudo = async (novas) => {
+    setOpcoesLaudoTransportador(novas);
+    const marcada = Boolean(novas.mostrarCobrancaMenor);
+    if (marcada === faturaConsideraMenor(fatura)) return;
+    try {
+      const next = await atualizarFaturaAuditoria(state, { ...fatura, auditoria_considerar_menor: marcada }, {
+        acao: 'CONSIDERAR_COBRANCA_MENOR',
+        descricao: marcada ? 'Valor a descontar passa a considerar a cobranca a menor (maior - menor).' : 'Valor a descontar volta a considerar so a cobranca a maior.',
+        usuario_nome: sessao?.nome || sessao?.email || 'Usuario local',
+        usuario_email: sessao?.email || '',
+      });
+      onState(next);
+    } catch (error) {
+      setOpcoesLaudoTransportador((atual) => ({ ...atual, mostrarCobrancaMenor: faturaConsideraMenor(fatura) }));
+      setErroDetalhes(`Nao foi possivel salvar a escolha de cobranca a menor: ${error.message}`);
+    }
+  };
   const divergencias = detalhes.filter((item) =>
     Number(item.calculado_frete || 0) > 0
     && !dentroDaToleranciaAuditoria(Number(item.diferenca || 0), toleranciaFatura));
   const semCalculo = detalhes.filter((item) => !Number(item.calculado_frete || 0));
+  const linhasNfse = detalhes.filter(ehLinhaNfse);
+  // Fatura so de NFS-e: nao ha CT-e para calcular; o "calculo" e o que foi lancado (NFS-e com MIRO) pelo robo de
+  // Lancamento NFS-e. Quando a soma lancada fecha com o valor cobrado, a fatura pode ser liberada.
+  const soNfse = linhasNfse.length > 0 && linhasNfse.length === detalhes.length;
+  const [confNfse, setConfNfse] = useState(null);
+  const [liberandoNfse, setLiberandoNfse] = useState(false);
+  const [avisoNfse, setAvisoNfse] = useState('');
+  useEffect(() => {
+    if (!soNfse) { setConfNfse(null); return undefined; }
+    let vivo = true;
+    const bruto = String(fatura.numero_fatura || '').trim();
+    const numeros = [...new Set([bruto, normalizarNumeroFatura(bruto)])].filter(Boolean);
+    listarLancamentosComFatura({ numeros })
+      .then(({ registros }) => { if (vivo) setConfNfse(conferirNfseLancada(fatura, linhasNfse.length, (registros || []).filter((r) => r.tipo === 'NFSE'))); })
+      .catch(() => { if (vivo) setConfNfse(null); });
+    return () => { vivo = false; };
+  }, [soNfse, fatura.id, fatura.numero_fatura, fatura.valor_fatura, linhasNfse.length]);
+  const podeLiberarNfse = Boolean(confNfse?.fechou) && STATUS_ROBO_AUDITA.includes(fatura.status);
+  const liberarNfse = async () => {
+    if (!window.confirm(`Liberar a fatura ${fatura.numero_fatura} para pagamento? ${confNfse.texto}`)) return;
+    setLiberandoNfse(true);
+    setAvisoNfse('');
+    try {
+      const core = await import('../utils/auditoriaRoboCore');
+      const r = await core.liberarFaturaNfseRobo(getSupabaseClient(), fatura, confNfse, { usuario: sessao?.nome || sessao?.email || 'auditor', origem: 'tela da fatura' });
+      if (!r.liberada) { setAvisoNfse(r.motivo || 'Nao liberada.'); return; }
+      onState({ ...state, faturas: state.faturas.map((item) => (item.id === fatura.id ? { ...item, status: 'PRONTA_PARA_PAGAMENTO', valor_calculado: confNfse.valor, diferenca: confNfse.diferenca } : item)) });
+      setAvisoNfse('Fatura liberada para pagamento (NFS-e lancada = valor cobrado).');
+    } catch (error) {
+      setAvisoNfse(error.message || String(error));
+    } finally {
+      setLiberandoNfse(false);
+    }
+  };
   const tratativas = state.tratativas.filter((item) => item.fatura_id === fatura.id || item.fatura === fatura.numero_fatura);
   const historico = state.historico.filter((item) => item.fatura_id === fatura.id);
   const faturaSubstituta = fatura.substituida_por_id
@@ -1748,6 +2369,23 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         // Cruza com a base auditada para exibir rota, peso, canal e valores de referencia.
         const referencia = await buscarReferenciaCtes(listaUnica.flatMap((item) => [item.chave_cte, item.numero_cte]));
         if (ativo) setReferenciaCtes(referencia);
+        // Peso calculado pelo Tracking (maior entre fisico e cubagem x 300), so para comparar.
+        // Peso original do CT-e (base de CT-es), independente do que foi usado no ultimo calculo.
+        buscarCtesPorIdentificadores(listaUnica.map((item) => item.chave_cte))
+          .then(({ ctes }) => {
+            if (!ativo) return;
+            const mapa = new Map();
+            (ctes || []).forEach((cte) => {
+              const peso = Number(cte.peso || cte.peso_declarado || 0);
+              const chave = normalizarChaveCte(cte.chave_cte);
+              if (chave && peso > 0) mapa.set(chave, peso);
+            });
+            setPesosCteBase(mapa);
+          })
+          .catch(() => { if (ativo) setPesosCteBase(new Map()); });
+        buscarPesosTrackingPorChaves(listaUnica.map((item) => item.chave_cte))
+          .then((mapa) => { if (ativo) setPesosTracking(mapa); })
+          .catch(() => { if (ativo) setPesosTracking(new Map()); });
         // Status de entrega (tracking): fatura só pode ser paga com todos os CT-es entregues.
         setEntregaCtes(null);
         setEntregaErroFatura('');
@@ -1809,6 +2447,28 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     }
   };
 
+  // Referencia manual no SAP: quando a "Referência" do lancamento no SAP ficou diferente do numero da
+  // fatura (ex.: 1225 lancada como 12225). Salva, procura nas linhas do SAP sem vinculo e casa as do
+  // mesmo CNPJ; as proximas importacoes do relatorio SAP tambem passam a casar por ela.
+  const salvarReferenciaSap = async () => {
+    setSalvandoReferenciaSap(true);
+    setErroDetalhes('');
+    try {
+      const { state: next, vinculadas, outrasTransportadoras } = await salvarReferenciaSapFatura(
+        state, fatura, referenciaSapDraft, sessao?.nome || sessao?.email || 'Usuario local',
+      );
+      onState(next);
+      const ref = referenciaSapDraft.trim();
+      if (!ref) setMensagemLiberacao('✓ Referencia manual no SAP removida.');
+      else if (vinculadas.length) setMensagemLiberacao(`✓ Referencia ${ref} salva e ${vinculadas.length} linha(s) do SAP vinculada(s) a esta fatura (doc. ${vinculadas.map((l) => l.partida || l.lancamento_contabil).filter(Boolean).join(', ') || '-'}).`);
+      else setMensagemLiberacao(`✓ Referencia ${ref} salva. Nenhuma linha do SAP com essa referencia aguardando vinculo${outrasTransportadoras.length ? ` do mesmo CNPJ (${outrasTransportadoras.length} de outro CNPJ — confira em Vincular pagamentos do SAP)` : ''}; a proxima importacao do relatorio SAP ja casa por ela.`);
+    } catch (error) {
+      setErroDetalhes(`Erro ao salvar referencia SAP: ${error.message}`);
+    } finally {
+      setSalvandoReferenciaSap(false);
+    }
+  };
+
   // CT-es divergentes marcados vao pra fila do gestor do transporte do canal
   // (B2C/Atacado) autorizar um saldo — caso de cotacao/sem tabela. Quando ele
   // autoriza, a proxima reauditoria soma o valor e a divergencia some.
@@ -1855,6 +2515,19 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     const temSemCalculo = destino === 'TRANSPORTE' && detalhes.some((d) => itens.some((i) => i.chave_cte === d.chave_cte) && semCalculoAmd(d));
     if (temSemCalculo && String(justificativa).trim().length < 30) { setModalSuprimentos((prev) => ({ ...prev, erro: `Ha CT-e sem calculo (cotacao): justifique o caso (${String(justificativa).trim().length}/30 caracteres).` })); return; }
     if (suprimentos && !(modalSuprimentos.anexos || []).length) { setModalSuprimentos((prev) => ({ ...prev, erro: 'Anexe ao menos um arquivo (tabela, lista de TDE ou documento de apoio) para compor a solicitacao.' })); return; }
+    const exigeSemDiferenca = destino === 'TRANSPORTE' && Number(modalSuprimentos.foraDaPremissa || 0) > 0;
+    const perguntaComplementar = destino === 'TRANSPORTE' && (itens.some((i) => normalizarCanalAutorizacao(i.canal) === 'ATACADO') || exigeSemDiferenca);
+    const complementar = perguntaComplementar && modalSuprimentos.complementar === 'SIM';
+    if (perguntaComplementar && !modalSuprimentos.complementar) { setModalSuprimentos((prev) => ({ ...prev, erro: 'Responda se e CT-e complementar (Sim ou Nao).' })); return; }
+    if (exigeSemDiferenca && !complementar) {
+      setModalSuprimentos((prev) => ({ ...prev, erro: `Nao da pra enviar para aprovacao: ${modalSuprimentos.foraDaPremissa} CT-e(s) com calculo da AMD mas sem diferenca positiva (nao foi cobrado a mais) e nao e complementar.` }));
+      return;
+    }
+    if (destino === 'TRANSPORTE') {
+      if (modalSuprimentos.buscandoNf) { setModalSuprimentos((prev) => ({ ...prev, erro: 'Aguarde: ainda buscando a chave da NF no tracking.' })); return; }
+      const semNf = itens.filter((i) => String(i.chave_nfe || '').replace(/\D/g, '').length !== 44);
+      if (semNf.length) { setModalSuprimentos((prev) => ({ ...prev, erro: `A chave da NF (44 digitos) e obrigatoria: faltam ${semNf.length} CT-e(s).` })); return; }
+    }
     setModalSuprimentos((prev) => ({ ...prev, enviando: true, erro: '' }));
     try {
       const usuarioNome = sessao?.nome || sessao?.email || '';
@@ -1863,7 +2536,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         const { enviados, protocolo } = await enviarParaSuprimentos(itens, { tipoAjuste, justificativa, usuarioNome, usuarioEmail: sessao?.email || '', anexos });
         setMensagemLiberacao(`✓ ${enviados} CT-e(s) enviado(s) para Suprimentos${protocolo ? ` — chamado AMD ${protocolo} aberto` : ' (chamado AMD nao foi criado, verifique a Central de Solicitacoes)'}.`);
       } else {
-        const { enviados, jaNaFila } = await enviarParaAutorizacao(itens.map((item) => ({ ...item, observacao: String(justificativa).trim() })), usuarioNome);
+        const { enviados, jaNaFila } = await enviarParaAutorizacao(itens.map((item) => ({ ...item, observacao: `${complementar ? '[CT-e COMPLEMENTAR] ' : ''}${String(justificativa).trim()}`.trim() })), usuarioNome);
         setMensagemLiberacao(`✓ ${enviados} CT-e(s) enviado(s) para autorizacao do transporte${jaNaFila ? ` (${jaNaFila} ja estavam na fila)` : ''}.`);
       }
       setModalSuprimentos(null);
@@ -1875,20 +2548,48 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
   const enviarParaAutorizacaoTransporte = () => {
     const alvo = detalhes.filter((item) => selecionados.includes(item.id));
     if (!alvo.length) return;
-    const fora = casosForaDaPremissa(alvo);
-    if (fora.length) {
-      setErroDetalhes(`Nao da pra enviar para aprovacao: ${fora.length} CT-e(s) com calculo da AMD mas sem diferenca positiva (nao foi cobrado a mais).`);
-      return;
-    }
-    setModalSuprimentos({ destino: 'TRANSPORTE', itens: montarItensEnvio(alvo), tipoAjuste: '', justificativa: '', enviando: false });
+    const foraDaPremissa = casosForaDaPremissa(alvo).length;
+    const nfValida = (v) => String(v || '').replace(/\D/g, '').length === 44;
+    // Chave da NF: usa a que ja existe (base/tracking); so pede ao usuario o que nao for localizado.
+    const itens = montarItensEnvio(alvo).map((item) => ({ ...item, chave_nfe_automatica: nfValida(item.chave_nfe) }));
+    setModalSuprimentos({ destino: 'TRANSPORTE', itens, tipoAjuste: '', justificativa: '', enviando: false, foraDaPremissa, buscandoNf: itens.some((i) => !i.chave_nfe_automatica) });
+    const faltando = itens.filter((i) => !i.chave_nfe_automatica);
+    if (!faltando.length) return;
+    buscarChavesNfeTracking(faltando.map((i) => i.chave_cte)).then((achadas) => {
+      setModalSuprimentos((prev) => (prev && prev.destino === 'TRANSPORTE' ? {
+        ...prev,
+        buscandoNf: false,
+        itens: prev.itens.map((i) => {
+          const nfe = achadas.get(String(i.chave_cte || '').replace(/\D/g, ''));
+          return !i.chave_nfe_automatica && nfe ? { ...i, chave_nfe: nfe, chave_nfe_automatica: true } : i;
+        }),
+      } : prev));
+    });
   };
 
   const confirmarLiberacaoComDiferenca = async () => {
     const { saldo, camposAuditoria, descontar, motivo, observacao } = modalLiberacao;
     if (!descontar) { setModalLiberacao((prev) => ({ ...prev, erro: 'Responda se o valor sera descontado (Sim ou Nao).' })); return; }
     if (descontar === 'NAO' && String(motivo).trim().length < 10) { setModalLiberacao((prev) => ({ ...prev, erro: 'Informe o motivo de nao descontar (minimo 10 caracteres).' })); return; }
+    const descontoProposto = descontar === 'SIM' ? Number(modalLiberacao.descontoProposto) : 0;
+    if (descontar === 'SIM' && (!Number.isFinite(descontoProposto) || descontoProposto <= 0)) {
+      setModalLiberacao((prev) => ({ ...prev, erro: 'Informe um desconto maior que zero.' }));
+      return;
+    }
+    // A transportadora pode conceder desconto maior que a diferenca calculada: permitido, com justificativa.
+    const valorFaturaLimite = Number(fatura?.valor_fatura || 0);
+    if (descontar === 'SIM' && valorFaturaLimite > 0 && descontoProposto > valorFaturaLimite + 0.01) {
+      setModalLiberacao((prev) => ({ ...prev, erro: 'O desconto nao pode superar o valor da fatura.' }));
+      return;
+    }
+    if (descontar === 'SIM' && descontoProposto > saldo + 0.01 && String(observacao).trim().length < 10) {
+      setModalLiberacao((prev) => ({ ...prev, erro: 'Desconto maior que a diferenca calculada: informe a observacao (minimo 10 caracteres) explicando o desconto concedido pela transportadora.' }));
+      return;
+    }
+    const valorDevido = Number(Math.max(saldo - descontoProposto, 0).toFixed(2));
     const texto = [
       `[DESCONTO: ${descontar === 'SIM' ? 'SIM' : 'NAO'}]`,
+      descontar === 'SIM' ? `Desconto proposto: ${dinheiro(descontoProposto)} de uma diferenca de ${dinheiro(saldo)}. Valor devido: ${dinheiro(valorDevido)}.` : '',
       descontar === 'NAO' ? `Motivo de nao descontar: ${String(motivo).trim()}.` : '',
       String(observacao).trim() ? `Obs.: ${String(observacao).trim()}` : '',
     ].filter(Boolean).join(' ');
@@ -1897,9 +2598,11 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       await mudarStatus('AGUARDANDO_APROVACAO_GESTAO', {
         ...camposAuditoria,
         desconto_aplicado_confirmado: false,
-        desconto_pendente_valor: Math.max(saldo, 0),
+        desconto_pendente_valor: descontoProposto,
+        valor_recuperado: descontoProposto,
+        auditoria_total_descontar: descontoProposto,
         observacao_aprovacao: texto,
-        descricaoHistorico: `Enviada para aprovacao da gestao: cobranca a maior de ${dinheiro(saldo)}. ${texto}`,
+        descricaoHistorico: `Enviada para aprovacao da gestao: diferenca calculada de ${dinheiro(saldo)}, desconto proposto de ${dinheiro(descontoProposto)} e valor devido de ${dinheiro(valorDevido)}. ${texto}`,
       });
       setModalLiberacao(null);
       setMensagemLiberacao(`⚠ Nao liberada direto: ha cobranca a maior de ${dinheiro(saldo)}. Fatura enviada para "Aprovacao da Gestao" com as suas respostas.`);
@@ -1909,34 +2612,67 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
   };
 
   const liberarParaPagamento = async () => {
+    // Trava de partida ANTES de liberar ou mandar para a gestao.
+    try {
+      setMensagemLiberacao('Conferindo as partidas dos CT-es no SAP...');
+      const apt = (await conferirPartidasParaLiberar([fatura])).get(fatura.id);
+      if (!apt?.apta) {
+        setMensagemLiberacao(`🚫 Não liberada: ${apt?.mensagem || 'CT-es sem partida no SAP.'} A fatura só segue (para pagamento ou para a gestão) com todos os CT-es com partida no SAP e sem compensação. Lance/atualize as partidas e tente de novo.`);
+        return;
+      }
+      setMensagemLiberacao('');
+    } catch (error) {
+      setMensagemLiberacao(`🚫 Não foi possível conferir as partidas dos CT-es no SAP (${error.message}). Tente de novo.`);
+      return;
+    }
+    if (semIdOms(fatura) && !window.confirm('Esta fatura NÃO tem o Id do OMS: será liberada no AMD, mas NÃO será enviada ao SAP.' + String.fromCharCode(10, 10) + 'Importe o Id pela planilha da Verum (Importar só o Id do OMS) para poder enviar.' + String.fromCharCode(10, 10) + 'Liberar mesmo assim?')) return;
     const resumo = resumirDetalhesAuditoria(detalhes, toleranciaFatura);
+    const auditoriaIncompleta = auditoriaEstaIncompleta(resumo);
     // valor_fatura (confiavel) - calculado, nao cobrancaAcima-cobrancaAbaixo:
     // essas duas dependem da soma do valor_frete por CT-e, que fica errada
     // quando algum CT-e veio com valor_frete zerado/incompleto no arquivo.
     const saldo = Number((Number(fatura.valor_fatura || 0) - resumo.calculoAmd).toFixed(2));
+    // O desconto a cobrar e a cobranca a MAIOR por CT-e (a menor so compensa se a fatura foi marcada para considera-la):
+    // o saldo liquido (fatura - calculado) pode ser negativo e esconder CT-es cobrados a mais.
+    const descontoDevido = descontoConformeEscolha(resumo.cobrancaAcima, resumo.cobrancaAbaixo, faturaConsideraMenor(fatura));
     const camposAuditoria = {
       valor_calculado: Number(resumo.calculoAmd.toFixed(2)),
       diferenca: saldo,
-      valor_recuperado: Math.max(saldo, 0),
+      valor_recuperado: descontoDevido,
       ctes_totais: resumo.total,
       ctes_auditados: resumo.calculados,
       ctes_divergentes: resumo.divergentes,
       ctes_sem_calculo: resumo.semCalculo,
       auditoria_cobranca_acima: Number(resumo.cobrancaAcima.toFixed(2)),
       auditoria_cobranca_abaixo: Number(resumo.cobrancaAbaixo.toFixed(2)),
-      auditoria_total_descontar: Number(Math.max(saldo, 0).toFixed(2)),
+      auditoria_total_descontar: descontoDevido,
       auditoria_tolerancia_acima: Number(toleranciaFatura.acima || 0),
       auditoria_tolerancia_abaixo: Number(toleranciaFatura.abaixo || 0),
     };
+
+    // Sem calculo nao existe base confiavel para liberar nem para propor um
+    // desconto. A fatura precisa da decisao explicita da gestao.
+    if (auditoriaIncompleta) {
+      const motivo = `${resumo.semCalculo} de ${resumo.total} CT-e(s) sem calculo`;
+      await mudarStatus('AGUARDANDO_APROVACAO_GESTAO', {
+        ...camposAuditoria,
+        desconto_aplicado_confirmado: false,
+        desconto_pendente_valor: 0,
+        observacao_aprovacao: `[AUDITORIA INCOMPLETA] ${motivo}.`,
+        descricaoHistorico: `Enviada para aprovacao da gestao: auditoria incompleta, com ${motivo}. A liberacao para pagamento exige decisao da gestao.`,
+      });
+      setMensagemLiberacao(`⚠ Fatura enviada para "Aprovacao da Gestao": ${motivo}.`);
+      return;
+    }
 
     // Valor calculado nao fechou com o cobrado (saldo a descontar): nunca
     // libera direto pro pagamento so no clique do auditor — vai sempre pra
     // aprovacao da gestao (eu/Carol). So a gestao decide, na aba "Aprovacao
     // da Gestao", se aprova (fatura vira LIBERADA_COM_DESCONTO) ou recusa
     // (volta pra COM_DIVERGENCIA). Sem confirm() ambiguo no meio do caminho.
-    if (saldo > TOLERANCIA_DESCONTO_PENDENTE) {
+    if (descontoDevido > TOLERANCIA_DESCONTO_PENDENTE) {
       // Questionario pro auditor (vai descontar? por que nao?) antes de ir pra gestao.
-      setModalLiberacao({ saldo, camposAuditoria, itens: montarItensEnvio(detalhes.filter((item) => Number(item.calculado_frete || 0) > 0 && Number(item.diferenca || 0) > 0)), descontar: '', motivo: '', observacao: '', enviando: false, erro: '' });
+      setModalLiberacao({ saldo: descontoDevido, descontoProposto: descontoDevido.toFixed(2), camposAuditoria, itens: montarItensEnvio(detalhes.filter((item) => Number(item.calculado_frete || 0) > 0 && Number(item.diferenca || 0) > 0)), descontar: '', motivo: '', observacao: '', enviando: false, erro: '' });
       return;
     }
 
@@ -1944,7 +2680,19 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       ...camposAuditoria,
       descricaoHistorico: `Liberada para pagamento. Auditoria: ${resumo.total} CT-e(s), ${resumo.divergentes} divergente(s), cobran�a acima ${dinheiro(resumo.cobrancaAcima)}, cobran�a abaixo ${dinheiro(resumo.cobrancaAbaixo)}, saldo a descontar ${dinheiro(Math.max(saldo, 0))}. Toler�ncia aplicada: +${dinheiro(toleranciaFatura.acima)} / -${dinheiro(toleranciaFatura.abaixo)}.`,
     });
-    setMensagemLiberacao('✓ Fatura liberada para pagamento — o valor calculado bateu com o cobrado.');
+    setMensagemLiberacao('✓ Fatura liberada para pagamento — nao ha cobranca a maior.');
+    // OMS/SAP: o AMD aprovou, entao libera a fatura la tambem. Falha nao desfaz a liberacao acima.
+    try {
+      const r = await liberarFaturaNoOms({ fatura: { ...fatura, valor_fatura: fatura.valor_fatura }, nomeAuditor: sessao?.nome || sessao?.email || 'Auditor' });
+      setMensagemLiberacao(`✓ Fatura liberada para pagamento — nao ha cobranca a maior. ${r.mensagem}`);
+      if (r.envio) setEnviosOms((prev) => [r.envio, ...prev.filter((e) => e.id !== r.envio.id)]);
+      if (r.resultado === 'bloqueada' && r.explicacoes?.length) setBloqueioOms({ numero: fatura.numero_fatura, explicacoes: r.explicacoes, duplicadas: r.duplicadas || [] });
+    } catch (error) {
+      setMensagemLiberacao(`✓ Fatura liberada para pagamento. ⚠ Envio ao OMS nao feito: ${error.message}`);
+    }
+    // Nao abre o protocolo sozinho: protocolo e mais comum quando ha desconto,
+    // entao pergunta ao auditor se quer enviar agora.
+    setPerguntaProtocolo(true);
   };
 
   const baixarArquivo = (blob, nomeArquivo) => {
@@ -1955,19 +2703,19 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     URL.revokeObjectURL(link.href);
   };
 
-  const exportarDoccob = async (formato) => {
-    const linhas = montarLinhasDoccob(fatura, detalhes, selecionados);
+  const exportarDoccob = async (formato, ids = selecionados) => {
+    const linhas = montarLinhasDoccob(fatura, detalhes, ids);
     if (!linhas.length) return;
     const nome = montarNomeDoccob(fatura);
     if (formato === 'EDI') {
       // Layout PROCEDA 3.0A (registros fixos de 170 posicoes) para importacao no Verum.
-      const conteudo = montarArquivoDoccobEdi(fatura, detalhes, selecionados);
+      const conteudo = montarArquivoDoccobEdi(fatura, detalhes, ids);
       baixarArquivo(new Blob([conteudo], { type: 'text/plain;charset=utf-8' }), `${nome}.txt`);
       const next = await registrarDoccob(state, {
         fatura_id: fatura.id,
         nome_arquivo: `${nome}.txt`,
         formato: 'EDI',
-        cte_ids: selecionados,
+        cte_ids: ids,
         quantidade_ctes: linhas.length,
         valor_total: linhas.reduce((total, item) => total + Number(item.Valor || 0), 0),
         gerado_por_nome: sessao?.nome || sessao?.email || 'Usuario local',
@@ -1993,7 +2741,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       fatura_id: fatura.id,
       nome_arquivo: `${nome}.${formato.toLowerCase()}`,
       formato,
-      cte_ids: selecionados,
+      cte_ids: ids,
       quantidade_ctes: linhas.length,
       valor_total: linhas.reduce((total, item) => total + Number(item.Valor || 0), 0),
       gerado_por_nome: sessao?.nome || sessao?.email || 'Usuario local',
@@ -2016,10 +2764,13 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       });
     }
     try {
-      await salvarDetalhesFaturaSupabase([{ ...item, ...patch }]);
+      // Grava SO os campos alterados (a linha da tela traz campos calculados que nao sao colunas,
+      // e mandar a linha inteira fazia o banco recusar e a correcao de canal/endereco nao ficava gravada).
+      const { error } = await getSupabaseOms().from('fatura_detalhes').update(patch).eq('id', item.id);
+      if (error) throw new Error(error.message);
       if (mensagem) setInfoRecalculo(mensagem);
     } catch (error) {
-      setErroDetalhes(error.message || String(error));
+      setErroDetalhes(`A correcao nao foi gravada: ${error.message || String(error)}`);
     }
   };
 
@@ -2184,7 +2935,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
   // auditoria + tabelas cadastradas), salva o resultado em
   // auditoria_cte_resultados e, na sequência, reauditar a fatura pra puxar os
   // valores recém-calculados pros detalhes e agregados da fatura.
-  const recalcular = async (idsAlvo) => {
+  const recalcular = async (idsAlvo, modoPorId = null) => {
     cancelarRecalculoRef.current = false;
     setCancelandoRecalculo(false);
     setRecalculando(true);
@@ -2192,75 +2943,58 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     setInfoRecalculo('');
     try {
       // Se tiver CT-e marcado no checkbox, recalcula só esses; sem marcação,
-      // recalcula a fatura inteira.
+      // recalcula so a lista da aba aberta (ex.: os 44 "Sem calculo"), não a
+      // fatura inteira — senão reprocessa CT-es que já estão OK à toa.
       const idsRecalculo = Array.isArray(idsAlvo) ? idsAlvo : selecionados;
+      // Linhas sem chave (fatura importada so com o numero): acha a chave na base pelo numero + CNPJ.
+      const vinculo = await vincularChavesDetalhesPorNumero(fatura, detalhesOriginais);
+      if (vinculo.vinculados) {
+        onState((atual) => ({ ...atual, detalhes: { ...atual.detalhes, [fatura.id]: vinculo.detalhes } }));
+      }
+      const chaveVinculada = new Map(vinculo.detalhes.map((d) => [d.id, d.chave_cte]));
+      const comChave = (lista) => lista.map((d) => (d.chave_cte ? d : { ...d, chave_cte: chaveVinculada.get(d.id) || d.chave_cte }));
+      const detalhesAtuais = comChave(detalhes);
+      const listaAbaAtiva = tab === 'sem-calculo' ? comChave(semCalculo) : tab === 'divergencias' ? comChave(divergencias) : detalhesAtuais;
       const alvo = idsRecalculo.length
-        ? detalhes.filter((item) => idsRecalculo.includes(item.id))
-        : detalhes;
+        ? detalhesAtuais.filter((item) => idsRecalculo.includes(item.id))
+        : listaAbaAtiva;
       const chaves = alvo.map((item) => item.chave_cte).filter(Boolean);
       if (!chaves.length) throw new Error('Esta fatura não possui CT-es com chave para recalcular.');
 
-      const valorNfOverridePorChave = {};
-      const trackingOverridePorChave = {};
-      const reentregaPorChave = {};
-      alvo.forEach((item) => {
-        const chave = normalizarChaveCte(item.chave_cte) || normalizarChaveCte(item.numero_cte);
-        if (!chave) return;
-        const valorNfPreservado = numeroValorNfAuditoria(item);
-        const pesoPreservado = numeroPesoAuditoria(item);
-        if (valorNfPreservado > 0) valorNfOverridePorChave[chave] = valorNfPreservado;
-        if (pesoPreservado > 0 || valorNfPreservado > 0) {
-          trackingOverridePorChave[chave] = {
-            ...trackingOverridePorChave[chave],
-            valorNF: valorNfPreservado,
-            peso: pesoPreservado,
-            pesoDeclarado: pesoPreservado,
-          };
-        }
-        if (item.tracking_manual_nf) {
-          trackingOverridePorChave[chave] = {
-            ...trackingOverridePorChave[chave],
-            chaveNfe: item.chave_nf_manual || item.chave_nfe_manual || '',
-            valorNF: Number(item.valor_nf || 0),
-            peso: Number(item.peso || 0),
-            pesoDeclarado: Number(item.peso || 0),
-            cubagemFinal: Number(item.cubagem || 0),
-            qtdVolumes: Number(item.qtd_volumes || 0),
-            canal: item.canal || '',
-            cidadeOrigem: item.cidade_origem || '',
-            ufOrigem: item.uf_origem || '',
-            cidadeDestino: item.cidade_destino || '',
-            ufDestino: item.uf_destino || '',
-            ibgeOrigem: item.ibge_origem || '',
-            ibgeDestino: item.ibge_destino || '',
-          };
-        }
-        if (item.endereco_corrigido_manual) {
-          trackingOverridePorChave[chave] = {
-            ...trackingOverridePorChave[chave],
-            cidadeOrigem: item.cidade_origem || '',
-            ufOrigem: item.uf_origem || '',
-            ibgeOrigem: item.ibge_origem || '',
-            cidadeDestino: item.cidade_destino || '',
-            ufDestino: item.uf_destino || '',
-            ibgeDestino: item.ibge_destino || '',
-          };
-        }
-        if (item.canal_corrigido_manual) {
-          trackingOverridePorChave[chave] = {
-            ...trackingOverridePorChave[chave],
-            canal: item.canal || '',
-          };
-        }
-        if (item.reentrega_manual) reentregaPorChave[chave] = true;
+      // Correcoes manuais da fatura (NF, peso, endereco, canal, reentrega, forma de peso): mesma montagem do Reavaliar do robo.
+      const { valorNfOverridePorChave, trackingOverridePorChave, reentregaPorChave, modoPesoPorChave, chavesAutoPeso } = montarCorrecoesCalculoFatura(alvo, {
+        modoPorId,
+        pesoTrackingMaisProximo: Boolean(fatura.peso_tracking_mais_proximo),
       });
-      const { registros, encontrados, naoEncontrados } = await processarCtesPorChave(chaves, setProgressoRecalculo, {
+      const opcoesCalculoFatura = {
         ignorarCubagem: true,
         valorNfOverridePorChave,
         trackingOverridePorChave,
         reentregaPorChave,
         deveCancelar: () => cancelarRecalculoRef.current,
+      };
+      let { registros, encontrados, naoEncontrados } = await processarEmBlocosLimitados(chaves, processarCtesPorChave, setProgressoRecalculo, {
+        ...opcoesCalculoFatura,
+        modoPesoPorChave: fatura.peso_tracking_mais_proximo ? Object.fromEntries(Object.entries(modoPesoPorChave).filter(([chave]) => !chavesAutoPeso.has(chave))) : modoPesoPorChave,
       });
+      // Flag da fatura "Usar o maior peso (CT-e ou Tracking)": calcula de novo com o peso do Tracking e, CT-e a CT-e,
+      // fica com o de MAIOR PESO (CT-e x Tracking cubado). CT-e com forma de peso escolhida manualmente agora
+      // (botao da linha) fica de fora e usa a escolha.
+      if (fatura.peso_tracking_mais_proximo && chavesAutoPeso.size && !cancelarRecalculoRef.current) {
+        const modoTracking = { ...modoPesoPorChave };
+        chavesAutoPeso.forEach((chave) => { modoTracking[chave] = 'tracking'; });
+        const comTracking = await processarEmBlocosLimitados([...chavesAutoPeso], processarCtesPorChave, setProgressoRecalculo, { ...opcoesCalculoFatura, modoPesoPorChave: modoTracking });
+        const porChaveTracking = new Map((comTracking.registros || []).map((r) => [normalizarChaveCte(r.chave_cte), r]));
+        let trocados = 0;
+        registros = registros.map((r) => {
+          const chave = normalizarChaveCte(r.chave_cte);
+          if (!chavesAutoPeso.has(chave)) return r;
+          const { usarTracking, registro } = escolherMaiorPeso(r, porChaveTracking.get(chave));
+          if (usarTracking) trocados += 1;
+          return registro;
+        });
+        setInfoRecalculo(`Maior peso: ${trocados} CT-e(s) ficaram com o peso do Tracking (maior que o do CT-e).`);
+      }
       if (cancelarRecalculoRef.current) throw new Error('Processamento cancelado pelo usuário. Nenhum resultado parcial foi salvo.');
       if (registros.length) {
         const competenciaRef = registros.find((r) => r.competencia)?.competencia || new Date().toISOString().slice(0, 7);
@@ -2273,15 +3007,15 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       }
 
       setProgressoRecalculo({ etapa: 'atualizando_faturas', carregados: 0, total: 1 });
-      const next = await reauditarFatura(state, fatura, detalhes, sessao?.nome || sessao?.email || 'Usuario local');
+      const next = await reauditarFatura(state, fatura, detalhesAtuais, sessao?.nome || sessao?.email || 'Usuario local');
       onState(next);
       // Refaz a referência com TODOS os CT-es da fatura (não só os recalculados
       // agora), senão perde a referência de quem ficou fora da seleção.
-      const referencia = await buscarReferenciaCtes(detalhes.map((item) => item.chave_cte));
+      const referencia = await buscarReferenciaCtes(detalhesAtuais.map((item) => item.chave_cte));
       setReferenciaCtes(referencia);
       setProgressoRecalculo({ etapa: 'concluido', carregados: 1, total: 1 });
       const escopo = idsRecalculo.length ? `${idsRecalculo.length} CT-e(s)` : 'todos os CT-es da fatura';
-      setInfoRecalculo(`Recalculado ${escopo}: ${encontrados} encontrado(s) e salvo(s)${naoEncontrados ? `, ${naoEncontrados} não encontrado(s) na base de CT-es.` : '.'}`);
+      setInfoRecalculo((anterior) => `Recalculado ${escopo}: ${encontrados} encontrado(s) e salvo(s)${naoEncontrados ? `, ${naoEncontrados} não encontrado(s) na base de CT-es.` : '.'}${anterior && anterior.startsWith('Maior peso') ? ` ${anterior}` : ''}`);
     } catch (error) {
       setErroDetalhes(error.message || String(error));
     } finally {
@@ -2316,20 +3050,31 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     // fatura ja atualiza sozinha (ver AprovacaoGestao/api/portal-fatura).
     let linkConfirmacao = '';
     if (transportador) {
+      let estadoLaudo = state;
+      let faturaLaudo = fatura;
       try {
         const resultado = await gerarLinkConfirmacaoFatura(state, fatura);
-        onState(resultado.state);
+        estadoLaudo = resultado.state;
+        faturaLaudo = estadoLaudo.faturas.find((item) => item.id === fatura.id) || fatura;
+        onState(estadoLaudo);
         linkConfirmacao = resultado.url;
       } catch (error) {
         setErroDetalhes(`Nao foi possivel gerar o link de confirmacao: ${error.message}`);
       }
       // Mandou o laudo pro transportador: fatura passa a aguardar a resposta
       // dele. So marca se ainda nao passou dessa etapa (nao regride fatura
-      // ja liberada/paga/etc so porque reimprimiu o laudo).
+      // ja liberada/paga/etc so porque reimprimiu o laudo). Usa o estado ja com
+      // o token (senao o estado velho apagaria o link recem-gerado).
       if (!STATUS_NAO_REGREDIR_LAUDO.has(fatura.status)) {
-        await mudarStatus('AGUARDANDO_TRANSPORTADORA', {
-          descricaoHistorico: 'Laudo enviado ao transportador — aguardando confirmacao.',
+        const next = await atualizarFaturaAuditoria(estadoLaudo, { ...faturaLaudo, status: 'AGUARDANDO_TRANSPORTADORA' }, {
+          acao: 'STATUS_ALTERADO',
+          status_anterior: fatura.status,
+          status_novo: 'AGUARDANDO_TRANSPORTADORA',
+          descricao: 'Laudo enviado ao transportador — aguardando confirmacao.',
+          usuario_nome: sessao?.nome || sessao?.email || 'Usuario local',
+          usuario_email: sessao?.email || '',
         });
+        onState(next);
       }
     }
     // A referencia da tela vem sem detalhes_calculo (perf); o laudo precisa deles.
@@ -2343,11 +3088,21 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     } catch (error) {
       console.warn('Nao foi possivel carregar os detalhes de calculo para o laudo.', error);
     }
+    {
+      const semDetalheLaudo = linhas.filter((item) => !item.detalhes_calculo).length;
+      if (semDetalheLaudo) setInfoRecalculo(`Atencao: ${semDetalheLaudo} CT-e(s) ficaram sem detalhe de calculo no laudo (falha ao consultar a base ou CT-e nunca calculado). Recalcule esses CT-es e gere o laudo de novo.`);
+    }
     const titulo = transportador ? 'Relatorio de divergencias de frete' : 'Laudo interno de auditoria de fatura';
     const toleranciaLaudo = carregarToleranciaAuditoria();
     const opts = { ...opcoesLaudoTransportador, transportador };
     const linhasParaResumo = aplicarMascaraLaudoTransportador(linhas, opts, toleranciaLaudo);
     const resumo = resumirDetalhesAuditoria(linhasParaResumo, toleranciaLaudo);
+    const totalDescontarLaudo = descontoConformeEscolha(
+      resumo.cobrancaAcima,
+      resumo.cobrancaAbaixo,
+      faturaConsideraMenor(fatura),
+    );
+    if (transportador) registrarNumerosLaudoConfirmacao(fatura.id, { calculado: resumo.calculoAmd, desconto: totalDescontarLaudo });
     const cards = [
       ['CT-es', resumo.total],
       ['Calculados AMD', resumo.calculados],
@@ -2357,7 +3112,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       ['Calculo AMD', dinheiro(resumo.calculoAmd)],
       ['Cobranca acima', dinheiro(resumo.cobrancaAcima)],
       ['Cobranca abaixo', dinheiro(resumo.cobrancaAbaixo)],
-      ['Total a descontar', dinheiro(resumo.totalDescontar)],
+      ['Total a descontar', dinheiro(totalDescontarLaudo)],
     ];
     const rows = linhas
       .map((item) => {
@@ -2386,8 +3141,16 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         <tr id="${detalheId}" class="detail-row"><td colspan="9">${detalhesCalculoHtmlFatura(item, { masked, calculadoPublico, diffPublico, descontoSemTabela })}</td></tr>`;
     }).join('');
     const semEntrega = entregaCtes ? linhas.filter((item) => entregaCtes.get(chaveEntregaRegistro(item))?.status !== STATUS_ENTREGA.ENTREGUE) : [];
+    // CT-es com cobranca acima (os do card): o portal "Confirmar fatura" lista pra ela responder um a um.
+    if (transportador && linkConfirmacao) {
+      await salvarDivergenciasFatura(fatura, ctesCobrancaAcima(linhasParaResumo, (dif) => dentroDaToleranciaAuditoria(dif, toleranciaLaudo)));
+    }
+    const linkEntrega = transportador ? urlPortalEntrega(linkConfirmacao) : '';
+    if (linkEntrega && semEntrega.length) {
+      await salvarPendenciasEntrega(fatura, semEntrega.map((item) => ({ ...item, entrega_status: entregaCtes.get(chaveEntregaRegistro(item))?.status })));
+    }
     const blocoEntregaLaudo = semEntrega.length
-      ? `<div style="margin:0 0 14px;padding:14px 18px;background:#fef2f2;border:1px solid #fca5a5;border-radius:10px;color:#7f1d1d"><strong>⚠ ${semEntrega.length} CT-e(s) sem entrega comprovada — favor verificar</strong><p style="margin:6px 0 0;font-size:13px">O pagamento da fatura só é liberado quando todos os CT-es estiverem entregues. Envie o comprovante de entrega (canhoto/POD) dos CT-es: <b>${semEntrega.map((item) => `${escapeHtmlAuditoria(item.numero_cte || item.chave_cte || '-')}${entregaCtes.get(chaveEntregaRegistro(item))?.status === STATUS_ENTREGA.NAO_ENTREGUE ? ' (não entregue)' : ' (sem rastreamento)'}`).join(' · ')}</b></p></div>`
+      ? `<div style="margin:0 0 14px;padding:14px 18px;background:#fef2f2;border:1px solid #fca5a5;border-radius:10px;color:#7f1d1d"><details><summary style="cursor:pointer;font-weight:700">⚠ ${semEntrega.length} CT-e(s) sem entrega comprovada — clique para ver os detalhes</summary><p style="margin:6px 0 0;font-size:13px">O pagamento da fatura só é liberado quando todos os CT-es estiverem entregues. Envie o comprovante de entrega (canhoto/POD) dos CT-es: <b>${semEntrega.map((item) => `${escapeHtmlAuditoria(item.numero_cte || item.chave_cte || '-')}${entregaCtes.get(chaveEntregaRegistro(item))?.status === STATUS_ENTREGA.NAO_ENTREGUE ? ' (não entregue)' : ' (sem rastreamento)'}`).join(' · ')}</b></p></details>${botaoPortalEntrega(linkEntrega)}</div>`
       : '';
     const jaConfirmada = fatura.confirmacao_transportador_status === 'APROVADO';
     const blocoConfirmacaoLaudo = linkConfirmacao
@@ -2475,58 +3238,48 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       document.getElementById('filtro-status').value='';
       aplicarFiltros();
     }
-    function montarTabelaExcelDetalhada(tabela){
-      var linhas=Array.from(tabela.querySelectorAll('tbody .main-row')).filter(function(r){return r.style.display!=='none'});
-      var detalhes=linhas.map(function(row){
-        var mapa={};var det=row.nextElementSibling;
-        if(det&&det.classList.contains('detail-row')){
-          det.querySelectorAll('.calc-box').forEach(function(box){
-            var t=String(box.querySelector('h4')&&box.querySelector('h4').textContent||'Detalhes').trim();
-            box.querySelectorAll('.calc-line').forEach(function(l){
-              var k=String(l.querySelector('span')&&l.querySelector('span').textContent||'').trim();
-              var v=String(l.querySelector('strong')&&l.querySelector('strong').textContent||'').trim();
-              if(k)mapa[t+' - '+k]=v;
-            });
-          });
-        }
-        return mapa;
-      });
-      var colunas=[];
-      detalhes.forEach(function(m){Object.keys(m).forEach(function(k){if(colunas.indexOf(k)<0)colunas.push(k)})});
-      var nova=document.createElement('table');
-      var cab=tabela.tHead.cloneNode(true);
-      colunas.forEach(function(n){var th=document.createElement('th');th.textContent=n;cab.rows[0].appendChild(th)});
-      nova.appendChild(cab);
-      var corpo=document.createElement('tbody');
-      linhas.forEach(function(row,i){
-        var c=row.cloneNode(true);c.removeAttribute('onclick');c.removeAttribute('style');
-        colunas.forEach(function(n){var td=document.createElement('td');td.textContent=detalhes[i][n]||'';c.appendChild(td)});
-        corpo.appendChild(c);
-      });
-      nova.appendChild(corpo);
-      return nova;
-    }
+    ${SCRIPT_EXCEL_LAUDO}
     function exportarExcel(){
-      var corpo=document.getElementById('tabela-fatura-body');
-      var tabela=corpo.closest('table');
-      var copia=montarTabelaExcelDetalhada(tabela);
-      var conteudo='<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body>'+copia.outerHTML+'</body></html>';
-      var blob=new Blob(['\\ufeff',conteudo],{type:'application/vnd.ms-excel;charset=utf-8'});
-      var url=URL.createObjectURL(blob);
-      var link=document.createElement('a');
-      link.href=url;
-      link.download='laudo_fatura_${escapeHtmlAuditoria(fatura.numero_fatura)}.xls';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(function(){URL.revokeObjectURL(url)},1000);
+      var tabela=document.getElementById('tabela-fatura-body').closest('table');
+      var fixas=['CT-e','Chave','Rota','Canal','Peso','Frete pago','Calculo AMD','Diferenca','Status'];
+      var regs=[];
+      tabela.querySelectorAll('tbody .main-row').forEach(function(row){
+        if(row.style.display==='none')return;
+        regs.push({base:Array.from(row.cells).map(function(c){return c.textContent.trim()}),mapa:mapaDetalheLaudo(row.nextElementSibling)});
+      });
+      gerarXlsLaudo(fixas,regs,'laudo_fatura_${escapeHtmlAuditoria(fatura.numero_fatura)}.xls');
     }
     aplicarFiltros();
   </script>
 </body>
 </html>`;
     const sufixo = versao === 'email' ? 'email_transportador' : versao;
-    baixarArquivo(new Blob([html], { type: 'text/html;charset=utf-8' }), `laudo_fatura_${fatura.numero_fatura}_${sufixo}.html`);
+    const nomeLaudoFatura = `laudo_fatura_${fatura.numero_fatura}_${sufixo}.html`;
+    baixarArquivo(new Blob([html], { type: 'text/html;charset=utf-8' }), nomeLaudoFatura);
+    // Laudo para o transportador: baixa tambem o rascunho de e-mail (.eml) com o
+    // laudo anexado. O botao "Baixar e-mail" garante o arquivo se o navegador
+    // bloquear o 2o download automatico.
+    if (transportador) {
+      const corpoEmail = montarCorpoEmailLaudo({
+        transportadora: fatura.transportadora,
+        faturas: [{ numero: fatura.numero_fatura, url: linkConfirmacao }],
+        totalCtes: resumo.total,
+        divergentes: resumo.divergentes,
+        semEntrega: semEntrega.length,
+        cobrancaAcima: resumo.cobrancaAcima,
+        totalDescontar: totalDescontarLaudo,
+        // Assinatura do e-mail e sempre "Auditoria de Fretes" (sem o nome de quem gerou o laudo).
+      }, dinheiro);
+      const eml = montarEml({
+        assunto: `Laudo de auditoria de fretes${fatura.transportadora ? ` - ${fatura.transportadora}` : ''} - fatura ${fatura.numero_fatura}`,
+        corpoHtml: corpoEmail,
+        anexoHtml: html,
+        anexoNome: nomeLaudoFatura,
+      });
+      const nomeEml = `email-laudo-fatura-${fatura.numero_fatura}-${slugArquivoEmail(fatura.transportadora) || 'transportadora'}.eml`;
+      setEmlLaudoFatura({ conteudo: eml, nome: nomeEml });
+      setTimeout(() => baixarArquivo(new Blob([eml], { type: 'message/rfc822' }), nomeEml), 600);
+    }
   };
 
   const selecionar = (id) => setSelecionados((lista) =>
@@ -2629,6 +3382,82 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     }
   };
 
+  // Importa o XML de um CT-e "fora da base": grava na base de CT-es, vincula a
+  // chave ao item da fatura e recarrega a referencia (sem recalcular).
+  const [importandoXmlId, setImportandoXmlId] = useState(null);
+  const importarXmlDoCte = async (item, arquivo) => {
+    if (!arquivo) return;
+    setImportandoXmlId(item.id);
+    setErroDetalhes('');
+    try {
+      const cte = lerCteXml(await arquivo.text(), arquivo.name);
+      const numeroItem = String(item.numero_cte || '').replace(/\D/g, '').replace(/^0+/, '');
+      const numeroXml = String(cte.numero_cte || '').replace(/\D/g, '').replace(/^0+/, '');
+      if (item.chave_cte && normalizarChaveCte(item.chave_cte) !== cte.chave_cte) {
+        throw new Error(`O XML é do CT-e ${cte.numero_cte} (chave ...${cte.chave_cte.slice(-12)}), diferente da chave deste item (...${normalizarChaveCte(item.chave_cte).slice(-12)}).`);
+      }
+      if (numeroItem && numeroXml && numeroItem !== numeroXml
+        && !window.confirm(`O XML é do CT-e ${cte.numero_cte}, mas a linha é do CT-e ${item.numero_cte}. Importar mesmo assim?`)) return;
+      const canal = String(item.canal || fatura.canal || '').trim();
+      const gravado = await importarCteXmlNaBase(cte, { canal: /^(ATACADO|B2C|AMBOS)$/i.test(canal) ? canal.toUpperCase() : '' });
+      // Guarda o arquivo ORIGINAL (bytes intactos) para enviar depois ao OMS; falha aqui nao desfaz a importacao.
+      montarRegistroXml(arquivo, cte).then((r) => guardarXmlsOriginais([r])).catch(() => {});
+      if (!item.chave_cte) await atualizarDetalheManual(item, { chave_cte: cte.chave_cte });
+      const nova = await buscarReferenciaCtes([cte.chave_cte, cte.numero_cte], { lancarErro: true });
+      setReferenciaCtes((atual) => {
+        const proximo = new Map(atual);
+        nova.forEach((valor, chave) => proximo.set(chave, valor));
+        return proximo;
+      });
+      setInfoRecalculo(`XML do CT-e ${cte.numero_cte} importado na base (${cte.cidade_origem}/${cte.uf_origem} → ${cte.cidade_destino}/${cte.uf_destino}, peso ${cte.peso}, NF ${cte.valor_nf}). ${gravado.tracking.encontrado ? `Cruzado com o Tracking${gravado.tracking.rota ? ' (rota do Tracking)' : ''}.` : 'CT-e sem registro no Tracking.'} Agora recalcule o CT-e.`);
+    } catch (error) {
+      setErroDetalhes(error.message || 'Erro ao importar o XML do CT-e.');
+    } finally {
+      setImportandoXmlId(null);
+    }
+  };
+
+  // XMLs enviados ao OMS (painel "CT-es sem chave no OMS"): os que casam com uma
+  // linha desta fatura que esta "Fora da base" ja sao importados aqui tambem,
+  // pra nao precisar subir o mesmo arquivo duas vezes. Nunca lanca.
+  const importarXmlsEnviadosAoOms = async (arquivos) => {
+    const semZeros = (v) => String(v || '').replace(/\D/g, '').replace(/^0+/, '');
+    const importados = [];
+    const falhas = [];
+    const registros = [];
+    for (const arquivo of arquivos || []) {
+      let cte;
+      try { cte = lerCteXml(await arquivo.text(), arquivo.name); } catch { continue; } // evento de cancelamento etc.
+      try { registros.push(await montarRegistroXml(arquivo, cte)); } catch { /* guardar o original e opcional */ }
+      const item = detalhes.find((d) => normalizarChaveCte(d.chave_cte) === cte.chave_cte)
+        || detalhes.find((d) => !d.chave_cte && semZeros(d.numero_cte) && semZeros(d.numero_cte) === semZeros(cte.numero_cte));
+      if (!item) continue;
+      const jaNaBase = referenciaCtes.get(normalizarChaveCte(item.chave_cte)) || referenciaCtes.get(normalizarChaveCte(item.numero_cte));
+      if (jaNaBase) continue;
+      try {
+        const canal = String(item.canal || fatura.canal || '').trim();
+        await importarCteXmlNaBase(cte, { canal: /^(ATACADO|B2C|AMBOS)$/i.test(canal) ? canal.toUpperCase() : '' });
+        if (!item.chave_cte) await atualizarDetalheManual(item, { chave_cte: cte.chave_cte });
+        importados.push(cte);
+      } catch (error) {
+        falhas.push(`${cte.numero_cte}: ${error.message}`);
+      }
+    }
+    if (registros.length) guardarXmlsOriginais(registros).catch(() => {});
+    if (importados.length) {
+      try {
+        const nova = await buscarReferenciaCtes(importados.flatMap((c) => [c.chave_cte, c.numero_cte]), { lancarErro: true });
+        setReferenciaCtes((atual) => {
+          const proximo = new Map(atual);
+          nova.forEach((valor, chave) => proximo.set(chave, valor));
+          return proximo;
+        });
+      } catch { /* a importacao ja foi gravada; recarregar a fatura mostra */ }
+      setInfoRecalculo(`${importados.length} CT-e(s) que estavam fora da base foram importados aqui também (${importados.map((c) => c.numero_cte).join(', ')}). Agora recalcule esses CT-es.`);
+    }
+    return { importados: importados.length, falhas };
+  };
+
   // Corrige origem/destino da base pelo tracking (selecionados, ou os sem
   // calculo se nada estiver marcado) e ja recalcula esses CT-es.
   const [corrigindoTracking, setCorrigindoTracking] = useState(false);
@@ -2675,11 +3504,181 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     return cor.borda === '#dc2626' ? 'acima' : 'abaixo';
   };
 
+  // Cards do resumo viram filtro: clicar leva a lista de CT-es filtrada; clicar de novo limpa.
+  const cliqueCard = (status) => {
+    const ativo = tab === 'ctes' && filtroStatusCte === status && status !== 'todos';
+    setTab('ctes');
+    setFiltroStatusCte(ativo ? 'todos' : status);
+  };
+  const cardAtivo = (status) => tab === 'ctes' && filtroStatusCte === status;
+
+  // Reconsulta a entrega (tracking) dos CT-es e o pagamento/partida da fatura aberta,
+  // pra nao depender de reabrir a fatura ou recarregar a pagina apos a base do dia.
+  const atualizarEntregaEPartida = async () => {
+    setAtualizandoEntregaPartida(true);
+    setMsgEntregaPartida('');
+    setEntregaErroFatura('');
+    try {
+      const registros = detalhes.map((item) => {
+        const base = referenciaCtes.get(normalizarChaveCte(item.chave_cte)) || referenciaCtes.get(normalizarChaveCte(item.numero_cte));
+        return { ...item, chave_nfe: item.chave_nfe || base?.chave_nfe };
+      });
+      const [mapa, extras] = await Promise.all([
+        buscarStatusEntregaCtes(registros),
+        carregarPlataformaAuditoriaFinanceiro(),
+      ]);
+      setEntregaCtes(mapa);
+      let next = { ...state, ...extras };
+      const jaPagas = ['PAGA', 'PAGA_COM_DIVERGENCIA', 'PAGA_COM_DESCONTO'];
+      const pagamentosFatura = (extras.pagamentos || []).filter((item) => item.fatura_id === fatura.id
+        && (item.resultado === 'PAGO' || item.resultado === 'DIVERGENTE'));
+      let baixada = false;
+      if (pagamentosFatura.length && !jaPagas.includes(fatura.status)) {
+        next = await atualizarStatusFaturasPagasEmLote(next, pagamentosFatura, sessao?.nome || sessao?.email || 'Usuario local');
+        baixada = true;
+      }
+      onState(next);
+      const entregues = registros.filter((item) => mapa.get(chaveEntregaRegistro(item))?.status === STATUS_ENTREGA.ENTREGUE).length;
+      setMsgEntregaPartida(`Atualizado: ${entregues}/${registros.length} CT-e(s) entregue(s) · ${pagamentosFatura.length ? (baixada ? 'pagamento encontrado e fatura marcada como paga' : 'pagamento ja refletido na fatura') : 'sem pagamento compensado ainda'}.`);
+    } catch (error) {
+      setEntregaErroFatura(error.message || String(error));
+    } finally {
+      setAtualizandoEntregaPartida(false);
+    }
+  };
+
+  // Retira (inativa) CT-es selecionados da fatura, com motivo e justificativa obrigatorios.
+  // A linha completa fica guardada em fatura_cte_retiradas (permite restaurar) e a acao vai ao historico.
+  const recarregarRetiradas = () => listarRetiradasDaFatura(fatura.id).then(setRetiradas);
+  useEffect(() => { recarregarRetiradas(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [fatura.id]);
+
+  const retirarCtesDaFatura = async () => {
+    const justificativa = retiradaJustificativa.trim();
+    if (justificativa.length < 5) { setRetiradaErro('Informe a justificativa (minimo 5 caracteres).'); return; }
+    const usuarioNome = sessao?.nome || sessao?.email || 'Usuario local';
+    const alvo = detalhes.filter((item) => selecionados.includes(item.id));
+    if (!alvo.length) return;
+    setRetiradaSalvando(true);
+    setRetiradaErro('');
+    try {
+      const chavesSaida = new Set(alvo.map((item) => chaveEntregaRegistro(item)));
+      const idsSaida = detalhesOriginais.filter((item) => chavesSaida.has(chaveEntregaRegistro(item))).map((item) => item.id);
+      const restantes = detalhesOriginais.filter((item) => !chavesSaida.has(chaveEntregaRegistro(item)));
+      const restantesUnicos = detalhes.filter((item) => !chavesSaida.has(chaveEntregaRegistro(item)));
+      const valorSaida = alvo.reduce((total, item) => total + Number(item.valor_frete || 0), 0);
+      // 1) Registro primeiro: se falhar, a fatura nao e alterada.
+      await registrarRetiradaCtes({ fatura, itens: alvo, motivo: retiradaMotivo, justificativa, usuarioNome });
+      const client = getSupabaseClient();
+      for (let i = 0; i < idsSaida.length; i += 100) {
+        const { error } = await client.from('fatura_detalhes').delete().in('id', idsSaida.slice(i, i + 100));
+        if (error) throw new Error(`Erro ao retirar CT-es da fatura: ${error.message}`);
+      }
+      const resumo = resumirDetalhesAuditoria(restantesUnicos, toleranciaFatura);
+      const valorNovo = Number(Math.max(Number(fatura.valor_fatura || 0) - valorSaida, 0).toFixed(2));
+      const faturaNova = {
+        ...fatura,
+        valor_fatura: valorNovo,
+        ctes_totais: resumo.total,
+        ctes_vinculados: resumo.total,
+        ctes_auditados: resumo.calculados,
+        ctes_divergentes: resumo.divergentes,
+        ctes_sem_calculo: resumo.semCalculo,
+        valor_calculado: Number(resumo.calculoAmd.toFixed(2)),
+        diferenca: Number((valorNovo - resumo.calculoAmd).toFixed(2)),
+      };
+      let next = await atualizarFaturaAuditoria(state, faturaNova, {
+        acao: 'CTE_RETIRADO_DA_FATURA',
+        status_anterior: fatura.status,
+        status_novo: fatura.status,
+        descricao: `${alvo.length} CT-e(s) retirado(s) da fatura (${dinheiro(valorSaida)}). Motivo: ${retiradaMotivo}. Justificativa: ${justificativa}. Valor original ${dinheiro(fatura.valor_fatura)}.`,
+        metadata: { valor_fatura_original: Number(fatura.valor_fatura || 0), motivo: retiradaMotivo, justificativa, retirados: alvo.map((item) => item.numero_cte || item.chave_cte) },
+        usuario_nome: usuarioNome,
+        usuario_email: sessao?.email || '',
+      });
+      next = { ...next, detalhes: { ...next.detalhes, [fatura.id]: restantes } };
+      onState(next);
+      setSelecionados([]);
+      setModalRetirada(false);
+      setRetiradaJustificativa('');
+      recarregarRetiradas();
+    } catch (error) {
+      setRetiradaErro(error.message || String(error));
+    } finally {
+      setRetiradaSalvando(false);
+    }
+  };
+
+  // Separa a fatura pela entrega: entregues ficam (e geram o DOCCOB EDI); sem entrega saem da
+  // fatura, nao geram DOCCOB e passam a "aguardando nova fatura" (fila de espera por CT-e).
+  const separarFaturaPorEntrega = async ({ entregues, semEntrega }) => {
+    const usuarioNome = sessao?.nome || sessao?.email || 'Usuario local';
+    const chavesSaida = new Set(semEntrega.map((item) => chaveEntregaRegistro(item)));
+    const idsSaida = detalhesOriginais.filter((item) => chavesSaida.has(chaveEntregaRegistro(item))).map((item) => item.id);
+    const restantes = detalhesOriginais.filter((item) => !chavesSaida.has(chaveEntregaRegistro(item)));
+    const restantesUnicos = detalhes.filter((item) => !chavesSaida.has(chaveEntregaRegistro(item)));
+    const valorSaida = semEntrega.reduce((total, item) => total + Number(item.valor_frete || 0), 0);
+
+    // 1) Registra a espera antes de mexer na fatura: se falhar, nada foi alterado.
+    await registrarAguardandoNovaFatura({ fatura, itens: semEntrega, usuarioNome, motivo: `Retirado da fatura ${fatura.numero_fatura} por falta de entrega comprovada.` });
+    // 2) Tira os CT-es sem entrega da fatura.
+    if (idsSaida.length) {
+      const client = getSupabaseClient();
+      for (let i = 0; i < idsSaida.length; i += 100) {
+        const { error } = await client.from('fatura_detalhes').delete().in('id', idsSaida.slice(i, i + 100));
+        if (error) throw new Error(`Erro ao retirar CT-es da fatura: ${error.message}`);
+      }
+    }
+    // 3) Fatura passa a valer so o que ficou; agregados da auditoria recalculados.
+    const resumo = resumirDetalhesAuditoria(restantesUnicos, toleranciaFatura);
+    const valorNovo = Number(Math.max(Number(fatura.valor_fatura || 0) - valorSaida, 0).toFixed(2));
+    const faturaNova = {
+      ...fatura,
+      valor_fatura: valorNovo,
+      ctes_totais: resumo.total,
+      ctes_vinculados: resumo.total,
+      ctes_auditados: resumo.calculados,
+      ctes_divergentes: resumo.divergentes,
+      ctes_sem_calculo: resumo.semCalculo,
+      valor_calculado: Number(resumo.calculoAmd.toFixed(2)),
+      diferenca: Number((valorNovo - resumo.calculoAmd).toFixed(2)),
+    };
+    let next = await atualizarFaturaAuditoria(state, faturaNova, {
+      acao: 'FATURA_SEPARADA_POR_ENTREGA',
+      status_anterior: fatura.status,
+      status_novo: fatura.status,
+      descricao: `Fatura separada por entrega: ${entregues.length} CT-e(s) entregue(s) mantido(s) (${dinheiro(valorNovo)}); ${semEntrega.length} sem entrega retirado(s) (${dinheiro(valorSaida)}) e aguardando nova fatura. Valor original ${dinheiro(fatura.valor_fatura)}.`,
+      metadata: { valor_fatura_original: Number(fatura.valor_fatura || 0), retirados: semEntrega.map((item) => item.numero_cte || item.chave_cte) },
+      usuario_nome: usuarioNome,
+      usuario_email: sessao?.email || '',
+    });
+    next = { ...next, detalhes: { ...next.detalhes, [fatura.id]: restantes } };
+    // 4) DOCCOB (EDI) so dos entregues, ja com a fatura no valor novo.
+    const nome = montarNomeDoccob(faturaNova);
+    const conteudo = montarArquivoDoccobEdi(faturaNova, restantesUnicos, []);
+    baixarArquivo(new Blob([conteudo], { type: 'text/plain;charset=utf-8' }), `${nome}.txt`);
+    next = await registrarDoccob(next, {
+      fatura_id: fatura.id,
+      nome_arquivo: `${nome}.txt`,
+      formato: 'EDI',
+      cte_ids: restantesUnicos.map((item) => item.id),
+      quantidade_ctes: restantesUnicos.length,
+      valor_total: restantesUnicos.reduce((total, item) => total + Number(item.valor_frete || 0), 0),
+      gerado_por_nome: usuarioNome,
+    });
+    onState(next);
+    setSelecionados([]);
+    return `✓ Fatura separada: ${restantesUnicos.length} entregue(s) mantido(s) com DOCCOB gerado; ${semEntrega.length} CT-e(s) sem entrega aguardando nova fatura.`;
+  };
+
   const aplicarFiltrosCtes = (lista) => lista.filter((item) => {
     const base = referenciaCtes.get(normalizarChaveCte(item.chave_cte))
       || referenciaCtes.get(normalizarChaveCte(item.numero_cte));
     if (filtroCanalCte !== 'todos' && (item.canal || base?.canal || '') !== filtroCanalCte) return false;
     if (filtroStatusCte !== 'todos' && statusFiltroCte(item, base) !== filtroStatusCte) return false;
+    if (filtroPartidaCte !== 'todos' && partidasCtes) {
+      const sit = partidasCtes.get(item.id)?.situacao;
+      if (filtroPartidaCte === 'com' ? sit !== 'COM_PARTIDA' : (sit === 'COM_PARTIDA' || sit === 'NFSE')) return false;
+    }
     if (filtroEntregaCte !== 'todos') {
       const st = entregaCtes?.get(chaveEntregaRegistro(item))?.status;
       if (filtroEntregaCte === 'entregue' ? st !== STATUS_ENTREGA.ENTREGUE : (!st || st === STATUS_ENTREGA.ENTREGUE)) return false;
@@ -2724,12 +3723,54 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
           </div>
         );
       })()}
+      <RespostasDivergenciaFatura
+        faturaId={fatura.id}
+        usuarioNome={sessao?.nome || sessao?.email || ''}
+        aoMudarConfirmacao={(novoStatus) => novoStatus && onState({ ...state, faturas: state.faturas.map((item) => (item.id === fatura.id ? { ...item, confirmacao_transportador_status: novoStatus } : item)) })}
+      />
+      <RespostasEntregaFatura
+        faturaId={fatura.id}
+        usuarioNome={sessao?.nome || sessao?.email || ''}
+        aoValidar={() => {
+          setEntregaCtes(null);
+          buscarStatusEntregaCtes(detalhes.map((item) => {
+            const base = referenciaCtes.get(normalizarChaveCte(item.chave_cte)) || referenciaCtes.get(normalizarChaveCte(item.numero_cte));
+            return { ...item, chave_nfe: item.chave_nfe || base?.chave_nfe };
+          })).then(setEntregaCtes).catch((error) => setEntregaErroFatura(error.message || String(error)));
+        }}
+      />
+      <RespostasCteSemNfFatura faturaId={fatura.id} usuarioNome={sessao?.nome || sessao?.email || 'Auditor'} />
+      {retiradas.length > 0 && (
+        <div className="hint-box compact" style={{ marginBottom: 10 }}>
+          <strong>CT-es retirados desta fatura ({retiradas.length})</strong>
+          {retiradas.map((r) => (
+            <div key={r.id} style={{ fontSize: 12, marginTop: 4 }}>
+              CT-e {r.numero_cte || r.chave} · {dinheiro(r.valor_cte)} · {r.motivo} — {r.justificativa} ({r.retirado_por || '-'}, {r.retirado_em ? new Date(r.retirado_em).toLocaleString('pt-BR') : '-'})
+            </div>
+          ))}
+        </div>
+      )}
+      <BaixaEntregaFatura
+        fatura={fatura}
+        detalhes={detalhes}
+        entregaCtes={entregaCtes}
+        sessao={sessao}
+        ehEntregue={(item) => entregaCtes?.get(chaveEntregaRegistro(item))?.status === STATUS_ENTREGA.ENTREGUE}
+        aoSeparar={separarFaturaPorEntrega}
+      />
       <div className="form-grid three" style={{ marginBottom: 10 }}>
         <label className="field">Entrega
           <select value={filtroEntregaCte} onChange={(e) => setFiltroEntregaCte(e.target.value)}>
             <option value="todos">Todos</option>
             <option value="entregue">Entregues</option>
             <option value="nao_entregue">Não entregues / sem tracking</option>
+          </select>
+        </label>
+        <label className="field">Partida SAP
+          <select value={filtroPartidaCte} onChange={(e) => setFiltroPartidaCte(e.target.value)}>
+            <option value="todos">Todos</option>
+            <option value="com">Com partida</option>
+            <option value="sem">Sem partida</option>
           </select>
         </label>
         <label className="field">Buscar (CT-e, chave, cidade, UF)
@@ -2753,7 +3794,22 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         </label>
       </div>
       <table className="sim-analise-tabela">
-        <thead><tr><th></th><th>CT-e</th><th>Chave</th><th>Rota (base)</th><th>Canal</th><th>Peso</th><th>Valor NF</th><th>Valor</th><th>Verum</th><th>Dif. Verum</th><th>AMD</th><th>Dif. AMD</th><th>Saldo autorizado</th><th>Motivo</th><th>Status</th><th>Entrega</th></tr></thead>
+        <thead><tr>
+          <th>
+            <input
+              type="checkbox"
+              title="Selecionar todos os CT-es desta lista"
+              checked={lista.length > 0 && lista.every((item) => selecionados.includes(item.id))}
+              onChange={(e) => {
+                const idsLista = lista.map((item) => item.id);
+                setSelecionados((prev) => (e.target.checked
+                  ? [...new Set([...prev, ...idsLista])]
+                  : prev.filter((id) => !idsLista.includes(id))));
+              }}
+            />
+          </th>
+          <th>CT-e</th><th>Chave</th><th>Rota (base)</th><th>Canal</th><th title="Peso do CT-e (base). Fundo verde = peso usado no calculo.">Peso CT-e</th><th title="Peso calculado pelo Tracking: maior entre peso fisico e cubagem x 300. Vermelho = diverge do peso usado no calculo.">Peso Tracking</th><th>Valor NF</th><th>Valor</th><th>Verum</th><th>Dif. Verum</th><th>AMD</th><th>Dif. AMD</th><th title="De onde veio o valor do AMD: DIST (TransGP / fluxo / Operação) ou tabela">Origem do valor</th><th>Saldo autorizado</th><th>Motivo</th><th>Status</th><th>Entrega</th><th title="Partida do CT-e no relatorio SAP importado">Partida SAP</th>
+        </tr></thead>
         <tbody>
           {lista.map((item) => {
             const base = referenciaCtes.get(normalizarChaveCte(item.chave_cte))
@@ -2772,15 +3828,65 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                   <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={selecionados.includes(item.id)} onChange={() => selecionar(item.id)} /></td>
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{item.numero_cte || '-'}</td>
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}><small>{item.chave_cte || '-'}</small></td>
-                  <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{base ? <small>{base.cidade_origem || '?'}/{base.uf_origem || '?'} → {base.cidade_destino || '?'}/{base.uf_destino || '?'}</small> : <small className="error-text">Fora da base</small>}</td>
+                  <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{base ? <small>{base.cidade_origem || '?'}/{base.uf_origem || '?'} → {base.cidade_destino || '?'}/{base.uf_destino || '?'}</small> : (
+                    <>
+                      <small className="error-text">Fora da base</small>
+                      <label className="btn-secondary" style={{ display: 'inline-block', marginLeft: 6, padding: '1px 8px', fontSize: 11, cursor: 'pointer' }} onClick={(e) => e.stopPropagation()} title="Importar o XML deste CT-e e gravar na base">
+                        {importandoXmlId === item.id ? 'Importando...' : 'Importar XML'}
+                        <input type="file" accept=".xml,text/xml,application/xml" style={{ display: 'none' }} disabled={importandoXmlId === item.id}
+                          onChange={(e) => { const arq = e.target.files?.[0]; e.target.value = ''; importarXmlDoCte(item, arq); }} />
+                      </label>
+                    </>
+                  )}</td>
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{base?.canal || '-'}</td>
-                  <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{base?.peso || item.peso ? Number(base?.peso || item.peso).toLocaleString('pt-BR') : '-'}</td>
+                  {(() => {
+                    const pt = pesoTrackingComFatorTabela(pesosTracking.get(normalizarChaveCte(item.chave_cte)), base?.detalhes_calculo, item.detalhes_calculo, { fatorCubagem: base?.fator_cubagem });
+                    const pesoUsado = Number(base?.peso || item.peso || 0);
+                    const pesoCte = pesosCteBase.get(normalizarChaveCte(item.chave_cte)) || pesoUsado;
+                    const diverge = Boolean(pt) && Math.abs(pt.pesoCalculado - pesoCte) > 0.5;
+                    const usaTracking = Boolean(pt) && diverge && Math.abs(pesoUsado - pt.pesoCalculado) <= 0.5;
+                    const fmt = (v) => Number(v).toLocaleString('pt-BR');
+                    const pilula = (cores) => ({ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '2px 9px', borderRadius: 999, border: `1px solid ${cores.borda}`, background: cores.fundo, color: cores.texto, fontWeight: 600, whiteSpace: 'nowrap' });
+                    const corEmUso = { fundo: '#ecfdf5', borda: '#86efac', texto: '#166534' };
+                    const corAlerta = { fundo: '#fef2f2', borda: '#fca5a5', texto: '#b91c1c' };
+                    const ponto = (cor) => <span style={{ width: 7, height: 7, borderRadius: '50%', background: cor, display: 'inline-block' }} />;
+                    return (
+                      <>
+                        <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)} title={usaTracking ? 'Peso do CT-e (nao esta sendo usado no calculo)' : 'Peso do CT-e: EM USO no calculo'}>
+                          {pesoCte > 0 ? (
+                            <span style={!usaTracking ? pilula(corEmUso) : undefined}>
+                              {!usaTracking && ponto('#16a34a')}{fmt(pesoCte)}
+                            </span>
+                          ) : '-'}
+                        </td>
+                        {pt ? (
+                          <td
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => alternarDetalheCte(item)}
+                            title={`Fisico no Tracking: ${fmt(pt.pesoFisico)} kg | Cubado: ${fmt(pt.pesoCubado)} kg${usaTracking ? ' | EM USO no calculo' : diverge ? ' | DIVERGE do peso do CT-e. Abra o CT-e para trocar a forma de calculo.' : ''}`}
+                          >
+                            <span style={usaTracking ? pilula(corEmUso) : diverge ? pilula(corAlerta) : undefined}>
+                              {usaTracking && ponto('#16a34a')}{diverge && !usaTracking && ponto('#dc2626')}{fmt(pt.pesoCalculado)}
+                            </span>
+                          </td>
+                        ) : <td style={{ color: '#94a3b8' }}>—</td>}
+                      </>
+                    );
+                  })()}
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{numeroValorNfAuditoria(item, base) > 0 ? dinheiro(numeroValorNfAuditoria(item, base)) : '-'}</td>
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{dinheiro(item.valor_frete)}</td>
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{Number(item.calculado_frete_verum || 0) ? dinheiro(item.calculado_frete_verum) : 'Sem calculo'}</td>
                   <td style={{ cursor: 'pointer' }} className={Number(item.diferenca_verum || 0) ? 'negativo' : ''} onClick={() => alternarDetalheCte(item)}>{Number(item.calculado_frete_verum || 0) ? dinheiro(item.diferenca_verum) : '-'}</td>
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)}>{Number(item.calculado_frete || 0) ? dinheiro(item.calculado_frete) : 'Sem calculo'}</td>
                   <td style={{ cursor: 'pointer' }} className={Number(item.diferenca || 0) ? 'negativo' : ''} onClick={() => alternarDetalheCte(item)}>{dinheiro(item.diferenca)}</td>
+                  {(() => {
+                    const o = origemValorAuditoria(item);
+                    return (
+                      <td style={{ cursor: 'pointer', fontSize: 12, maxWidth: 220 }} onClick={() => alternarDetalheCte(item)} title={o.title}>
+                        <strong>{o.txt}</strong>{o.sub && <div style={{ color: '#64748b', fontSize: 11 }}>{o.sub}</div>}
+                      </td>
+                    );
+                  })()}
                   <td style={{ cursor: 'pointer' }} onClick={() => alternarDetalheCte(item)} title="Passe o mouse no valor pra ver quem decidiu e a justificativa">
                     <CelulaSaldoTransporte saldo={saldoTransporteDoCte(item)} decisoes={decisoesTransporteDoItem(decisoesTransporte, [item.chave_cte, item.chave_nfe, referenciaCtes.get(normalizarChaveCte(item.chave_cte))?.chave_nfe])} />
                   </td>
@@ -2793,6 +3899,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                       const badge = { display: 'inline-block', marginTop: 3, padding: '1px 6px', borderRadius: 6, fontSize: 11, fontWeight: 700, background: '#fef3c7', color: '#92400e', whiteSpace: 'nowrap' };
                       return (
                         <>
+                          {ehLinhaNfse(item) && <div><span style={{ ...badge, background: '#ccfbf1', color: '#115e59' }} title="Nota fiscal de servico: nao e CT-e, nao entra na base nem no calculo do robo">NFS-e</span></div>}
                           {fatura.status === 'AGUARDANDO_APROVACAO_GESTAO' && divergenteCte && <div><span style={badge} title="A fatura foi enviada para liberacao e aguarda a decisao da gestao">⏳ Aguardando gestao</span></div>}
                           {naFila.length > 0 && <div><span style={badge} title="CT-e na fila de autorizacao, aguardando decisao">⏳ Na fila: {naFila[0].canal === 'SUPRIMENTOS' ? 'Suprimentos' : naFila[0].canal}</span></div>}
                         </>
@@ -2807,10 +3914,19 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                       return <span title={ent.dataEntrega ? `Entregue em ${new Date(ent.dataEntrega).toLocaleDateString('pt-BR')}` : ''} style={{ padding: '2px 6px', borderRadius: 6, fontWeight: 700, background: bg, color: fg }}>{ROTULO_ENTREGA[ent.status]}</span>;
                     })()}
                   </td>
+                  <td style={{ whiteSpace: 'nowrap', fontSize: 11 }}>
+                    {(() => {
+                      if (!partidasCtes) return <span style={{ color: '#94a3b8' }}>{erroPartidasCtes ? '—' : '...'}</span>;
+                      const p = partidasCtes.get(item.id);
+                      if (p?.situacao === 'COM_PARTIDA') return <span title={p.data_lancamento ? `Lançado em ${dataBr(p.data_lancamento)}` : ''} style={{ padding: '2px 6px', borderRadius: 6, fontWeight: 700, background: '#dcfce7', color: '#166534' }}>{p.lancamento_contabil || 'Lançado'}</span>;
+                      if (p?.situacao === 'NFSE') return <span style={{ color: '#94a3b8' }} title="NFS-e não entra no relatório SAP de CT-e">NFS-e</span>;
+                      return <span style={{ padding: '2px 6px', borderRadius: 6, fontWeight: 700, background: '#fee2e2', color: '#991b1b' }}>{p?.situacao === 'ESTORNADO' ? 'Estornado' : 'Sem partida'}</span>;
+                    })()}
+                  </td>
                 </tr>
                 {expandido && (
                   <tr>
-                    <td colSpan="16" style={{ background: '#f8fafc', fontSize: 12, color: '#475569' }}>
+                    <td colSpan="18" style={{ background: '#f8fafc', fontSize: 12, color: '#475569' }}>
                       <div className="hint-box compact" style={{ marginBottom: 10, borderColor: semValorNf ? '#fdba74' : '#dbe3ef', background: semValorNf ? '#fff7ed' : '#f8fafc' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                           <strong>{semValorNf ? 'CT-e sem valor NF identificado.' : 'Ajustes manuais do CT-e'}</strong>
@@ -2827,6 +3943,32 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                             Chave da NF: <strong>{chaveNfAuditoria(item, base) || 'Nao identificada para este CT-e.'}</strong>
                           </p>
                         ) : null}
+                        {(() => {
+                          const pt = pesoTrackingComFatorTabela(pesosTracking.get(normalizarChaveCte(item.chave_cte)), base?.detalhes_calculo, item.detalhes_calculo, { fatorCubagem: base?.fator_cubagem });
+                          if (!pt) return null;
+                          const modoGravado = parseDetalhesCalculoAuditoria(item.detalhes_calculo).modo_peso_fatura;
+                          const modoAtual = modoPesoCte[item.id] ?? (['tracking', 'tracking_original'].includes(modoGravado) ? modoGravado : 'cte');
+                          const diverge = Math.abs(pt.pesoCalculado - (pesosCteBase.get(normalizarChaveCte(item.chave_cte)) || Number(base?.peso || item.peso || 0))) > 0.5;
+                          return (
+                            <div className="hint-box compact" style={{ marginTop: 8, borderColor: diverge ? '#fca5a5' : '#dbe3ef', background: diverge ? '#fef2f2' : '#f8fafc' }}>
+                              <strong style={{ color: diverge ? '#b91c1c' : undefined }}>
+                                Peso: CT-e {Number(pesosCteBase.get(normalizarChaveCte(item.chave_cte)) || base?.peso || item.peso || 0).toLocaleString('pt-BR')} kg | usado no calculo {Number(base?.peso || item.peso || 0).toLocaleString('pt-BR')} kg | Tracking {pt.pesoCalculado.toLocaleString('pt-BR')} kg (fisico {pt.pesoFisico.toLocaleString('pt-BR')}, cubado {pt.pesoCubado.toLocaleString('pt-BR')}{pt.fatorCubagem ? ` com fator ${pt.fatorCubagem} da tabela` : ' (fator da tabela nao encontrado - recalcule o CT-e; valor referencia x300 do Tracking)'})
+                              </strong>
+                              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 }}>
+                                <label className="compact">Forma de calculo deste CT-e:
+                                  <select style={{ marginLeft: 6 }} value={modoAtual} disabled={recalculando} onChange={(e) => setModoPesoCte((atual) => ({ ...atual, [item.id]: e.target.value }))}>
+                                    <option value="cte">Peso do CT-e (padrao)</option>
+                                    <option value="tracking">Tracking com cubagem (maior vale)</option>
+                                    <option value="tracking_original">Tracking, peso original (sem cubagem)</option>
+                                  </select>
+                                </label>
+                                <button className="btn-primary audit-small-button" type="button" disabled={recalculando} onClick={() => recalcular([item.id], { [item.id]: modoAtual })}>
+                                  Aplicar e recalcular
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
                         <div className="form-grid three" style={{ marginTop: 8 }}>
                           {semValorNf ? (
                             <label className="field">Chave NF para buscar no Tracking
@@ -2878,11 +4020,11 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                               <option value="origem">Origem</option>
                             </select>
                           </label>
-                          <label className="field">CEP ou IBGE correto (rodape)
-                            <input
+                          <label className="field">Cidade, CEP ou IBGE correto (rodape)
+                            <CampoCidadeIbge
                               value={correcaoEndereco[item.id]?.valor || ''}
-                              placeholder="Ex: 88300000 ou 4208203"
-                              onChange={(event) => atualizarRascunhoCorrecaoEndereco(item.id, { valor: event.target.value })}
+                              placeholder="Digite a cidade (ex: Recife), o CEP ou o IBGE"
+                              onChange={(valor) => atualizarRascunhoCorrecaoEndereco(item.id, { valor })}
                             />
                           </label>
                           <label className="field">Justificativa (obrigatoria)
@@ -2986,16 +4128,55 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
       </div>
 
       <div className="summary-strip auditoria-avulsa-summary">
-        <Card label="CT-es" value={resumoAuditoriaFatura.total} />
+        <Card label="CT-es" value={resumoAuditoriaFatura.total} onClick={() => { setTab('ctes'); setFiltroStatusCte('todos'); }} ativo={tab === 'ctes' && filtroStatusCte === 'todos'} titulo="Todos os CT-es (limpa o filtro)" />
         <Card label="Calculados AMD" value={resumoAuditoriaFatura.calculados} />
-        <Card label="Divergentes" value={resumoAuditoriaFatura.divergentes} color={resumoAuditoriaFatura.divergentes ? '#dc2626' : '#047857'} />
-        <Card label="Sem calculo" value={resumoAuditoriaFatura.semCalculo} color={resumoAuditoriaFatura.semCalculo ? '#d97706' : '#047857'} />
+        <Card label="Divergentes" value={resumoAuditoriaFatura.divergentes} color={resumoAuditoriaFatura.divergentes ? '#dc2626' : '#047857'} onClick={() => { setTab('divergencias'); setFiltroStatusCte('todos'); }} ativo={tab === 'divergencias'} titulo="Ver so os CT-es divergentes" />
+        <Card label="Sem calculo" value={resumoAuditoriaFatura.semCalculo} color={resumoAuditoriaFatura.semCalculo ? '#d97706' : '#047857'} onClick={() => cliqueCard('sem_calculo')} ativo={cardAtivo('sem_calculo')} />
         <Card label="Frete pago" value={dinheiro(resumoAuditoriaFatura.fretePago)} />
         <Card label="Calculo AMD" value={dinheiro(resumoAuditoriaFatura.calculoAmd)} />
-        <Card label="Cobranca acima" value={dinheiro(resumoAuditoriaFatura.cobrancaAcima)} color="#dc2626" />
-        <Card label="Cobranca abaixo" value={dinheiro(resumoAuditoriaFatura.cobrancaAbaixo)} color="#d97706" />
-        <Card label="Total a descontar" value={dinheiro(resumoAuditoriaFatura.totalDescontar)} color={resumoAuditoriaFatura.totalDescontar ? '#d97706' : '#047857'} />
+        <Card label="Cobranca acima" value={dinheiro(resumoAuditoriaFatura.cobrancaAcima)} color="#dc2626" onClick={() => cliqueCard('acima')} ativo={cardAtivo('acima')} />
+        <Card label="Cobranca abaixo" value={dinheiro(resumoAuditoriaFatura.cobrancaAbaixo)} color="#d97706" onClick={() => cliqueCard('abaixo')} ativo={cardAtivo('abaixo')} />
+        <Card label="Total a descontar" value={dinheiro(totalDescontarFatura)} color={totalDescontarFatura ? '#d97706' : '#047857'} detail={liberadaAuditoriaFutura ? 'Auditoria futura: valor cheio, sem desconto' : decisaoGestaoDesconto ? 'Confirmado pela gestao' : faturaConsideraMenor(fatura) ? 'Considerando cobranca a menor' : 'So cobranca a maior'} />
+        <Card
+          label="CT-es com partida"
+          value={resumoPartidasCtes ? resumoPartidasCtes.com : (erroPartidasCtes ? '—' : '...')}
+          color="#047857"
+          detail={erroPartidasCtes ? `Erro ao consultar SAP: ${erroPartidasCtes}` : 'Relatório SAP importado'}
+          onClick={() => { setTab('ctes'); setFiltroPartidaCte(filtroPartidaCte === 'com' ? 'todos' : 'com'); }}
+          ativo={tab === 'ctes' && filtroPartidaCte === 'com'}
+          titulo="Ver só os CT-es com partida no SAP"
+        />
+        <Card
+          label="CT-es sem partida"
+          value={resumoPartidasCtes ? resumoPartidasCtes.sem : (erroPartidasCtes ? '—' : '...')}
+          color={resumoPartidasCtes?.sem ? '#dc2626' : '#047857'}
+          detail={resumoPartidasCtes ? `${dinheiro(resumoPartidasCtes.valorSem)}${resumoPartidasCtes.estornados ? ` · ${resumoPartidasCtes.estornados} estornado(s)` : ''}${resumoPartidasCtes.nfse ? ` · ${resumoPartidasCtes.nfse} NFS-e fora da conta` : ''}` : ''}
+          onClick={() => { setTab('ctes'); setFiltroPartidaCte(filtroPartidaCte === 'sem' ? 'todos' : 'sem'); }}
+          ativo={tab === 'ctes' && filtroPartidaCte === 'sem'}
+          titulo="Ver só os CT-es sem partida no SAP"
+        />
       </div>
+      <LancamentosRoboFatura fatura={fatura} />
+      {linhasNfse.length > 0 && (
+        <div className="hint-box compact" style={{ borderColor: '#5eead4', background: '#f0fdfa', color: '#115e59' }}>
+          <strong>Nota fiscal de servico (NFS-e):</strong> {linhasNfse.length === detalhes.length ? 'todos os' : `${linhasNfse.length} de ${detalhes.length}`} documento(s) desta fatura sao NFS-e, nao CT-e
+          {' '}(serie {[...new Set(linhasNfse.map((i) => String(i.serie_cte || '').trim().toUpperCase()))].join(', ')}).
+          {soNfse
+            ? (
+              <div style={{ marginTop: 6 }}>
+                <strong>Conferencia pelo lancamento:</strong> {confNfse ? confNfse.texto : 'carregando o que foi lancado...'}
+                {confNfse?.fechou && !STATUS_ROBO_AUDITA.includes(fatura.status) && <span> Fatura ja saiu da auditoria.</span>}
+                {podeLiberarNfse && (
+                  <button type="button" className="btn-primary audit-small-button" style={{ marginLeft: 10 }} disabled={liberandoNfse} onClick={liberarNfse}>
+                    {liberandoNfse ? 'Liberando...' : 'Liberar: lancado confere com a fatura'}
+                  </button>
+                )}
+                {avisoNfse && <div style={{ marginTop: 4, fontWeight: 600 }}>{avisoNfse}</div>}
+              </div>
+            )
+            : <>{' '}NFS-e nao entra na base de CT-e e o robo nao audita: conferir manualmente.</>}
+        </div>
+      )}
       {duplicadosRemovidos > 0 && (
         <div className="hint-box compact">
           {duplicadosRemovidos} linha(s) repetida(s) do bloco foram ocultadas. A fatura esta sendo analisada com um registro por CT-e.
@@ -3008,8 +4189,17 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         <>
           <div className="summary-strip">
             <Card label="Valor fatura" value={dinheiro(fatura.valor_fatura)} />
-            <Card label="Valor calculado" value={dinheiro(fatura.valor_calculado)} color="#04a484" />
-            <Card label="Diferenca" value={dinheiro(fatura.diferenca)} color={Number(fatura.diferenca) ? '#9b1111' : '#04a484'} />
+            {soNfse && confNfse ? (
+              <>
+                <Card label="Valor lancado (NFS-e)" value={dinheiro(confNfse.valor)} color="#04a484" detail={`${confNfse.lancadas} de ${confNfse.esperadas} nota(s) com MIRO`} />
+                <Card label="Diferenca" value={dinheiro(confNfse.diferenca)} color={Math.abs(confNfse.diferenca) > 0.05 ? '#9b1111' : '#04a484'} detail="Valor da fatura - valor lancado" />
+              </>
+            ) : (
+              <>
+                <Card label="Valor calculado" value={dinheiro(resumoAuditoriaFatura.calculoAmd)} color="#04a484" detail="CT-es atuais + saldo autorizado" />
+                <Card label="Diferenca" value={dinheiro(diferencaAtualFatura)} color={Number(diferencaAtualFatura) ? '#9b1111' : '#04a484'} detail="Valor da fatura - calculo atual" />
+              </>
+            )}
             <Card label="Quantidade CT-es" value={fatura.ctes_totais || detalhes.length} />
             <Card
               label="Confirmacao do transportador"
@@ -3026,6 +4216,12 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                 : `Link enviado${fatura.confirmacao_transportador_enviado_em ? ` em ${dataBr(fatura.confirmacao_transportador_enviado_em)}` : ''}, aguardando o transportador confirmar (gere o "Laudo transportador" de novo pra reenviar o mesmo link).`}
             </p>
           )}
+          <RespostasDivergenciaFatura
+            destaque
+            faturaId={fatura.id}
+            usuarioNome={sessao?.nome || sessao?.email || ''}
+            aoMudarConfirmacao={(novoStatus) => novoStatus && onState({ ...state, faturas: state.faturas.map((item) => (item.id === fatura.id ? { ...item, confirmacao_transportador_status: novoStatus } : item)) })}
+          />
           <div className="hint-box compact" style={{ marginBottom: 14 }}>
             <strong style={{ display: 'block', marginBottom: 6 }}>Ocorrencia</strong>
             <p style={{ margin: '0 0 8px', fontSize: 12, color: '#64748b' }}>
@@ -3060,6 +4256,27 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
             <label className="field">Valor pago<input value={fatura.valor_pago ? dinheiro(fatura.valor_pago) : '-'} readOnly /></label>
             <label className="field">Data do lancamento financeiro<input value={fatura.lancamento_financeiro_em ? dataBr(fatura.lancamento_financeiro_em) : '-'} readOnly /></label>
             <label className="field">Lancamento financeiro<input value={fatura.lancamento_financeiro || '-'} readOnly /></label>
+          </div>
+          <BoletoDaFatura fatura={fatura} />
+          <div className="hint-box compact" style={{ marginBottom: 14 }}>
+            <strong style={{ display: 'block', marginBottom: 6 }}>Referencia no SAP (excecao)</strong>
+            <p style={{ margin: '0 0 8px', fontSize: 12, color: '#64748b' }}>
+              Use quando o lancamento no SAP ficou com outra referencia (ex.: fatura 1225 lancada como 12225). A fatura passa a casar com as partidas do SAP por esse numero, alem do proprio — sempre conferindo o CNPJ da transportadora.
+            </p>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                value={referenciaSapDraft}
+                onChange={(event) => setReferenciaSapDraft(event.target.value)}
+                placeholder={`Referencia no SAP (fatura ${fatura.numero_fatura})`}
+                style={{ width: 240 }}
+              />
+              <button type="button" className="btn-secondary" disabled={salvandoReferenciaSap || referenciaSapDraft.trim() === (fatura.referencia_sap || '')} onClick={salvarReferenciaSap}>
+                {salvandoReferenciaSap ? 'Buscando...' : 'Salvar e buscar no SAP'}
+              </button>
+              <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                {fatura.referencia_sap ? `Atual: ${fatura.referencia_sap}${fatura.referencia_sap_por ? ` (por ${fatura.referencia_sap_por}${fatura.referencia_sap_em ? ` em ${dataBr(fatura.referencia_sap_em)}` : ''})` : ''}` : 'Sem referencia manual — casa pelo numero da fatura.'}
+              </span>
+            </div>
           </div>
           {faturaSubstituta && (
             <div className="hint-box compact">
@@ -3113,11 +4330,34 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         cancelando={cancelandoRecalculo}
       />
       {infoRecalculo && <div className="hint-box compact">{infoRecalculo}</div>}
-      <OpcoesLaudoTransportador opcoes={opcoesLaudoTransportador} onMudar={setOpcoesLaudoTransportador} />
+      <OpcoesLaudoTransportador opcoes={opcoesLaudoTransportador} onMudar={mudarOpcoesLaudo} />
+      <p className="compact" style={{ marginTop: 4 }}>"Cobranca a menor" marcada = o valor a descontar abate a cobranca a menor (fica salvo nesta fatura). Desmarcada = so a cobranca a maior.</p>
       <div className="audit-action-bar">
         <span>{selecionados.length} CT-e(s) selecionado(s)</span>
-        <button className="btn-primary" disabled={recalculando || reauditando || carregandoDetalhes || !detalhes.length} onClick={recalcular} title={selecionados.length ? 'Recalcula só os CT-es selecionados' : 'Recalcula todos os CT-es da fatura'}>
-          {recalculando ? 'Recalculando...' : selecionados.length ? `Recalcular selecionados (${selecionados.length})` : 'Recalcular CT-es'}
+        <label className="compact" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 13 }}
+          title="Ao recalcular, cada CT-e e calculado com o peso do CT-e e com o peso do Tracking (maior entre fisico e cubagem x fator da tabela); fica o MAIOR peso.">
+          <input
+            type="checkbox"
+            checked={Boolean(fatura.peso_tracking_mais_proximo)}
+            disabled={recalculando}
+            onChange={async (e) => {
+              const ligado = e.target.checked;
+              try {
+                const next = await atualizarFaturaAuditoria(state, { ...fatura, peso_tracking_mais_proximo: ligado }, {
+                  acao: 'CONFIGURACAO_PESO',
+                  descricao: ligado ? 'Ligado: usar o maior peso entre o CT-e e o Tracking (cubado).' : 'Desligado: calculo volta a usar o peso do CT-e.',
+                  usuario_nome: sessao?.nome || sessao?.email || 'Usuario local',
+                  usuario_email: sessao?.email || '',
+                });
+                onState(next);
+                setInfoRecalculo(ligado ? 'Maior peso LIGADO para esta fatura: clique em Recalcular para aplicar.' : 'Maior peso desligado: recalcule para voltar ao peso do CT-e.');
+              } catch (erroFlag) { setErroDetalhes(erroFlag.message || String(erroFlag)); }
+            }}
+          />
+          Usar o maior peso (CT-e ou Tracking)
+        </label>
+        <button className="btn-primary" disabled={recalculando || reauditando || carregandoDetalhes || !detalhes.length} onClick={recalcular} title={selecionados.length ? 'Recalcula só os CT-es selecionados' : tab === 'sem-calculo' ? `Recalcula só os ${semCalculo.length} CT-es sem cálculo` : tab === 'divergencias' ? `Recalcula só os ${divergencias.length} CT-es divergentes` : 'Recalcula todos os CT-es da fatura'}>
+          {recalculando ? 'Recalculando...' : selecionados.length ? `Recalcular selecionados (${selecionados.length})` : tab === 'sem-calculo' ? `Recalcular sem cálculo (${semCalculo.length})` : tab === 'divergencias' ? `Recalcular divergentes (${divergencias.length})` : 'Recalcular CT-es'}
         </button>
         <button className="btn-secondary" disabled={corrigindoTracking || atualizandoBase || recalculando || reauditando || carregandoDetalhes || !detalhes.length} onClick={corrigirBasePeloTracking} title="Compara origem/destino do CT-e na base com o tracking, corrige o que divergir e recalcula os CT-es selecionados (ou os sem cálculo)">
           {corrigindoTracking ? 'Corrigindo (etapa 1/2)...' : selecionados.length ? `Corrigir base (tracking) (${selecionados.length})` : 'Corrigir base (tracking)'}
@@ -3135,14 +4375,45 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         >
           ↻ Atualizar tabela
         </button>
+        <button className="btn-secondary" disabled={atualizandoEntregaPartida || !detalhes.length} onClick={atualizarEntregaEPartida}
+          title="Reconsulta a entrega dos CT-es no tracking e o pagamento/partida desta fatura">
+          {atualizandoEntregaPartida ? 'Atualizando...' : '↻ Atualizar entregas e partidas'}
+        </button>
+        {msgEntregaPartida && <span className="compact">{msgEntregaPartida}</span>}
         <button className="btn-secondary" disabled={!detalhes.length} onClick={() => baixarLaudoFatura('interno')}>Laudo HTML</button>
         <button className="btn-secondary" disabled={!detalhes.length} onClick={() => baixarLaudoFatura('transportador')}>Laudo transportador</button>
         <button className="btn-secondary" disabled={!detalhes.length} onClick={() => baixarLaudoFatura('email')}>HTML e-mail</button>
-        <button className="btn-secondary" disabled={!selecionados.length} onClick={() => exportarDoccob('EDI')}>Gerar DOCCOB EDI (Verum)</button>
+        {emlLaudoFatura && (
+          <button className="btn-secondary" title="Rascunho de e-mail com o laudo anexado (abre no Outlook)" onClick={() => baixarArquivo(new Blob([emlLaudoFatura.conteudo], { type: 'message/rfc822' }), emlLaudoFatura.nome)}>Baixar e-mail (.eml)</button>
+        )}
+        <button className="btn-primary" disabled={!detalhes.length} onClick={() => exportarDoccob('EDI', detalhes.map((item) => item.id))} title="Gera o DOCCOB (EDI para o Verum) com todos os CT-es desta fatura">DOCCOB da fatura toda ({detalhes.length})</button>
+        <button className="btn-secondary" disabled={!selecionados.length} onClick={() => exportarDoccob('EDI')} title="Gera o DOCCOB (EDI para o Verum) so com os CT-es marcados na lista">DOCCOB só dos selecionados ({selecionados.length})</button>
         <button className="btn-secondary" disabled={!selecionados.length} onClick={() => exportarDoccob('CSV')}>Gerar DOCCOB CSV</button>
         <button className="btn-secondary" disabled={!selecionados.length} onClick={() => exportarDoccob('XLSX')}>Gerar DOCCOB XLSX</button>
+        <button className="btn-secondary" disabled={!selecionados.length} onClick={() => { setRetiradaErro(''); setModalRetirada(true); }} title="Retira da fatura os CT-es marcados (ex.: CT-e cancelado). Exige justificativa e fica registrado">Retirar da fatura ({selecionados.length})</button>
         <button className="btn-secondary" disabled={!selecionados.length} onClick={abrirModalSuprimentos} title="Abre um chamado AMD e envia os CT-es marcados para a fila de Suprimentos aprovar o valor">Enviar p/ Suprimentos</button>
         <button className="btn-secondary" disabled={!selecionados.length} onClick={enviarParaAutorizacaoTransporte} title="Envia os CT-es marcados para o responsavel do transporte (B2C/Atacado) autorizar um saldo">Enviar p/ autorizacao transporte</button>
+        {modalRetirada && (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div className="hint-box" style={{ background: '#fff', width: 'min(560px, 96vw)', padding: 20 }}>
+              <strong>Retirar {selecionados.length} CT-e(s) da fatura {fatura.numero_fatura}</strong>
+              <p className="compact">Os CT-es saem da fatura e o valor da fatura diminui. Fica registrado quem retirou, o motivo e a justificativa. O DOCCOB ja gerado nao e alterado: gere outro se precisar.</p>
+              <label className="field">Motivo
+                <select value={retiradaMotivo} onChange={(e) => setRetiradaMotivo(e.target.value)}>
+                  {MOTIVOS_RETIRADA_CTE.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </label>
+              <label className="field">Justificativa (obrigatoria)
+                <textarea rows={3} value={retiradaJustificativa} onChange={(e) => setRetiradaJustificativa(e.target.value)} placeholder="Ex.: transportadora informou cancelamento do CT-e em 02/10" />
+              </label>
+              {retiradaErro && <div className="hint-box compact error-text">{retiradaErro}</div>}
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 10 }}>
+                <button className="btn-secondary" disabled={retiradaSalvando} onClick={() => setModalRetirada(false)}>Cancelar</button>
+                <button className="btn-primary" disabled={retiradaSalvando} onClick={retirarCtesDaFatura}>{retiradaSalvando ? 'Retirando...' : 'Confirmar retirada'}</button>
+              </div>
+            </div>
+          </div>
+        )}
         {modalSuprimentos && (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <div className="hint-box" style={{ background: '#fff', width: 'min(900px, 96vw)', maxHeight: '92vh', overflow: 'auto', padding: 20 }}>
@@ -3151,6 +4422,46 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                 ? 'Abre um chamado AMD na Central de Solicitacoes e coloca os CT-es na fila de Suprimentos. Quem aprovar o valor assume o chamado.'
                 : 'Coloca os CT-es na fila do responsavel do transporte do canal (B2C/Atacado) autorizar o saldo.'} Confira a analise abaixo:</p>
               <AnaliseFreteTabela itens={modalSuprimentos.itens} />
+              {modalSuprimentos.destino === 'TRANSPORTE' && (modalSuprimentos.itens.some((i) => normalizarCanalAutorizacao(i.canal) === 'ATACADO') || Number(modalSuprimentos.foraDaPremissa || 0) > 0) && (
+                <div className="field">
+                  <strong>E CT-e complementar? *</strong>
+                  {Number(modalSuprimentos.foraDaPremissa || 0) > 0 && (
+                    <div className="compact" style={{ color: '#a15c00' }}>{modalSuprimentos.foraDaPremissa} CT-e(s) tem calculo da AMD mas sem diferenca positiva (nao foi cobrado a mais). So da pra enviar se for complementar.</div>
+                  )}
+                  <div style={{ display: 'flex', gap: 16, margin: '6px 0' }}>
+                    {[['SIM', 'Sim'], ['NAO', 'Nao']].map(([valor, rotulo]) => (
+                      <label key={valor} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input type="radio" name="cte-complementar" checked={modalSuprimentos.complementar === valor} onChange={() => setModalSuprimentos((p) => ({ ...p, complementar: valor }))} />{rotulo}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {modalSuprimentos.destino === 'TRANSPORTE' && (() => {
+                if (modalSuprimentos.buscandoNf) return <div className="compact" style={{ margin: '6px 0' }}>Buscando a chave da NF no tracking...</div>;
+                const pendentes = modalSuprimentos.itens.map((it, idx) => ({ it, idx })).filter(({ it }) => !it.chave_nfe_automatica);
+                const localizadas = modalSuprimentos.itens.length - pendentes.length;
+                return (
+                  <div className="field">
+                    {localizadas > 0 && <div className="compact" style={{ color: '#166534' }}>✓ Chave da NF localizada automaticamente (base/tracking) em {localizadas} CT-e(s).</div>}
+                    {pendentes.length > 0 && (
+                      <>
+                        <strong>Chave da NF * — nao localizada no tracking em {pendentes.length} CT-e(s); informe (44 digitos):</strong>
+                        {pendentes.map(({ it, idx }) => {
+                          const ok = String(it.chave_nfe || '').replace(/\D/g, '').length === 44;
+                          return (
+                            <div key={it.chave_cte || idx} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+                              <span style={{ fontSize: 11, minWidth: 120 }}>CT-e {it.numero_cte || `...${String(it.chave_cte || '').slice(25, 34)}`}</span>
+                              <input style={{ flex: 1, borderColor: ok ? undefined : '#dc2626' }} placeholder="Chave da NF (44 digitos)" value={it.chave_nfe || ''} onChange={(e) => setModalSuprimentos((p) => ({ ...p, itens: p.itens.map((x, j) => (j === idx ? { ...x, chave_nfe: e.target.value.replace(/\D/g, '').slice(0, 44) } : x)) }))} />
+                              <span style={{ fontSize: 11, color: ok ? '#166534' : '#b91c1c' }}>{ok ? '✓' : `${String(it.chave_nfe || '').length}/44`}</span>
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
               {modalSuprimentos.destino === 'SUPRIMENTOS' && (
                 <label className="field">Tipo de ajuste
                   <select value={modalSuprimentos.tipoAjuste} onChange={(e) => setModalSuprimentos((p) => ({ ...p, tipoAjuste: e.target.value }))}>
@@ -3195,6 +4506,22 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                   <label><input type="radio" name="descontar" checked={modalLiberacao.descontar === 'NAO'} onChange={() => setModalLiberacao((p) => ({ ...p, descontar: 'NAO' }))} /> Nao</label>
                 </div>
               </div>
+              {modalLiberacao.descontar === 'SIM' && (() => {
+                const proposto = Number(modalLiberacao.descontoProposto);
+                const devido = Number.isFinite(proposto) ? Math.max(modalLiberacao.saldo - proposto, 0) : modalLiberacao.saldo;
+                return (
+                  <div className="hint-box compact" style={{ marginTop: 10 }}>
+                    <label className="field">Valor do desconto proposto *
+                      <input type="number" min="0.01" step="0.01" value={modalLiberacao.descontoProposto ?? ''} onChange={(e) => setModalLiberacao((p) => ({ ...p, descontoProposto: e.target.value }))} />
+                    </label>
+                    <div>Diferenca calculada: <strong>{dinheiro(modalLiberacao.saldo)}</strong></div>
+                    {Number.isFinite(proposto) && proposto > modalLiberacao.saldo + 0.01 && (
+                      <div style={{ color: '#b45309' }}>Desconto maior que a diferenca calculada: preencha a observacao explicando o desconto concedido.</div>
+                    )}
+                    <div>Valor reconhecido como devido: <strong style={{ color: devido > 0.005 ? '#b45309' : '#14733b' }}>{dinheiro(devido)}</strong></div>
+                  </div>
+                );
+              })()}
               {modalLiberacao.descontar === 'NAO' && (
                 <label className="field">Qual o motivo de nao descontar? * (minimo 10 caracteres)
                   <textarea rows={3} value={modalLiberacao.motivo} onChange={(e) => setModalLiberacao((p) => ({ ...p, motivo: e.target.value }))} />
@@ -3211,6 +4538,18 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
             </div>
           </div>
         )}
+        {perguntaProtocolo && (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div className="hint-box" style={{ background: '#fff', width: 'min(520px, 94vw)', padding: 20 }}>
+              <h3 style={{ marginTop: 0 }}>Enviar para o Protocolo Financeiro?</h3>
+              <p>A fatura foi liberada para pagamento. Deseja enviar para o Protocolo Financeiro agora? Em geral o protocolo e usado quando ha desconto.</p>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button className="btn-secondary" onClick={() => setPerguntaProtocolo(false)}>Nao, so liberar</button>
+                <button className="btn-primary" onClick={() => { setPerguntaProtocolo(false); setProtocoloAberto(true); }}>Sim, abrir protocolo</button>
+              </div>
+            </div>
+          </div>
+        )}
         <button className="btn-secondary" onClick={() => mudarStatus('AGUARDANDO_NOVA_FATURA')}>Solicitar nova fatura</button>
         <button className="btn-primary" onClick={liberarParaPagamento}>Liberar para pagamento</button>
         <button
@@ -3222,15 +4561,64 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
           Enviar para Protocolo
         </button>
       </div>
+      {semIdOms(fatura) && (
+        <div className="hint-box compact" style={{ marginTop: 8, borderColor: '#fca5a5', background: '#fef2f2', color: '#991b1b' }}>
+          <strong>Fatura não apta para enviar ao SAP: sem o Id do OMS.</strong> Ela pode ser liberada no AMD, mas não vai ao OMS. Importe o Id (botão "Importar só o Id do OMS" na lista de faturas, com a planilha da Verum).
+        </div>
+      )}
       {mensagemLiberacao && (
         <div className="hint-box compact" style={{ marginTop: 8 }}>{mensagemLiberacao}</div>
       )}
+      {bloqueioOms && <AlertaBloqueioOms itens={[bloqueioOms]} onFechar={() => setBloqueioOms(null)} />}
+      {STATUS_LIBERADAS_OMS.has(fatura.status) && omsInvoiceIdValido(fatura.oms_invoice_id)
+        && (!enviosOms[0] || ['recusado', 'erro'].includes(enviosOms[0].status) || enviosOms[0].outcome === 'blocked') && (
+        <div className="hint-box compact" style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>{enviosOms[0] ? 'O último envio ao OMS não foi aceito.' : 'Fatura liberada e ainda não enviada ao OMS/SAP.'} O envio só sai com todos os CT-es com partida no SAP e sem compensação.</span>
+          <button className="btn-secondary" disabled={atualizandoOms} onClick={async () => {
+            setAtualizandoOms(true);
+            try {
+              const r = await liberarFaturaNoOms({ fatura, nomeAuditor: sessao?.nome || sessao?.email || 'Auditor' });
+              setMensagemLiberacao(`OMS/SAP: ${r.mensagem}`);
+              if (r.envio) setEnviosOms((prev) => [r.envio, ...prev.filter((e) => e.id !== r.envio.id)]);
+              if (r.resultado === 'bloqueada' && r.explicacoes?.length) setBloqueioOms({ numero: fatura.numero_fatura, explicacoes: r.explicacoes, duplicadas: r.duplicadas || [] });
+            } catch (error) { setMensagemLiberacao(`OMS/SAP: ${error.message}`); } finally { setAtualizandoOms(false); }
+          }}>{atualizandoOms ? 'Conferindo partidas...' : 'Enviar ao OMS'}</button>
+        </div>
+      )}
+      {omsInvoiceIdValido(fatura.oms_invoice_id) && !ENCERRADOS.has(fatura.status) && (
+        <OmsCtesFaltantesPanel key={fatura.oms_invoice_id} invoiceId={fatura.oms_invoice_id} numeroFatura={fatura.numero_fatura} onArquivosEnviados={importarXmlsEnviadosAoOms} />
+      )}
+      {enviosOms[0] && (() => {
+        const envio = enviosOms[0];
+        const estado = estadoEnvioOms(envio);
+        const precisaAcao = envio.status === 'enviando' || envio.status === 'erro';
+        const ok = estado === 'sentToErp' || estado === 'queuedForErp' || estado === 'alreadyReleased';
+        return (
+          <div className="hint-box compact" style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderColor: ok ? '#86efac' : precisaAcao || estado === 'blocked' || estado === 'recusado' ? '#fca5a5' : undefined }}>
+            <strong>SAP/OMS: {ROTULO_ENVIO_OMS[estado] || estado}</strong>
+            {envio.queued_for_erp_at && <span>na fila desde {new Date(envio.queued_for_erp_at).toLocaleString('pt-BR')}</span>}
+            {(envio.blocking_checks || []).length > 0 && <span>Travas: {envio.blocking_checks.map((c) => c.code).join(', ')}</span>}
+            {envio.erro?.message && <span>{envio.erro.code ? `${envio.erro.code}: ` : ''}{envio.erro.message}</span>}
+            {estado !== 'sentToErp' && estado !== 'recusado' && (
+              <button className="btn-secondary" disabled={atualizandoOms} onClick={async () => {
+                setAtualizandoOms(true);
+                try {
+                  const novo = await atualizarEnvioOms(envio, sessao?.nome || sessao?.email || 'Auditor');
+                  setEnviosOms((prev) => prev.map((e) => (e.id === novo.id ? novo : e)));
+                } catch (error) { setMensagemLiberacao(`OMS: ${error.message}`); } finally { setAtualizandoOms(false); }
+              }}>{envio.status === 'enviando' ? 'Reenviar ao OMS' : 'Atualizar status'}</button>
+            )}
+          </div>
+        );
+      })()}
       {protocoloAberto && (
         <ModalEnviarProtocoloFinanceiro
           state={state}
           fatura={fatura}
           detalhes={detalhes}
           tolerancia={toleranciaFatura}
+          descontoAutomaticoExato={totalDescontarFatura}
+          semDescontoAutomatico={Boolean(decisaoGestaoDesconto)}
           sessao={sessao}
           onClose={() => setProtocoloAberto(false)}
           onState={onState}
@@ -3241,38 +4629,142 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
 }
 
 
+// Controle da gestao: exclusoes de faturas feitas pela equipe (quem, quando, motivo).
+function FaturasExcluidasGestao({ versao = 0 }) {
+  const [itens, setItens] = useState([]);
+  const [aberto, setAberto] = useState(false);
+  const [erro, setErro] = useState('');
+
+  useEffect(() => {
+    let cancelado = false;
+    listarFaturasExcluidas(100)
+      .then((lista) => { if (!cancelado) { setItens(lista); setErro(''); } })
+      .catch((error) => { if (!cancelado) setErro(error.message || 'Nao foi possivel carregar as exclusoes.'); });
+    return () => { cancelado = true; };
+  }, [versao]);
+
+  const limite7Dias = Date.now() - 7 * 24 * 3600 * 1000;
+  const recentes = itens.filter((item) => new Date(item.excluido_em).getTime() >= limite7Dias);
+  if (!itens.length && !erro) return null;
+
+  return (
+    <div style={{ margin: '8px 0 12px', padding: '12px 14px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#f8fafc' }}>
+      <button type="button" onClick={() => setAberto((v) => !v)} style={{ all: 'unset', cursor: 'pointer', display: 'block', width: '100%' }}>
+        <strong>🗑 Faturas excluídas (últimos 7 dias): {recentes.length}</strong>
+        <small style={{ marginLeft: 8, color: '#64748b' }}>{aberto ? 'ocultar' : 'ver quem excluiu, quando e o motivo'}</small>
+      </button>
+      {erro && <div className="mini-feedback info top-space-sm">{erro}</div>}
+      {aberto && (
+        <div className="sim-analise-tabela-wrap top-space-sm">
+          <table className="sim-analise-tabela">
+            <thead><tr><th>Quando</th><th>Quem</th><th>Fatura</th><th>Transportadora</th><th>Valor</th><th>Status</th><th>Motivo</th></tr></thead>
+            <tbody>
+              {itens.map((item) => (
+                <tr key={item.id}>
+                  <td>{new Date(item.excluido_em).toLocaleString('pt-BR')}</td>
+                  <td>{item.excluido_por || '-'}</td>
+                  <td><strong>{item.numero_fatura}</strong>{item.serie_fatura ? ` / ${item.serie_fatura}` : ''}</td>
+                  <td>{item.transportadora || '-'}</td>
+                  <td>{item.valor_fatura != null ? dinheiro(item.valor_fatura) : '-'}</td>
+                  <td>{item.status || '-'}</td>
+                  <td>{item.motivo || '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTransportadoras, filtrosIniciais = null }) {
   const mostrarAuditoriaAvulsa = modo === 'auditoria-cte';
   const mostrarFaturas = modo === 'faturas';
   const sessao = carregarSessao();
   const arquivoRef = useRef(null);
+  // Importacao so do Id do OMS (precisa ficar ANTES do retorno antecipado da fatura aberta: regra dos hooks).
+  const arquivoIdsRef = useRef(null);
   const [filtro, setFiltro] = useState(() => filtrosIniciais?.filtro || '');
   const [filtroFaturasLote, setFiltroFaturasLote] = useState('');
+  const [numerosCopiados, setNumerosCopiados] = useState('');
+  const [mapaVinculosLaudo, setMapaVinculosLaudo] = useState(null);
+  const [versaoExclusoes, setVersaoExclusoes] = useState(0);
   const [status, setStatus] = useState(() => filtrosIniciais?.status || '');
   const [filtroPagamento, setFiltroPagamento] = useState(() => filtrosIniciais?.filtroPagamento || '');
   const [canalFiltro, setCanalFiltro] = useState('');
   // Auditor entra ja filtrado nas proprias faturas; gestor/financeiro entram vendo tudo.
   // Vindo do Painel (drill-down), sempre "todas" — senao o filtro de auditor/
   // status clicado la pode nao bater com "minhas faturas" e a lista fica vazia.
-  const [visaoFatura, setVisaoFatura] = useState('todas');
-  const [filtroRapido, setFiltroRapido] = useState('');
+  const [visaoFatura, setVisaoFatura] = useState(() => filtrosIniciais?.visao || 'todas');
+  const [filtroRapido, setFiltroRapido] = useState(() => filtrosIniciais?.filtroRapido || '');
   const [paginaFaturas, setPaginaFaturas] = useState(1);
   const TAM_PAGINA_FATURAS = 100;
-  const [somenteAuditadas, setSomenteAuditadas] = useState(false);
+  const [somenteAuditadas, setSomenteAuditadas] = useState('');
+  // '' | 'zero' (sem valor a descontar) | 'com_desconto'
+  const [filtroDesconto, setFiltroDesconto] = useState('');
+  // '' | 'entregue' (todos os CT-es entregues) | 'pendente' (tem CT-e sem entrega)
+  const [filtroEntregaFatura, setFiltroEntregaFatura] = useState('');
+  // Map(faturaId -> { total, entregues, pendentes, semTracking }), preenchido sob demanda.
+  const [entregaFaturas, setEntregaFaturas] = useState(() => new Map());
+  const [verificandoEntregas, setVerificandoEntregas] = useState(false);
+  const [progressoEntregas, setProgressoEntregas] = useState(null);
+  const [erroEntregas, setErroEntregas] = useState('');
+  // O resumo calculado vale so para a versao da fatura em que foi feito (updated_at):
+  // recalculou/liberou/alterou na fatura -> o valor da lista e recalculado, nunca antigo.
+  const entregaDe = (fatura) => {
+    const ent = entregaFaturas.get(fatura.id);
+    return ent && ent.stamp === (fatura.updated_at || '') ? ent : null;
+  };
   const [detectandoCanais, setDetectandoCanais] = useState(false);
   const [atualizandoFaturas, setAtualizandoFaturas] = useState(false);
   const [progressoCanais, setProgressoCanais] = useState(null);
   const [progressoImportacao, setProgressoImportacao] = useState(null);
   const [aberta, setAberta] = useState(null);
+  // Vinda do aviso fixo "abrir fatura N [transportadora]": acha e abre direto, sem
+  // precisar clicar na linha. A transportadora e so o desempate quando o numero repete.
+  const [numeroFaturaAbrirAuto, setNumeroFaturaAbrirAuto] = useState(() => filtrosIniciais?.abrirNumeroFatura || '');
+  const [transportadoraFaturaAbrirAuto, setTransportadoraFaturaAbrirAuto] = useState(() => filtrosIniciais?.abrirTransportadora || '');
+  useEffect(() => {
+    if (!numeroFaturaAbrirAuto || !state.faturas?.length) return;
+    const alvo = String(numeroFaturaAbrirAuto).trim();
+    const termoTransportadora = String(transportadoraFaturaAbrirAuto || '').trim().toLowerCase();
+    const encontradas = state.faturas.filter((item) => String(item.numero_fatura || '').trim() === alvo);
+    const filtradasPorTransportadora = termoTransportadora
+      ? encontradas.filter((item) => String(item.transportadora || '').toLowerCase().includes(termoTransportadora))
+      : encontradas;
+    const alvoFinal = filtradasPorTransportadora.length ? filtradasPorTransportadora : encontradas;
+    if (termoTransportadora && encontradas.length && !filtradasPorTransportadora.length) {
+      // O pedaco da transportadora nao bateu com nenhuma: nao abre uma fatura de outra transportadora em silencio.
+      setFiltro(alvo);
+      setMensagemImportacao(`Nenhuma fatura ${alvo} da transportadora "${termoTransportadora}" — mostrando as ${encontradas.length} com esse número.`);
+    } else if (alvoFinal.length === 1) {
+      setAberta(alvoFinal[0]);
+    } else if (alvoFinal.length > 1) {
+      // Mais de uma fatura com esse numero (reenviada, transportadoras diferentes
+      // etc.) mesmo apos o desempate pela transportadora — nao da pra escolher
+      // sozinho: deixa so a lista filtrada, ja com o numero na busca, pra clicar na certa.
+      setFiltro(termoTransportadora ? `${alvo} ${termoTransportadora}` : alvo);
+      setMensagemImportacao(`${alvoFinal.length} faturas com o número ${alvo}${termoTransportadora ? ` (transportadora "${termoTransportadora}")` : ''} — escolha na lista abaixo.`);
+    } else {
+      setMensagemImportacao(`Fatura ${alvo} não encontrada.`);
+    }
+    setNumeroFaturaAbrirAuto('');
+    setTransportadoraFaturaAbrirAuto('');
+  }, [numeroFaturaAbrirAuto, transportadoraFaturaAbrirAuto, state.faturas]);
   const [importando, setImportando] = useState(false);
   const [mensagemImportacao, setMensagemImportacao] = useState('');
+  // E-mail (.eml) do laudo guardado para baixar com um clique: o navegador costuma
+  // bloquear o 2o download automatico, entao o botao abaixo garante o arquivo.
+  const [emlLaudoPendente, setEmlLaudoPendente] = useState(null);
   const [ultimaCargaFaturas, setUltimaCargaFaturas] = useState(carregarUltimaCargaFaturas);
-  const [selecionadasIds, setSelecionadasIds] = useState([]);
+  const [selecionadasIds, setSelecionadasIds] = useState(() => (Array.isArray(filtrosIniciais?.selecionarIds) ? filtrosIniciais.selecionarIds : []));
   const [statusLote, setStatusLote] = useState('');
   const [auditorLote, setAuditorLote] = useState('');
   const [emailAuditorLote, setEmailAuditorLote] = useState('');
   const [origemFiltroFatura, setOrigemFiltroFatura] = useState('');
   const [auditorFiltro, setAuditorFiltro] = useState(() => filtrosIniciais?.auditorFiltro || '');
+  const [transportadoraFiltroFatura, setTransportadoraFiltroFatura] = useState('');
   const [filtrosAvancadosAbertos, setFiltrosAvancadosAbertos] = useState(() => Boolean(filtrosIniciais));
   const [resumoOrigensFaturas, setResumoOrigensFaturas] = useState(new Map());
   const [recalculandoLote, setRecalculandoLote] = useState(false);
@@ -3284,6 +4776,21 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
   const [vencimentoInicio, setVencimentoInicio] = useState(() => filtrosIniciais?.vencimentoInicio || '');
   const [vencimentoFim, setVencimentoFim] = useState(() => filtrosIniciais?.vencimentoFim || '');
   const [buscaCtesAvulsa, setBuscaCtesAvulsa] = useState('');
+  // Vindo do botao "CT-e" (consulta rapida): preenche a chave na auditoria rapida.
+  useEffect(() => {
+    if (!mostrarAuditoriaAvulsa) return undefined;
+    const aplicar = (chave) => { if (chave) setBuscaCtesAvulsa(String(chave)); };
+    try {
+      const pendente = window.localStorage.getItem('central_fretes_recalcular_chave');
+      if (pendente) { window.localStorage.removeItem('central_fretes_recalcular_chave'); aplicar(pendente); }
+    } catch { /* sem localStorage: so o evento */ }
+    const onEvento = (e) => {
+      aplicar(e.detail);
+      try { window.localStorage.removeItem('central_fretes_recalcular_chave'); } catch { /* ignora */ }
+    };
+    window.addEventListener('central-fretes:recalcular-chave', onEvento);
+    return () => window.removeEventListener('central-fretes:recalcular-chave', onEvento);
+  }, [mostrarAuditoriaAvulsa]);
   const [auditandoCtesAvulsos, setAuditandoCtesAvulsos] = useState(false);
   const [progressoCtesAvulsos, setProgressoCtesAvulsos] = useState(null);
   const [resultadoCtesAvulsosBase, setResultadoCtesAvulsos] = useState([]);
@@ -3348,8 +4855,8 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     setToleranciaAuditoria(proxima);
     localStorage.setItem(AUDITORIA_TOLERANCIA_KEY, JSON.stringify(proxima));
   };
-  const numerosFaturasLote = useMemo(() => extrairIdentificadoresCte(filtroFaturasLote), [filtroFaturasLote]);
-  const numerosFaturasLoteSet = useMemo(() => new Set(numerosFaturasLote.map((item) => normalizarChaveCte(item))), [numerosFaturasLote]);
+  const numerosFaturasLote = useMemo(() => extrairNumerosFatura(filtroFaturasLote), [filtroFaturasLote]);
+  const numerosFaturasLoteSet = useMemo(() => new Set(numerosFaturasLote), [numerosFaturasLote]);
   const dentroVisaoFatura = (fatura) => {
     if (visaoFatura === 'todas') return true;
     const emailAuditor = String(fatura.auditor_email || '').trim().toLowerCase();
@@ -3359,13 +4866,37 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     const meuNome = String(sessao?.nome || '').trim().toLowerCase();
     return (!!meuEmail && emailAuditor === meuEmail) || (!!meuNome && nomeAuditor === meuNome);
   };
+  // Alerta de prazo: (1) nao pagas que vencem nos proximos A_VENCER_ALERTA_DIAS
+  // dias (so as sem lancamento/partida) e (2) vencidas nao pagas ate 2 meses atras
+  // (inclui as ja lancadas aguardando pagamento).
+  const faturaAberta = (fatura) => !ENCERRADOS.has(fatura.status) && !String(fatura.status || '').startsWith('PAGA');
+  const ehAVencerNaoPaga = (fatura) => {
+    if (!faturaAberta(fatura)) return false;
+    const dias = diasAte(fatura.data_vencimento);
+    return dias != null && dias >= 0 && dias <= A_VENCER_ALERTA_DIAS && situacaoPagamentoFatura(fatura) === 'NAO_PAGO';
+  };
+  const ehLancadaAntecipada = (fatura) => {
+    if (!faturaAberta(fatura)) return false;
+    const dias = diasAte(fatura.data_vencimento);
+    return dias != null && dias >= A_VENCER_ALERTA_DIAS && ['LANCADA_FINANCEIRO', 'PARTIDA_LANCADA'].includes(situacaoPagamentoFatura(fatura));
+  };
+  const ehVencidaNaoPaga = (fatura) => {
+    if (!faturaAberta(fatura)) return false;
+    const dias = diasAte(fatura.data_vencimento);
+    return dias != null && dias < 0 && dias >= -ATRASO_MAX_ALERTA_DIAS;
+  };
   const dentroFiltroRapido = (fatura) => {
     if (!filtroRapido) return true;
+    if (filtroRapido === 'repetidas') return repetidasPorId.has(fatura.id);
+    if (filtroRapido === 'repetidas_sem_acao') return repetidasSemAcaoIds.has(fatura.id);
     if (filtroRapido === 'vencidas') return faixaVencimento(fatura) === 'VENCIDA';
     if (filtroRapido === 'a_vencer') {
       const dias = diasAte(fatura.data_vencimento);
       return dias != null && dias >= 0 && dias <= 7 && !ENCERRADOS.has(fatura.status);
     }
+    if (filtroRapido === 'alerta_a_vencer') return ehAVencerNaoPaga(fatura);
+    if (filtroRapido === 'alerta_vencidas') return ehVencidaNaoPaga(fatura);
+    if (filtroRapido === 'alerta_antecipadas') return ehLancadaAntecipada(fatura);
     if (filtroRapido === 'novas') return fatura.status === 'RECEBIDA';
     if (filtroRapido === 'enviadas') return fatura.status === 'ENVIADA_AO_FINANCEIRO';
     if (filtroRapido === 'lancadas') return ['PARTIDA_LANCADA', 'LANCADA_FINANCEIRO'].includes(situacaoPagamentoFatura(fatura));
@@ -3377,7 +4908,55 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
   // demais filtros - assim os numeros ficam estaveis enquanto o auditor
   // pesquisa/filtra a tabela abaixo.
   const faturasEscopo = useMemo(() => state.faturas.filter(dentroVisaoFatura), [state.faturas, visaoFatura, sessao?.email, sessao?.nome]);
+  // Faturas repetidas: mesmo numero + serie da MESMA transportadora (CNPJ; sem
+  // CNPJ, pelo nome). Mapa id -> { chave, total } so para as que se repetem.
+  const repetidasPorId = useMemo(() => {
+    const grupos = new Map();
+    state.faturas.forEach((fatura) => {
+      const cnpj = String(fatura.cnpj_transportadora || '').replace(/\D/g, '');
+      const quem = cnpj.length === 14 ? `C:${cnpj}` : `N:${normalizarNomeTransportadora(fatura.transportadora)}`;
+      const chave = `${chaveFatura(fatura.numero_fatura, fatura.serie_fatura)}::${quem}`;
+      grupos.set(chave, [...(grupos.get(chave) || []), fatura.id]);
+    });
+    const mapa = new Map();
+    grupos.forEach((ids, chave) => { if (ids.length > 1) ids.forEach((id) => mapa.set(id, { chave, total: ids.length })); });
+    return mapa;
+  }, [state.faturas]);
+  // Copias repetidas em que ninguem fez nada (ainda RECEBIDA, sem CT-e auditado, sem
+  // lancamento/partida/pagamento, sem laudo ou ocorrencia). Em cada grupo sempre sobra
+  // uma copia: a que tem acao ou, se nenhuma tem, a mais antiga. Assim excluir todas as
+  // listadas nunca apaga a fatura inteira.
+  const repetidasSemAcaoIds = useMemo(() => {
+    const semAcao = (f) => (
+      f.status === 'RECEBIDA'
+      && !Number(f.ctes_auditados || 0)
+      && !f.partida && !f.lancamento_financeiro && !f.data_pagamento && !Number(f.valor_pago || 0)
+      && !f.confirmacao_transportador_status
+      && !f.ocorrencia_texto
+      && !f.auditoria_considerar_menor
+    );
+    const grupos = new Map();
+    state.faturas.forEach((f) => {
+      const info = repetidasPorId.get(f.id);
+      if (!info) return;
+      grupos.set(info.chave, [...(grupos.get(info.chave) || []), f]);
+    });
+    const ids = new Set();
+    grupos.forEach((copias) => {
+      const sem = copias.filter(semAcao);
+      if (!sem.length) return;
+      if (sem.length === copias.length) {
+        const maisAntiga = [...copias].sort((a, b) => String(a.created_at || a.id).localeCompare(String(b.created_at || b.id)))[0];
+        sem.filter((f) => f.id !== maisAntiga.id).forEach((f) => ids.add(f.id));
+      } else {
+        sem.forEach((f) => ids.add(f.id));
+      }
+    });
+    return ids;
+  }, [state.faturas, repetidasPorId]);
   const resumoCards = useMemo(() => ({
+    repetidasSemAcao: faturasEscopo.filter((fatura) => repetidasSemAcaoIds.has(fatura.id)).length,
+    repetidas: faturasEscopo.filter((fatura) => repetidasPorId.has(fatura.id)).length,
     vencidas: faturasEscopo.filter((fatura) => faixaVencimento(fatura) === 'VENCIDA').length,
     aVencer: faturasEscopo.filter((fatura) => {
       const dias = diasAte(fatura.data_vencimento);
@@ -3388,7 +4967,24 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     lancadas: faturasEscopo.filter((fatura) => ['PARTIDA_LANCADA', 'LANCADA_FINANCEIRO'].includes(situacaoPagamentoFatura(fatura))).length,
     pagas: faturasEscopo.filter((fatura) => ['PAGO', 'PAGO_DIVERGENTE'].includes(situacaoPagamentoFatura(fatura))).length,
     pagasDivergentes: faturasEscopo.filter((fatura) => situacaoPagamentoFatura(fatura) === 'PAGO_DIVERGENTE').length,
-  }), [faturasEscopo]);
+  }), [faturasEscopo, repetidasPorId, repetidasSemAcaoIds]);
+  // Alerta fixo com as faturas DO PROPRIO auditor (independe da visao escolhida).
+  const alertaPrazo = useMemo(() => {
+    const meuEmail = String(sessao?.email || '').trim().toLowerCase();
+    const meuNome = String(sessao?.nome || '').trim().toLowerCase();
+    const minhas = state.faturas.filter((fatura) => {
+      const email = String(fatura.auditor_email || '').trim().toLowerCase();
+      const nome = String(fatura.auditor_nome || '').trim().toLowerCase();
+      return (!!meuEmail && email === meuEmail) || (!!meuNome && nome === meuNome);
+    });
+    const soma = (lista) => lista.reduce((acc, item) => acc + Number(item.valor_fatura || 0), 0);
+    const aVencer = minhas.filter(ehAVencerNaoPaga);
+    const vencidas = minhas.filter(ehVencidaNaoPaga);
+    return { aVencer, vencidas, valorAVencer: soma(aVencer), valorVencidas: soma(vencidas) };
+  }, [state.faturas, sessao?.email, sessao?.nome]);
+  // Resumo do gestor: o mesmo alerta, agrupado por auditor (todas as faturas).
+  const ehGestorAlerta = usuarioEhGestorAuditoria(sessao);
+
   // Predicados nomeados (um por filtro) em vez de um && gigante: assim da pra
   // montar as opcoes de cada select considerando os OUTROS filtros ja
   // aplicados (estilo planilha) - ex.: se ja filtrou por Status, o select de
@@ -3397,9 +4993,10 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     busca: (fatura) => {
       if (!filtro) return true;
       const texto = `${fatura.numero_fatura} ${fatura.transportadora} ${fatura.auditor_nome}`.toLowerCase();
-      return texto.includes(filtro.toLowerCase());
+      // Varias palavras (ex.: "328 dex"): todas precisam aparecer, em qualquer ordem.
+      return filtro.toLowerCase().split(/\s+/).filter(Boolean).every((parte) => texto.includes(parte));
     },
-    lote: (fatura) => !numerosFaturasLoteSet.size || numerosFaturasLoteSet.has(normalizarChaveCte(fatura.numero_fatura)),
+    lote: (fatura) => !numerosFaturasLoteSet.size || numerosFaturasLoteSet.has(numeroFaturaComparavel(fatura.numero_fatura)),
     origem: (fatura) => {
       if (!origemFiltroFatura) return true;
       const origemResumo = resumoOrigensFaturas.get(fatura.id);
@@ -3409,7 +5006,22 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     status: (fatura) => !status || fatura.status === status,
     canal: (fatura) => !canalFiltro || fatura.canal === canalFiltro,
     auditor: (fatura) => !auditorFiltro || fatura.auditor_nome === auditorFiltro,
-    somenteAuditadas: (fatura) => !somenteAuditadas || faturaTotalmenteAuditada(fatura),
+    transportadora: (fatura) => !transportadoraFiltroFatura || fatura.transportadora === transportadoraFiltroFatura,
+    somenteAuditadas: (fatura) => !somenteAuditadas || (somenteAuditadas === 'completa' ? faturaTotalmenteAuditada(fatura, entregaDe(fatura)) : !faturaTotalmenteAuditada(fatura, entregaDe(fatura))),
+    desconto: (fatura) => {
+      if (!filtroDesconto) return true;
+      const ent = entregaDe(fatura);
+      if (!ent) return false; // so valor exato (faturas ja verificadas)
+      const semDesconto = descontoConformeEscolha(ent.maior, ent.menor, faturaConsideraMenor(fatura)) <= TOLERANCIA_DESCONTO_PENDENTE;
+      return filtroDesconto === 'zero' ? semDesconto : !semDesconto;
+    },
+    // Só passa quem já teve a entrega verificada (botão "Verificar entregas").
+    entrega: (fatura) => {
+      if (!filtroEntregaFatura) return true;
+      const ent = entregaDe(fatura);
+      if (!ent || !ent.total || ent.pendentes == null) return false;
+      return filtroEntregaFatura === 'entregue' ? ent.pendentes === 0 : ent.pendentes > 0;
+    },
     competencia: (fatura) => !competenciaFiltro || (fatura.data_emissao || '').slice(0, 7) === competenciaFiltro,
     periodoInicio: (fatura) => !periodoInicio || ((fatura.data_emissao || '').slice(0, 10) >= periodoInicio),
     periodoFim: (fatura) => !periodoFim || ((fatura.data_emissao || '').slice(0, 10) <= periodoFim),
@@ -3419,22 +5031,89 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     visao: dentroVisaoFatura,
     rapido: dentroFiltroRapido,
   };
-  const passaFiltros = (fatura, ignorar) => Object.entries(predicadosFatura)
-    .every(([chave, predicado]) => chave === ignorar || predicado(fatura));
+  const passaFiltros = (fatura, ignorar = []) => {
+    const ignorados = new Set(Array.isArray(ignorar) ? ignorar : [ignorar]);
+    return Object.entries(predicadosFatura)
+      .every(([chave, predicado]) => ignorados.has(chave) || predicado(fatura));
+  };
 
   const lista = state.faturas
     .filter((fatura) => passaFiltros(fatura))
     // Vencimento do menor pro maior - fatura sem vencimento vai pro final.
     .sort((a, b) => {
+      // No filtro "Repetidas", as copias da mesma fatura ficam juntas.
+      if (filtroRapido === 'repetidas' || filtroRapido === 'repetidas_sem_acao') {
+        const porGrupo = String(repetidasPorId.get(a.id)?.chave || '').localeCompare(String(repetidasPorId.get(b.id)?.chave || ''));
+        if (porGrupo) return porGrupo;
+        return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      }
       if (!a.data_vencimento && !b.data_vencimento) return 0;
       if (!a.data_vencimento) return 1;
       if (!b.data_vencimento) return -1;
       return a.data_vencimento.localeCompare(b.data_vencimento);
     });
 
+  // Faturas alvo da verificação de entrega: as que passam nos demais filtros
+  // Ignora os dois filtros que dependem do proprio resumo. Se o filtro de
+  // desconto eliminasse as ainda nao calculadas, nao sobraria nenhuma fatura
+  // para o botao verificar (nem para o preenchimento automatico) calcular.
+  const faturasParaVerificarEntrega = state.faturas.filter((fatura) => passaFiltros(fatura, ['entrega', 'desconto']));
+  const faltamVerificarEntrega = faturasParaVerificarEntrega.filter((fatura) => !entregaDe(fatura));
+  const verificarEntregas = async () => {
+    const alvo = faltamVerificarEntrega;
+    if (!alvo.length || verificandoEntregas) return;
+    setVerificandoEntregas(true);
+    setErroEntregas('');
+    try {
+      const TAM = 25;
+      for (let i = 0; i < alvo.length; i += TAM) {
+        setProgressoEntregas({ carregados: i, total: alvo.length });
+        const lote = alvo.slice(i, i + TAM);
+        const carimbos = new Map(lote.map((item) => [item.id, item.updated_at || '']));
+        const parte = await resumirFaturasExato(lote.map((item) => item.id));
+        parte.forEach((ent, id) => parte.set(id, { ...ent, stamp: carimbos.get(id) }));
+        setEntregaFaturas((atual) => new Map([...atual, ...parte]));
+      }
+    } catch (error) {
+      setErroEntregas(`Erro ao verificar entregas: ${error.message || error}`);
+    } finally {
+      setVerificandoEntregas(false);
+      setProgressoEntregas(null);
+    }
+  };
+
+  // Atualiza a lista com o que entrou na base: descarta o resumo de entrega ja
+  // calculado (o preenchimento automatico refaz a pagina atual) e reaplica a
+  // baixa nas faturas com pagamento/partida compensado ja gravado.
+  const [atualizandoListaEP, setAtualizandoListaEP] = useState(false);
+  const [msgListaEP, setMsgListaEP] = useState('');
+  const atualizarEntregasEPartidas = async () => {
+    if (atualizandoListaEP) return;
+    setAtualizandoListaEP(true);
+    setMsgListaEP('');
+    setErroEntregas('');
+    try {
+      const extras = await carregarPlataformaAuditoriaFinanceiro();
+      let next = { ...state, ...extras };
+      const reaplicado = await reaplicarPagamentosNasFaturas(next, sessao?.nome || sessao?.email || 'Usuario local');
+      next = reaplicado.state;
+      entregaEmAndamentoRef.current = new Set();
+      setEntregaFaturas(new Map());
+      onState(next);
+      setMsgListaEP(`Entregas recarregadas · ${reaplicado.lidos} pagamento(s) lido(s) · ${reaplicado.pagas} fatura(s) baixada(s) · ${reaplicado.lancadas} lancamento(s) atualizado(s).`);
+    } catch (error) {
+      setErroEntregas(`Erro ao atualizar entregas e partidas: ${error.message || error}`);
+    } finally {
+      setAtualizandoListaEP(false);
+    }
+  };
+
   const canaisDisponiveis = [...new Set(
     state.faturas.filter((fatura) => passaFiltros(fatura, 'canal')).map((item) => item.canal).filter(Boolean)
   )].sort();
+  const transportadorasDisponiveis = [...new Set(
+    state.faturas.filter((fatura) => passaFiltros(fatura, 'transportadora')).map((item) => item.transportadora).filter(Boolean)
+  )].sort((a, b) => a.localeCompare(b, 'pt-BR'));
   const auditoresDisponiveis = [...new Set(
     state.faturas.filter((fatura) => passaFiltros(fatura, 'auditor')).map((item) => item.auditor_nome).filter(Boolean)
   )].sort();
@@ -3453,13 +5132,60 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     paginaFaturasAtual * TAM_PAGINA_FATURAS,
   );
   const chaveFiltrosFaturas = [
-    filtro, status, canalFiltro, auditorFiltro, filtroPagamento, origemFiltroFatura, somenteAuditadas,
+    filtro, status, canalFiltro, auditorFiltro, transportadoraFiltroFatura, filtroPagamento, origemFiltroFatura, somenteAuditadas,
+    filtroDesconto, filtroEntregaFatura,
     competenciaFiltro, periodoInicio, periodoFim, vencimentoInicio, vencimentoFim,
     filtroFaturasLote, visaoFatura, filtroRapido,
   ].join('|');
   useEffect(() => {
     setPaginaFaturas(1);
   }, [chaveFiltrosFaturas]);
+
+  // Preenche sozinho a coluna Entrega das faturas da pagina atual (sem precisar
+  // abrir cada uma). O botao "Verificar entregas" cobre o resto da lista filtrada.
+  const entregaEmAndamentoRef = useRef(new Set());
+  const basePaginaResumo = (filtroDesconto || filtroEntregaFatura)
+    ? faturasParaVerificarEntrega.slice(
+      (paginaFaturasAtual - 1) * TAM_PAGINA_FATURAS,
+      paginaFaturasAtual * TAM_PAGINA_FATURAS,
+    )
+    : listaPaginada;
+  const idsPendentesEntrega = basePaginaResumo.filter((item) => !entregaDe(item)).map((item) => item.id).join('|');
+  useEffect(() => {
+    if (!mostrarFaturas || !idsPendentesEntrega) return undefined;
+    const pendentes = idsPendentesEntrega.split('|').filter((id) => !entregaEmAndamentoRef.current.has(id));
+    if (!pendentes.length) return undefined;
+    const carimbos = new Map(state.faturas.map((item) => [item.id, item.updated_at || '']));
+    pendentes.forEach((id) => entregaEmAndamentoRef.current.add(id));
+    let ativo = true;
+    (async () => {
+      const TAM = 20;
+      for (let i = 0; i < pendentes.length && ativo; i += TAM) {
+        const lote = pendentes.slice(i, i + TAM);
+        try {
+          const parte = await resumirFaturasExato(lote);
+          parte.forEach((ent, id) => parte.set(id, { ...ent, stamp: carimbos.get(id) ?? '' }));
+          if (ativo) setEntregaFaturas((atual) => new Map([...atual, ...parte]));
+        } catch {
+          // Falha aqui so deixa "…" na coluna; o botao Verificar entregas tenta de novo.
+        } finally {
+          lote.forEach((id) => entregaEmAndamentoRef.current.delete(id));
+        }
+      }
+      pendentes.forEach((id) => entregaEmAndamentoRef.current.delete(id));
+    })();
+    return () => { ativo = false; };
+  }, [mostrarFaturas, idsPendentesEntrega]);
+
+  // Ao fechar uma fatura aberta, descarta o resumo dela: recalculo, saldo autorizado
+  // ou tracking feitos la dentro precisam aparecer na lista.
+  const abertaAnteriorRef = useRef(null);
+  useEffect(() => {
+    if (aberta) { abertaAnteriorRef.current = aberta.id; return; }
+    const id = abertaAnteriorRef.current;
+    abertaAnteriorRef.current = null;
+    if (id) setEntregaFaturas((atual) => { const prox = new Map(atual); prox.delete(id); return prox; });
+  }, [aberta]);
 
   const resultadoCtesAvulsosFiltrado = useMemo(() => resultadoCtesAvulsos.filter((row) => {
     const calculado = Number(row.valor_calculado || 0) > 0;
@@ -3745,6 +5471,7 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
       setMensagemImportacao('Cole uma chave de CT-e ou uma lista de CT-es para consultar.');
       return;
     }
+    // Consulta e so leitura e ja busca em lotes de 200: nao ha teto aqui.
     setAuditandoCtesAvulsos(true);
     setProgressoCtesAvulsos(null);
     setResultadoCtesAvulsos([]);
@@ -3773,12 +5500,18 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
     }
   };
 
-  const auditarCtesAvulsos = async () => {
+  // Telemetria (modulo Consumo do Sistema): mede rede/CPU/RAM de cada auditoria avulsa.
+  const auditarCtesAvulsos = () => medirProcesso('AUDITORIA_CTE_AVULSA', 'Auditar CT-es avulsos', () => auditarCtesAvulsosInterno(), {
+    itens: extrairIdentificadoresCte(buscaCtesAvulsa).length,
+  });
+  const auditarCtesAvulsosInterno = async () => {
     const ids = extrairIdentificadoresCte(buscaCtesAvulsa);
     if (!ids.length) {
       setMensagemImportacao('Cole uma chave de CT-e ou uma lista de CT-es para auditar.');
       return;
     }
+    // Listas grandes rodam em blocos de AUDITORIA_MAX_CTES_EXECUCAO, em
+    // sequencia e com pausa entre blocos (processarEmBlocosLimitados).
     setAuditandoCtesAvulsos(true);
     setProgressoCtesAvulsos(null);
     setResultadoCtesAvulsos([]);
@@ -3812,7 +5545,7 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
         }
         if (row.reentrega_manual) reentregaPorChave[chave] = true;
       });
-      const { registros, encontrados, naoEncontrados } = await processarCtesPorChave(ids, setProgressoCtesAvulsos, {
+      const { registros, encontrados, naoEncontrados } = await processarEmBlocosLimitados(ids, processarCtesPorChave, setProgressoCtesAvulsos, {
         ignorarCubagem: usarPesoCteAvulso,
         percentualContingenciaPeso: percentualContingenciaAvulso,
         apenasDadosCompletos: apenasDadosCompletosAvulso,
@@ -3885,9 +5618,14 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
   // Recalcula o status AMD de varias faturas selecionadas de uma vez (uso
   // tipico: selecionar todas as faturas de uma mesma transportadora que
   // acabaram de ser importadas, em vez de abrir uma por uma).
-  const recalcularLote = async () => {
+  const recalcularLote = async (opcoes = {}) => {
+    const corrigirTracking = opcoes?.corrigirTracking === true;
     const faturasSelecionadas = state.faturas.filter((item) => selecionadasIds.includes(item.id));
     if (!faturasSelecionadas.length) return;
+    if (faturasSelecionadas.length > AUDITORIA_MAX_FATURAS_LOTE) {
+      setMensagemImportacao(`Limite de ${AUDITORIA_MAX_FATURAS_LOTE} faturas por recálculo em lote (selecionadas: ${faturasSelecionadas.length}). Desmarque algumas e rode de novo em seguida, para não sobrecarregar o servidor.`);
+      return;
+    }
     setRecalculandoLote(true);
     setProgressoLote(null);
     setMensagemImportacao('');
@@ -3896,50 +5634,149 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
       for (let i = 0; i < faturasSelecionadas.length; i += 1) {
         const fatura = faturasSelecionadas[i];
         setProgressoLote({ etapa: 'buscando_ctes', carregados: i + 1, total: faturasSelecionadas.length });
-        const detalhes = await carregarDetalhesFaturaSupabase(fatura.id);
+        let detalhes = await carregarDetalhesFaturaSupabase(fatura.id);
+        // Fatura importada por DocCob nao traz a chave: acha pela base (numero + CNPJ).
+        if (detalhes.some((item) => !item.chave_cte)) {
+          detalhes = (await vincularChavesDetalhesPorNumero(fatura, detalhes)).detalhes;
+        }
         if (detalhes.length) detalhesPorFatura.set(fatura.id, detalhes);
       }
 
-      const todasChaves = [...detalhesPorFatura.values()].flat().map((item) => item.chave_cte).filter(Boolean);
-      if (!todasChaves.length) {
+      const totalCtesLote = [...detalhesPorFatura.values()].flat().filter((item) => item.chave_cte).length;
+      if (!totalCtesLote) {
         setMensagemImportacao('Nenhum CT-e encontrado nas faturas selecionadas.');
         return;
       }
 
-      const { registros } = await processarCtesPorChave(todasChaves, setProgressoLote, { ignorarCubagem: true });
-      let amdCalculados = 0;
-      if (registros.length) {
-        const competenciaRef = registros.find((r) => r.competencia)?.competencia || new Date().toISOString().slice(0, 7);
-        await salvarRecorteCarregadoAuditoria({ competencia: competenciaRef, registros });
-        amdCalculados = registros.length;
+      // Processa em blocos pequenos (calcula -> grava -> atualiza as faturas do bloco),
+      // para que um travamento/erro no meio nao perca as faturas ja recalculadas.
+      const MAX_FATURAS_BLOCO = AUDITORIA_MAX_FATURAS_BLOCO;
+      const MAX_CTES_BLOCO = AUDITORIA_MAX_CTES_EXECUCAO;
+      const blocos = [];
+      let blocoAtual = [];
+      let ctesBlocoAtual = 0;
+      for (const [faturaId, detalhesFat] of detalhesPorFatura.entries()) {
+        const qtd = detalhesFat.filter((item) => item.chave_cte).length;
+        if (blocoAtual.length && (blocoAtual.length >= MAX_FATURAS_BLOCO || ctesBlocoAtual + qtd > MAX_CTES_BLOCO)) {
+          blocos.push(blocoAtual);
+          blocoAtual = [];
+          ctesBlocoAtual = 0;
+        }
+        blocoAtual.push([faturaId, detalhesFat]);
+        ctesBlocoAtual += qtd;
       }
+      if (blocoAtual.length) blocos.push(blocoAtual);
 
       let atualizado = state;
-      let faturasAtualizadas = 0;
+      let amdCalculados = 0;
+      let corrigidosTracking = 0;
+      let iguaisTracking = 0;
+      let semTrackingTotal = 0;
+      const idsAtualizados = [];
       const faturasComErro = [];
-      for (const [faturaId, detalhesFat] of detalhesPorFatura.entries()) {
-        faturasAtualizadas += 1;
-        setProgressoLote({ etapa: 'atualizando_faturas', carregados: faturasAtualizadas, total: detalhesPorFatura.size });
-        const faturaObj = atualizado.faturas.find((item) => item.id === faturaId);
-        if (!faturaObj) continue;
+      let falhasSeguidas = 0;
+      const nomeFatura = (id) => {
+        const f = state.faturas.find((item) => item.id === id);
+        return f?.numero_fatura || f?.numero || id;
+      };
+
+      for (let indiceBloco = 0; indiceBloco < blocos.length; indiceBloco += 1) {
+        const bloco = blocos[indiceBloco];
+        if (indiceBloco > 0) await pausaAuditoria();
+        const rotuloBloco = `Bloco ${indiceBloco + 1} de ${blocos.length}`;
+        const progressoDoBloco = (p) => setProgressoLote({ ...p, bloco: indiceBloco + 1, totalBlocos: blocos.length });
+        setMensagemImportacao(`${rotuloBloco}: calculando ${bloco.length} fatura(s)... ${idsAtualizados.length} ja atualizada(s).`);
         try {
-          atualizado = await reauditarFatura(atualizado, faturaObj, detalhesFat, sessao?.nome || sessao?.email || 'Usuario local');
-        } catch (erroFatura) {
-          faturasComErro.push(faturaObj.numero || faturaObj.id);
+          const chavesBloco = bloco.flatMap(([, detalhesFat]) => detalhesFat).map((item) => item.chave_cte).filter(Boolean);
+          if (corrigirTracking && chavesBloco.length) {
+            const r = await corrigirBaseCtesPeloTracking(chavesBloco, (p) => progressoDoBloco({ etapa: 'corrigindo_tracking', carregados: p.processados, total: p.total }));
+            corrigidosTracking += r.corrigidos.length;
+            iguaisTracking += r.iguais;
+            semTrackingTotal += r.semTracking;
+          }
+          if (chavesBloco.length) {
+            const { registros } = await processarCtesPorChave(chavesBloco, progressoDoBloco, { ignorarCubagem: true });
+            if (registros.length) {
+              const competenciaRef = registros.find((r) => r.competencia)?.competencia || new Date().toISOString().slice(0, 7);
+              await salvarRecorteCarregadoAuditoria({ competencia: competenciaRef, registros });
+              amdCalculados += registros.length;
+            }
+          }
+          for (const [faturaId, detalhesFat] of bloco) {
+            const faturaObj = atualizado.faturas.find((item) => item.id === faturaId);
+            if (!faturaObj) continue;
+            try {
+              atualizado = await reauditarFatura(atualizado, faturaObj, detalhesFat, sessao?.nome || sessao?.email || 'Usuario local');
+              idsAtualizados.push(faturaId);
+            } catch (erroFatura) {
+              faturasComErro.push(nomeFatura(faturaId));
+            }
+          }
+          falhasSeguidas = 0;
+          // Mostra na tela o que ja foi concluido, sem esperar o lote inteiro.
+          onState(atualizado);
+        } catch (erroBloco) {
+          bloco.forEach(([faturaId]) => faturasComErro.push(nomeFatura(faturaId)));
+          falhasSeguidas += 1;
+          if (falhasSeguidas >= 3) {
+            // Provavel problema geral (rede/servidor): para e preserva o que ja foi salvo.
+            blocos.slice(indiceBloco + 1).flat().forEach(([faturaId]) => faturasComErro.push(nomeFatura(faturaId)));
+            setMensagemImportacao(`Parei apos 3 blocos seguidos com erro (${erroBloco.message}). As ${idsAtualizados.length} fatura(s) ja recalculadas foram salvas; as demais continuam selecionadas.`);
+            break;
+          }
         }
       }
       onState(atualizado);
-      const sucesso = faturasAtualizadas - faturasComErro.length;
-      const sufixoErro = faturasComErro.length
-        ? ` ${faturasComErro.length} fatura(s) falharam ao atualizar e precisam ser recalculadas novamente: ${faturasComErro.join(', ')}.`
+      const resumoTracking = corrigirTracking
+        ? ` Base corrigida pelo tracking: ${corrigidosTracking} corrigido(s), ${iguaisTracking} ja iguais, ${semTrackingTotal} sem tracking.`
         : '';
-      setMensagemImportacao(`Recalculo concluido: ${amdCalculados} CT-e(s) com status AMD calculado em ${sucesso} fatura(s).${sufixoErro}`);
-      setSelecionadasIds([]);
+      const sufixoErro = faturasComErro.length
+        ? ` ${faturasComErro.length} fatura(s) falharam e continuam selecionadas para tentar de novo: ${faturasComErro.join(', ')}.`
+        : '';
+      if (falhasSeguidas < 3) {
+        setMensagemImportacao(`Recalculo concluido: ${amdCalculados} CT-e(s) com status AMD calculado em ${idsAtualizados.length} fatura(s).${resumoTracking}${sufixoErro}`);
+      }
+      // Quem foi atualizado sai da selecao; as que falharam ficam para nova tentativa.
+      setSelecionadasIds((atual) => atual.filter((id) => !idsAtualizados.includes(id)));
     } catch (error) {
       setMensagemImportacao(`Erro ao recalcular em lote: ${error.message}`);
     } finally {
       setRecalculandoLote(false);
       setProgressoLote(null);
+    }
+  };
+
+  // Apaga faturas selecionadas (ex.: importada em duplicidade). Liberado para
+  // todos, mas cada exclusao fica registrada (quem, quando, motivo) e a gestao
+  // acompanha na aba Faturas.
+  const excluirSelecionadas = async () => {
+    const alvo = state.faturas.filter((item) => selecionadasIds.includes(item.id));
+    if (!alvo.length) return;
+    const lista = alvo.slice(0, 8).map((f) => `${f.numero_fatura || f.numero || f.id} - ${f.transportadora || ''}`).join('\n');
+    const resumo = alvo.length > 8 ? `${lista}\n... e mais ${alvo.length - 8}` : lista;
+    if (!window.confirm(`Apagar ${alvo.length} fatura(s) definitivamente? Os CT-es/detalhes e o historico dela tambem serao removidos. A gestao sera avisada.\n\n${resumo}`)) return;
+    const motivo = (window.prompt('Motivo da exclusao (obrigatorio). Ex.: fatura duplicada', 'Fatura duplicada') || '').trim();
+    if (!motivo) {
+      setMensagemImportacao('Exclusao cancelada: informe o motivo.');
+      return;
+    }
+    setRecalculandoLote(true);
+    try {
+      const { state: novo, excluidas, erros } = await excluirFaturasAuditoria(state, alvo.map((f) => f.id), {
+        usuarioNome: sessao?.nome || sessao?.email || 'Usuario local',
+        usuarioEmail: sessao?.email || '',
+        motivo,
+      });
+      onState(novo);
+      setVersaoExclusoes((v) => v + 1);
+      setSelecionadasIds((atual) => atual.filter((id) => !excluidas.includes(id)));
+      const falhas = erros.length ? ` Nao apagadas: ${erros.map((e) => `${e.numero} (${e.motivo})`).join('; ')}.` : '';
+      setMensagemImportacao(`${excluidas.length} fatura(s) apagada(s).${falhas}`);
+      if (erros.length) window.alert(`${excluidas.length} fatura(s) apagada(s).${falhas}`);
+    } catch (error) {
+      setMensagemImportacao(`Erro ao apagar faturas: ${error.message}`);
+    } finally {
+      setRecalculandoLote(false);
     }
   };
 
@@ -4600,7 +6437,28 @@ ${portaisLaudo.length ? `
     const sufixoArquivo = transportadoraGrupo
       ? `-${transportadoraGrupo.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 40)}`
       : '';
-    baixarArquivoAuditoria(html, `${laudoTransportador ? 'laudo-transportador-cte' : 'laudo-interno-auditoria-cte'}${sufixoArquivo}-${new Date().toISOString().slice(0, 10)}.html`, 'text/html;charset=utf-8');
+    const nomeLaudoAvulso = `${laudoTransportador ? 'laudo-transportador-cte' : 'laudo-interno-auditoria-cte'}${sufixoArquivo}-${new Date().toISOString().slice(0, 10)}.html`;
+    baixarArquivoAuditoria(html, nomeLaudoAvulso, 'text/html;charset=utf-8');
+    if (laudoTransportador) {
+      const corpoEmail = montarCorpoEmailLaudo({
+        transportadora: transportadoraGrupo,
+        faturas: portaisLaudo.map((portal) => ({ url: portal.url })),
+        totalCtes: total,
+        divergentes,
+        // Assinatura do e-mail e sempre "Auditoria de Fretes" (sem o nome de quem gerou o laudo).
+      }, dinheiro);
+      const eml = montarEml({
+        assunto: `Laudo de auditoria de fretes${transportadoraGrupo ? ` - ${transportadoraGrupo}` : ''}`,
+        corpoHtml: corpoEmail,
+        anexoHtml: html,
+        anexoNome: nomeLaudoAvulso,
+      });
+      const nomeEmlAvulso = `email-laudo${sufixoArquivo}-${new Date().toISOString().slice(0, 10)}.eml`;
+      setEmlLaudoPendente({ conteudo: eml, nome: nomeEmlAvulso });
+      setTimeout(() => {
+        baixarArquivoAuditoria(eml, nomeEmlAvulso, 'message/rfc822');
+      }, 600);
+    }
     }
   };
 
@@ -4610,6 +6468,94 @@ ${portaisLaudo.length ? `
 
   const selecionarFaturasFiltradas = () => {
     setSelecionadasIds([...new Set(lista.map((item) => item.id))]);
+  };
+
+  // Exporta, em Excel formatado (tabela com filtro, cabecalho colorido, valores em R$),
+  // todas as faturas que passam pelos filtros atuais (nao so a pagina visivel).
+  // Copia so os numeros das faturas do filtro atual (uma por linha), para colar em planilha/Diagnostico sem exportar.
+  const copiarNumerosFaturas = async () => {
+    try {
+      await navigator.clipboard.writeText(lista.map((f) => f.numero_fatura || f.numero || '').filter(Boolean).join('\n'));
+      setNumerosCopiados(`${lista.length} copiado(s)!`);
+    } catch { setNumerosCopiados('Não foi possível copiar'); }
+    setTimeout(() => setNumerosCopiados(''), 2500);
+  };
+  const exportarFaturasFiltradas = async () => {
+    if (!lista.length) return;
+    const { default: XS } = await import('xlsx-js-style');
+    const numero = (v) => Number(v || 0);
+    const data = (v) => (v ? new Date(`${String(v).slice(0, 10)}T12:00:00`) : '');
+    const ROTULO_PAGAMENTO = { PAGO: 'Pago', PAGO_DIVERGENTE: 'Pago com divergência', LANCADA_FINANCEIRO: 'Lançada financeiro', NAO_PAGO: 'Não pago' };
+    const ROTULO_FORNECEDOR = { APROVADO: 'Aprovada', CONTESTADO: 'Contestada', ENVIADO: 'Aguardando' };
+    const cabecalho = ['Fatura', 'Transportadora', 'CNPJ', 'Origem', 'Emissão', 'Vencimento', 'Dias p/ vencer', 'Valor fatura', 'CT-es auditados', 'CT-es totais', '100% auditada', 'Cobrança a maior', 'Cobrança a menor', 'A descontar', 'Entrega', 'CT-es a entregar', 'Auditor', 'Status', 'Pagamento', 'Data pagamento', 'Partida', 'Fornecedor', 'Repetida'];
+    const colunasMoeda = [7, 11, 12, 13];
+    const colunasData = [4, 5, 19];
+    const cnpjFormatado = (v) => {
+      const d = String(v || '').replace(/\D/g, '');
+      return d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : String(v || '');
+    };
+    const linhas = lista.map((fatura) => {
+      const ent = entregaDe(fatura);
+      const considera = faturaConsideraMenor(fatura);
+      const entrega = !ent ? 'Não verificada' : !ent.total ? 'Sem CT-es' : ent.pendentes == null ? 'Sem tracking' : !ent.pendentes ? '100% entregue' : 'A entregar';
+      const repetida = repetidasPorId.get(fatura.id);
+      return [
+        String(fatura.numero_fatura || ''),
+        fatura.transportadora || '',
+        cnpjFormatado(fatura.cnpj_transportadora),
+        resumoOrigensFaturas.get(fatura.id)?.principal || '',
+        data(fatura.data_emissao),
+        data(fatura.data_vencimento),
+        fatura.data_vencimento ? (diasAte(fatura.data_vencimento) ?? '') : '',
+        numero(fatura.valor_fatura),
+        numero(fatura.ctes_auditados || fatura.ctes_vinculados),
+        numero(fatura.ctes_totais),
+        faturaTotalmenteAuditada(fatura, ent) ? 'Sim' : 'Não',
+        ent ? numero(ent.maior) : '',
+        ent ? numero(ent.menor) : '',
+        ent ? numero(descontoConformeEscolha(ent.maior, ent.menor, considera)) : '',
+        entrega,
+        ent && ent.pendentes != null ? numero(ent.pendentes) : '',
+        fatura.auditor_nome || 'Sem auditor',
+        nomeStatus(fatura.status),
+        ROTULO_PAGAMENTO[situacaoPagamentoFatura(fatura)] || '',
+        data(fatura.data_pagamento),
+        fatura.partida || '',
+        ROTULO_FORNECEDOR[fatura.confirmacao_transportador_status] || 'Laudo não enviado',
+        repetida ? `Sim (${repetida.total}x)` : '',
+      ];
+    });
+    const ws = XS.utils.aoa_to_sheet([cabecalho, ...linhas], { cellDates: true });
+    const CONTAB = '_-"R$"\\ * #,##0.00_-;\\-"R$"\\ * #,##0.00_-;_-"R$"\\ * "-"??_-;_-@_-';
+    const fonte = (extra = {}) => ({ name: 'Calibri', sz: 11, color: { rgb: 'FF1F2937' }, ...extra });
+    const preenche = (rgb) => ({ patternType: 'solid', fgColor: { rgb }, bgColor: { rgb } });
+    const borda = { style: 'thin', color: { rgb: 'FFD1D5DB' } };
+    const bordas = { top: borda, bottom: borda, left: borda, right: borda };
+    const totalColunas = cabecalho.length;
+    for (let col = 0; col < totalColunas; col += 1) {
+      const ref = XS.utils.encode_cell({ r: 0, c: col });
+      ws[ref].s = { font: fonte({ bold: true, color: { rgb: 'FFFFFFFF' } }), fill: preenche('FF1E3A8A'), alignment: { horizontal: 'center', vertical: 'center', wrapText: true }, border: bordas };
+    }
+    linhas.forEach((_, i) => {
+      const fundo = preenche(i % 2 === 0 ? 'FFFFFFFF' : 'FFF1F5F9');
+      for (let col = 0; col < totalColunas; col += 1) {
+        const ref = XS.utils.encode_cell({ r: i + 1, c: col });
+        if (!ws[ref]) ws[ref] = { t: 's', v: '' };
+        const centraliza = col >= 8 && !colunasMoeda.includes(col);
+        ws[ref].s = { font: fonte(), fill: fundo, border: bordas, alignment: { vertical: 'center', horizontal: centraliza ? 'center' : colunasMoeda.includes(col) ? 'right' : 'left' } };
+        if (colunasMoeda.includes(col) && ws[ref].t === 'n') ws[ref].z = CONTAB;
+        if (colunasData.includes(col) && ws[ref].t === 'd') ws[ref].z = 'dd/mm/yyyy';
+      }
+    });
+    ws['!cols'] = [12, 34, 20, 22, 12, 12, 10, 16, 11, 10, 11, 17, 17, 16, 16, 11, 26, 22, 20, 13, 14, 18, 12].map((wch) => ({ wch }));
+    ws['!rows'] = [{ hpt: 32 }];
+    const ultimaLinha = linhas.length + 1;
+    ws['!autofilter'] = { ref: `A1:${XS.utils.encode_col(totalColunas - 1)}${ultimaLinha}` };
+    ws['!views'] = [{ state: 'frozen', ySplit: 1 }];
+    ws['!ref'] = `A1:${XS.utils.encode_col(totalColunas - 1)}${ultimaLinha}`;
+    const wb = XS.utils.book_new();
+    XS.utils.book_append_sheet(wb, ws, 'Faturas');
+    XS.writeFile(wb, `faturas-auditoria-${new Date().toISOString().slice(0, 10)}.xlsx`, { cellDates: true });
   };
 
   const todasFiltradasSelecionadas = lista.length > 0 && lista.every((item) => selecionadasIds.includes(item.id));
@@ -4624,60 +6570,80 @@ ${portaisLaudo.length ? `
 
   const faturasSelecionadas = state.faturas.filter((item) => selecionadasIds.includes(item.id));
 
-  // Resumo pre-laudo: usa os CT-es ja em cache (state.detalhes) quando a
-  // fatura ja foi aberta/recalculada; senao cai nos agregados salvos na
-  // propria fatura. Atualiza sozinho ao (des)selecionar faturas ou mudar as
-  // opcoes do laudo transportador, pra dar previa antes de gerar o arquivo.
+  // Selecionar uma fatura tambem garante o mesmo resumo exato usado pela lista
+  // e pela liberacao. Nao reaproveita state.detalhes nem agregados gravados.
+  const idsSelecionadasSemResumo = faturasSelecionadas.filter((item) => !entregaDe(item)).map((item) => item.id).join('|');
+  useEffect(() => {
+    if (!idsSelecionadasSemResumo) return undefined;
+    const ids = idsSelecionadasSemResumo.split('|');
+    const carimbos = new Map(state.faturas.map((item) => [item.id, item.updated_at || '']));
+    let ativo = true;
+    resumirFaturasExato(ids)
+      .then((parte) => {
+        parte.forEach((ent, id) => parte.set(id, { ...ent, stamp: carimbos.get(id) ?? '' }));
+        if (ativo) setEntregaFaturas((atual) => new Map([...atual, ...parte]));
+      })
+      .catch((error) => { if (ativo) setErroEntregas(`Erro ao calcular faturas selecionadas: ${error.message || error}`); });
+    return () => { ativo = false; };
+  }, [idsSelecionadasSemResumo]);
+
+  // Resumo das selecionadas: somente o snapshot exato usado pela lista.
+  // Enquanto alguma fatura ainda carrega, nao mistura o parcial com valores
+  // antigos gravados na fatura.
   const resumoSelecaoFaturas = useMemo(() => {
-    const toleranciaCfg = carregarToleranciaAuditoria();
-    const opts = { ...opcoesLaudoTransportadorLote, transportador: true };
+    let totalDescontarSel = 0;
     let ctes = 0, fretePago = 0, calculoAmd = 0, cobrancaAcima = 0, cobrancaAbaixo = 0, semCalculo = 0, tolerancia = 0, divergentes = 0;
+    let completos = 0;
     faturasSelecionadas.forEach((fatura) => {
-      const cache = state.detalhes?.[fatura.id];
-      if (cache && cache.length) {
-        const unicos = deduplicarDetalhesFatura(cache);
-        const mascarados = aplicarMascaraLaudoTransportador(unicos, opts, toleranciaCfg);
-        const resumo = resumirDetalhesAuditoria(mascarados, toleranciaCfg);
-        ctes += resumo.total;
-        fretePago += resumo.fretePago;
-        calculoAmd += resumo.calculoAmd;
-        cobrancaAcima += resumo.cobrancaAcima;
-        cobrancaAbaixo += resumo.cobrancaAbaixo;
-        semCalculo += resumo.semCalculo;
-        divergentes += resumo.divergentes;
-        unicos.forEach((item) => {
-          if (Number(item.calculado_frete || 0) > 0 && dentroDaToleranciaAuditoria(Number(item.diferenca || 0), toleranciaCfg)) tolerancia += 1;
-        });
-      } else {
-        ctes += Number(fatura.ctes_totais || 0);
-        fretePago += Number(fatura.valor_fatura || 0);
-        calculoAmd += Number(fatura.valor_calculado || 0);
-        cobrancaAcima += Number(fatura.auditoria_cobranca_acima || 0);
-        cobrancaAbaixo += Number(fatura.auditoria_cobranca_abaixo || 0);
-        semCalculo += Number(fatura.ctes_sem_calculo || 0);
-        divergentes += Number(fatura.ctes_divergentes || 0);
-      }
+      const resumo = entregaDe(fatura);
+      if (!resumo) return;
+      completos += 1;
+      totalDescontarSel += descontoConformeEscolha(resumo.maior, resumo.menor, faturaConsideraMenor(fatura));
+      ctes += Number(resumo.total || 0);
+      fretePago += Number(resumo.fretePago || 0);
+      calculoAmd += Number(resumo.calculoAmd || 0);
+      cobrancaAcima += Number(resumo.maior || 0);
+      cobrancaAbaixo += Number(resumo.menor || 0);
+      semCalculo += Number(resumo.semCalculo || 0);
+      divergentes += Number(resumo.divergentes || 0);
+      tolerancia += Math.max(0, Number(resumo.calculados || 0) - Number(resumo.divergentes || 0));
     });
     return {
       faturas: faturasSelecionadas.length,
+      carregando: completos !== faturasSelecionadas.length,
       ctes,
       fretePago,
       calculoAmd,
       cobrancaAcima,
       cobrancaAbaixo,
-      totalDescontar: Math.max(0, cobrancaAcima - cobrancaAbaixo),
+      totalDescontar: totalDescontarSel,
       semCalculo,
       tolerancia,
       divergentes,
     };
-  }, [faturasSelecionadas, state.detalhes, opcoesLaudoTransportadorLote]);
+  }, [faturasSelecionadas, entregaFaturas]);
 
-  // Estimativa barata (sem carregar CT-es) de quais faturas vao precisar de aprovacao da gestao.
-  const faturasComCobrancaAMaior = () => faturasSelecionadas.filter((item) => Number(item.valor_fatura || 0) - Number(item.valor_calculado || 0) > TOLERANCIA_DESCONTO_PENDENTE);
+  const faturasComCobrancaAMaior = (resumos = modalLiberacaoLote?.resumosExatos) => faturasSelecionadas.filter((item) => {
+    const exato = resumos?.get(item.id) || entregaDe(item);
+    return exato && descontoConformeEscolha(exato.maior, exato.menor, faturaConsideraMenor(item)) > TOLERANCIA_DESCONTO_PENDENTE;
+  });
 
-  const abrirLiberacaoLote = () => {
+  const abrirLiberacaoLote = async () => {
     if (!faturasSelecionadas.length) return;
-    setModalLiberacaoLote({ descontar: '', motivo: '', observacao: '', erro: '' });
+    setRecalculandoLote(true);
+    setMensagemImportacao('Conferindo os valores exatos antes da liberacao...');
+    try {
+      const resumos = await resumirFaturasExato(faturasSelecionadas.map((item) => item.id));
+      const carimbos = new Map(faturasSelecionadas.map((item) => [item.id, item.updated_at || '']));
+      resumos.forEach((ent, id) => resumos.set(id, { ...ent, stamp: carimbos.get(id) ?? '' }));
+      setEntregaFaturas((atual) => new Map([...atual, ...resumos]));
+      setMensagemImportacao('');
+      setModalLiberacaoLote({ descontar: '', motivo: '', observacao: '', erro: '', resumosExatos: resumos });
+    } catch (error) {
+      setMensagemImportacao(`Nao foi possivel conferir os valores para liberar: ${error.message || error}`);
+    } finally {
+      setRecalculandoLote(false);
+    }
   };
 
   const confirmarLiberacaoLote = () => {
@@ -4696,12 +6662,28 @@ ${portaisLaudo.length ? `
 
   const atualizarFaturasEmMassa = async (tipo, respostaAuditor = '') => {
     if (!faturasSelecionadas.length) return;
+    if (tipo === 'liberar') {
+      // Mesmas regras do Diagnostico: a logica fica em liberarFaturasEmLote.
+      setMensagemImportacao('');
+      setRecalculandoLote(true);
+      setProgressoLote(null);
+      try {
+        const r = await liberarFaturasEmLote({ state, faturas: faturasSelecionadas, respostaAuditor, sessao, aoProgredir: setProgressoLote });
+        onState(r.next);
+        setMensagemImportacao(r.mensagem);
+      } catch (error) {
+        setMensagemImportacao(`Erro na edicao em massa: ${error.message}`);
+      } finally {
+        setRecalculandoLote(false);
+        setProgressoLote(null);
+      }
+      return;
+    }
     setMensagemImportacao('');
     setRecalculandoLote(true);
     setProgressoLote(null);
     try {
       let next = state;
-      let enviadasParaAprovacao = 0;
       for (let i = 0; i < faturasSelecionadas.length; i += 1) {
         const fatura = next.faturas.find((item) => item.id === faturasSelecionadas[i].id) || faturasSelecionadas[i];
         setProgressoLote({ etapa: 'atualizando_faturas_lote', carregados: i + 1, total: faturasSelecionadas.length });
@@ -4722,52 +6704,11 @@ ${portaisLaudo.length ? `
           payload = { ...payload, status: statusLote };
           evento = { ...evento, acao: 'STATUS_EM_MASSA', status_anterior: fatura.status, status_novo: statusLote, descricao: `Status aplicado em massa: ${nomeStatus(statusLote)}.` };
         }
-        if (tipo === 'liberar') {
-          const detalhesFatura = state.detalhes?.[fatura.id] || await carregarDetalhesFaturaSupabase(fatura.id);
-          const resumo = resumirDetalhesAuditoria(detalhesFatura, carregarToleranciaAuditoria());
-          // valor_fatura (confiavel) - calculado, nao cobrancaAcima-cobrancaAbaixo:
-          // essas duas dependem da soma do valor_frete por CT-e, que fica errada
-          // quando algum CT-e veio com valor_frete zerado/incompleto no arquivo.
-          const saldo = Number((Number(fatura.valor_fatura || 0) - resumo.calculoAmd).toFixed(2));
-          // Em lote nao da pra perguntar item a item se o desconto vai ser
-          // aplicado — quem nao fecha (saldo acima da tolerancia) vai direto
-          // pra aprovacao da gestao em vez de liberar com a divergencia solta.
-          const precisaAprovacao = saldo > TOLERANCIA_DESCONTO_PENDENTE;
-          const statusNovo = precisaAprovacao ? 'AGUARDANDO_APROVACAO_GESTAO' : 'PRONTA_PARA_PAGAMENTO';
-          if (precisaAprovacao) enviadasParaAprovacao += 1;
-          payload = {
-            ...payload,
-            status: statusNovo,
-            valor_calculado: Number(resumo.calculoAmd.toFixed(2)),
-            diferenca: saldo,
-            valor_recuperado: Math.max(saldo, 0),
-            ctes_totais: resumo.total || payload.ctes_totais,
-            ctes_auditados: resumo.calculados,
-            ctes_divergentes: resumo.divergentes,
-            ctes_sem_calculo: resumo.semCalculo,
-            auditoria_cobranca_acima: Number(resumo.cobrancaAcima.toFixed(2)),
-            auditoria_cobranca_abaixo: Number(resumo.cobrancaAbaixo.toFixed(2)),
-            auditoria_total_descontar: Number(Math.max(saldo, 0).toFixed(2)),
-            desconto_aplicado_confirmado: !precisaAprovacao,
-            desconto_pendente_valor: precisaAprovacao ? Math.max(saldo, 0) : 0,
-            ...(precisaAprovacao ? { observacao_aprovacao: respostaAuditor } : {}),
-          };
-          evento = {
-            ...evento,
-            acao: precisaAprovacao ? 'ENVIADA_APROVACAO_GESTAO_EM_MASSA' : 'LIBERACAO_PAGAMENTO_EM_MASSA',
-            status_anterior: fatura.status,
-            status_novo: statusNovo,
-            descricao: precisaAprovacao
-              ? `Enviada para aprovacao da gestao (liberacao em massa): cobranca a maior de ${dinheiro(saldo)}.${respostaAuditor ? ` ${respostaAuditor}` : ''}`
-              : `Liberada em massa para pagamento. Cobran�a acima ${dinheiro(resumo.cobrancaAcima)}, cobran�a abaixo ${dinheiro(resumo.cobrancaAbaixo)}, saldo a descontar ${dinheiro(Math.max(saldo, 0))}.`,
-          };
-        }
         next = await atualizarFaturaAuditoria(next, payload, evento);
       }
       onState(next);
       setMensagemImportacao(
-        `${faturasSelecionadas.length} fatura(s) atualizada(s) em massa.`
-        + (enviadasParaAprovacao ? ` ${enviadasParaAprovacao} foram para aprovacao da gestao (desconto nao fechado).` : ''),
+        `${faturasSelecionadas.length} fatura(s) atualizada(s) em massa.`,
       );
     } catch (error) {
       setMensagemImportacao(`Erro na edicao em massa: ${error.message}`);
@@ -4777,18 +6718,38 @@ ${portaisLaudo.length ? `
     }
   };
 
-  const baixarLaudoFaturasSelecionadas = async (tipoLaudo = 'transportador') => {
+  const baixarLaudoFaturasSelecionadas = async (tipoLaudo = 'transportador', opcoesEnvio = {}) => {
     if (!faturasSelecionadas.length) {
       setMensagemImportacao('Selecione uma ou mais faturas para gerar o laudo consolidado.');
+      opcoesEnvio.aoConcluir?.({ ok: false, erro: 'Nenhuma fatura selecionada.' });
       return;
     }
     // Laudo pro transportador tem que ser de um fornecedor por vez — misturar
     // faturas de transportadoras diferentes no mesmo arquivo confunde quem
     // recebe (e o link de confirmacao por fatura nao resolve isso sozinho).
     if (tipoLaudo === 'transportador') {
-      const transportadorasDistintas = [...new Set(faturasSelecionadas.map((item) => item.transportadora))];
-      if (transportadorasDistintas.length > 1) {
-        setMensagemImportacao(`Selecione faturas de um unico fornecedor por vez para gerar o laudo transportador. Voce selecionou: ${transportadorasDistintas.join(', ')}.`);
+      // Mesmo fornecedor = mesmo nome apos o vinculo de Ferramentas OU mesma raiz
+      // de CNPJ (a razao social varia entre faturas do mesmo fornecedor).
+      let vinculosLaudo = mapaVinculosLaudo;
+      if (!vinculosLaudo) {
+        vinculosLaudo = criarMapaVinculosTransportadoras(await carregarVinculosTransportadoras().catch(() => []));
+        setMapaVinculosLaudo(vinculosLaudo);
+      }
+      const grupoDe = new Map();
+      const achar = (chave) => { let atual = chave; while (grupoDe.get(atual) !== atual) atual = grupoDe.get(atual); return atual; };
+      const unir = (a, b) => {
+        [a, b].forEach((chave) => { if (!grupoDe.has(chave)) grupoDe.set(chave, chave); });
+        grupoDe.set(achar(a), achar(b));
+      };
+      faturasSelecionadas.forEach((item) => {
+        const nome = `N:${normalizarNomeTransportadora(aplicarVinculoTransportadora(item.transportadora, vinculosLaudo) || item.transportadora)}`;
+        const raiz = obterRaizCnpj(item.cnpj_transportadora);
+        unir(nome, raiz && raizCnpjValida(raiz) ? `C:${raiz}` : nome);
+      });
+      const gruposDistintos = new Set(faturasSelecionadas.map((item) => achar(`N:${normalizarNomeTransportadora(aplicarVinculoTransportadora(item.transportadora, vinculosLaudo) || item.transportadora)}`)));
+      if (gruposDistintos.size > 1) {
+        const transportadorasDistintas = [...new Set(faturasSelecionadas.map((item) => item.transportadora))];
+        setMensagemImportacao(`Selecione faturas de um unico fornecedor por vez para gerar o laudo transportador. Nomes sem vinculo em Ferramentas e com CNPJ diferente: ${transportadorasDistintas.join(', ')}.`);
         return;
       }
     }
@@ -4799,21 +6760,65 @@ ${portaisLaudo.length ? `
       const laudoTransportador = tipoLaudo === 'transportador';
       const opts = { ...opcoesLaudoTransportadorLote, transportador: laudoTransportador };
       const blocos = [];
+      const detalhesExatosPorFatura = await carregarDetalhesExatosFaturas(faturasSelecionadas.map((item) => item.id));
+      // Trava do envio por e-mail: CT-e sem calculo e fora da base de CT-es (nao localizado) nunca vai em laudo
+      // para a transportadora (o laudo sairia com esse CT-e sem auditar, "0 divergencias"). Na duvida (falha
+      // ao consultar a base) tambem nao envia. O auditor resolve em "Para revisar" e reavalia.
+      if (laudoTransportador && opcoesEnvio.enviarEmail) {
+        const semCalculoLote = faturasSelecionadas.flatMap((fat) => (detalhesExatosPorFatura.get(fat.id) || [])
+          .filter((d) => !(Number(d.calculado_frete || 0) > 0) && !ehLinhaNfse(d))
+          .map((d) => ({ fat, d })));
+        if (semCalculoLote.length) {
+          let refsBase;
+          let erroBase = '';
+          try {
+            refsBase = await buscarReferenciaCtes(semCalculoLote.flatMap(({ d }) => [d.chave_cte, d.numero_cte]), { lancarErro: true });
+          } catch (erroConsulta) {
+            erroBase = erroConsulta?.message || String(erroConsulta);
+          }
+          const foraDaBase = erroBase ? semCalculoLote : semCalculoLote.filter(({ d }) => (
+            normalizarChaveCte(d.chave_cte).length !== 44
+            || !(refsBase.get(normalizarChaveCte(d.chave_cte)) || refsBase.get(normalizarChaveCte(d.numero_cte)))
+          ));
+          if (foraDaBase.length) {
+            const porFatura = new Map();
+            foraDaBase.forEach(({ fat, d }) => porFatura.set(fat.numero_fatura, [...(porFatura.get(fat.numero_fatura) || []), d.numero_cte || String(d.chave_cte || '').slice(25, 34) || '?']));
+            const lista = [...porFatura].map(([numero, ctes]) => `fatura ${numero}: ${ctes.slice(0, 5).join(', ')}${ctes.length > 5 ? '...' : ''}`).join(' | ');
+            const texto = `Laudo NAO enviado: CT-e sem calculo e nao localizado na base (${lista}). ${erroBase ? `Falha ao consultar a base (${erroBase}). ` : ''}Importe o XML / atualize a base de CT-es e use "Reavaliar agora" no robo: a fatura cai em "Para revisar" (CT-e faltando) em vez de gerar laudo.`;
+            setMensagemImportacao(texto);
+            opcoesEnvio.aoConcluir?.({ ok: false, erro: texto });
+            return;
+          }
+        }
+      }
+      // CT-es sem vinculo de NF apontados pelo Robo Auditor: entram no laudo do transportador para serem retirados da fatura.
+      const semNfPorFatura = new Map();
+      if (laudoTransportador) {
+        try {
+          const { data: execsSemNf } = await getSupabaseClient().from('auditor_robo_execucoes').select('fatura_id,ctes_sem_nf')
+            .in('fatura_id', faturasSelecionadas.map((item) => String(item.id)));
+          (execsSemNf || []).forEach((e) => { const l = ctesSemNfDe(e); if (l.length) semNfPorFatura.set(String(e.fatura_id), l); });
+        } catch { /* sem a coluna (migration) ou sem o robo: laudo sai sem o aviso */ }
+      }
+      const semNfDoBloco = (fatura) => semNfPorFatura.get(String(fatura.id)) || [];
+      const descontoSemNf = (fatura) => semNfDoBloco(fatura).reduce((a, c) => a + Number(c.valor_frete || 0) - Math.max(Number(c.diferenca_incluida || 0), 0), 0);
       // Link de confirmacao e por fatura (nao um so pro lote inteiro) — cada
       // fatura e um documento distinto que o transportador confirma sozinho.
       let estadoComLinks = state;
       for (let i = 0; i < faturasSelecionadas.length; i += 1) {
         const fatura = faturasSelecionadas[i];
         setProgressoLote({ etapa: 'montando_laudo', carregados: i + 1, total: faturasSelecionadas.length });
-        const detalhesRaw = state.detalhes?.[fatura.id]?.length
-          ? state.detalhes[fatura.id]
-          : await carregarDetalhesFaturaSupabase(fatura.id);
-        const detalhesUnicos = deduplicarDetalhesFatura(detalhesRaw || []);
+        const detalhesUnicos = detalhesExatosPorFatura.get(fatura.id) || [];
         const refs = await buscarReferenciaCtes(detalhesUnicos.flatMap((item) => [item.chave_cte, item.numero_cte]), { comDetalhes: true });
         const detalhesLaudo = detalhesUnicos.map((item) => {
-          const mesclado = mesclarDetalheComReferenciaAuditoria(item, refs);
           const base = refs.get(normalizarChaveCte(item.chave_cte)) || refs.get(normalizarChaveCte(item.numero_cte));
-          return { ...mesclado, chave_nfe: mesclado.chave_nfe || base?.chave_nfe };
+          // O item ja foi mesclado com a auditoria e com saldo autorizado. Aqui
+          // acrescenta apenas o detalhamento do calculo para nao apagar o saldo.
+          return {
+            ...item,
+            detalhes_calculo: base?.detalhes_calculo || item.detalhes_calculo,
+            chave_nfe: item.chave_nfe || base?.chave_nfe,
+          };
         });
         let linkConfirmacao = '';
         let faturaAtual = fatura;
@@ -4835,12 +6840,23 @@ ${portaisLaudo.length ? `
               acao: 'STATUS_ALTERADO',
               status_anterior: faturaAtual.status,
               status_novo: 'AGUARDANDO_TRANSPORTADORA',
-              descricao: 'Laudo enviado ao transportador (lote) — aguardando confirmacao.',
-              usuario_nome: sessao?.nome || sessao?.email || 'Usuario local',
-              usuario_email: sessao?.email || '',
+              // Acionado pelo Robo (botao do consolidado / e-mail apos o OK): a acao conta para o Robo Auditor
+              // na produtividade, e quem clicou fica registrado na descricao.
+              descricao: opcoesEnvio.viaRobo
+                ? `[VIA ROBO] Laudo enviado ao transportador (lote) pelo Robo Auditor — aguardando confirmacao. Acionado por ${sessao?.nome || sessao?.email || 'usuario'}.`
+                : 'Laudo enviado ao transportador (lote) — aguardando confirmacao.',
+              usuario_nome: opcoesEnvio.viaRobo ? 'Robo Auditor' : (sessao?.nome || sessao?.email || 'Usuario local'),
+              usuario_email: opcoesEnvio.viaRobo ? '' : (sessao?.email || ''),
             });
             faturaAtual = estadoComLinks.faturas.find((item) => item.id === fatura.id) || faturaAtual;
           }
+        }
+        if (laudoTransportador) {
+          const resumoBlocoLaudo = resumirDetalhesAuditoria(aplicarMascaraLaudoTransportador(detalhesLaudo, opts, carregarToleranciaAuditoria()), carregarToleranciaAuditoria());
+          await registrarNumerosLaudoConfirmacao(fatura.id, {
+            calculado: resumoBlocoLaudo.calculoAmd,
+            desconto: descontoConformeEscolha(resumoBlocoLaudo.cobrancaAcima, resumoBlocoLaudo.cobrancaAbaixo, faturaConsideraMenor(faturaAtual)) + descontoSemNf(fatura),
+          });
         }
         blocos.push({ fatura: faturaAtual, detalhes: detalhesLaudo, linkConfirmacao });
       }
@@ -4861,6 +6877,16 @@ ${portaisLaudo.length ? `
         : [];
       const linhasParaResumo = aplicarMascaraLaudoTransportador(todosDetalhes, opts, toleranciaLaudo);
       const resumoGeral = resumirDetalhesAuditoria(linhasParaResumo, toleranciaLaudo);
+      const totalDescontarGeral = blocos.reduce((acc, bloco) => {
+        const linhasBloco = aplicarMascaraLaudoTransportador(bloco.detalhes, opts, toleranciaLaudo);
+        const resumoBloco = resumirDetalhesAuditoria(linhasBloco, toleranciaLaudo);
+        return acc + descontoConformeEscolha(
+          resumoBloco.cobrancaAcima,
+          resumoBloco.cobrancaAbaixo,
+          faturaConsideraMenor(bloco.fatura),
+        ) + descontoSemNf(bloco.fatura);
+      }, 0);
+      const semNfGeral = blocos.flatMap((bloco) => semNfDoBloco(bloco.fatura).map((c) => ({ ...c, fatura: bloco.fatura.numero_fatura, url: bloco.linkConfirmacao ? `${bloco.linkConfirmacao}#sem-nf` : '' })));
       const transportadoras = [...new Set(faturasSelecionadas.map((f) => f.transportadora).filter(Boolean))].join(', ');
       const cards = [
         ['Faturas', faturasSelecionadas.length],
@@ -4871,11 +6897,32 @@ ${portaisLaudo.length ? `
         ['Calculo AMD', dinheiro(resumoGeral.calculoAmd)],
         ['Cobranca acima', dinheiro(resumoGeral.cobrancaAcima)],
         ['Cobranca abaixo', dinheiro(resumoGeral.cobrancaAbaixo)],
-        ['Total a descontar', dinheiro(resumoGeral.totalDescontar)],
+        ['Total a descontar', dinheiro(totalDescontarGeral)],
         ['Sem entrega', semEntregaGeral.length],
+        ...(semNfGeral.length ? [['CT-e sem vinculo NF (retirar)', semNfGeral.length]] : []),
       ];
+      if (laudoTransportador) {
+        for (const bloco of blocos) {
+          if (!bloco.linkConfirmacao) continue;
+          const mascarados = aplicarMascaraLaudoTransportador(bloco.detalhes, opts, toleranciaLaudo);
+          await salvarDivergenciasFatura(bloco.fatura, ctesCobrancaAcima(mascarados, (dif) => dentroDaToleranciaAuditoria(dif, toleranciaLaudo)));
+        }
+      }
+      const portaisEntregaLote = [];
+      if (laudoTransportador && entregaCtesLote) {
+        for (const bloco of blocos) {
+          const link = urlPortalEntrega(bloco.linkConfirmacao);
+          const pend = bloco.detalhes.filter((item) => entregaCtesLote.get(chaveEntregaRegistro(item))?.status !== STATUS_ENTREGA.ENTREGUE);
+          if (!link || !pend.length) continue;
+          await salvarPendenciasEntrega(bloco.fatura, pend.map((item) => ({ ...item, entrega_status: entregaCtesLote.get(chaveEntregaRegistro(item))?.status })));
+          portaisEntregaLote.push({ numero: bloco.fatura.numero_fatura, url: link, total: pend.length });
+        }
+      }
+      const blocoSemNfLote = semNfGeral.length
+        ? `<div style="margin:0 0 14px;padding:14px 18px;background:#fef2f2;border:2px solid #dc2626;border-radius:10px;color:#7f1d1d"><strong>⛔ ${semNfGeral.length} CT-e(s) sem vinculo com a nota fiscal — retirar da fatura ou justificar</strong><p style="margin:6px 0 8px;font-size:13px">Estes CT-es nao trazem a chave da NF-e dentro do CT-e. O vinculo do CT-e com a nota fiscal e obrigatorio, por isso nao podemos pagar estes CT-es: retire-os da fatura, emita um CT-e novo com a nota fiscal vinculada e reenvie a fatura corrigida. O valor deles esta incluido no total a descontar.</p><p style="margin:0 0 8px;font-size:13px">Clique em <b>Responder</b> para: <b>autorizar a retirada</b> (a fatura e atualizada na hora, sem o CT-e, e voce informa se vai emitir novo boleto ou se a cobranca e por Pix/deposito) ou, se for <b>CT-e complementar</b>, informar a chave do CT-e original.</p><table style="border-collapse:collapse;font-size:12px;background:#fff"><thead><tr><th style="padding:4px 8px;border:1px solid #fca5a5;text-align:left">Fatura</th><th style="padding:4px 8px;border:1px solid #fca5a5;text-align:left">CT-e</th><th style="padding:4px 8px;border:1px solid #fca5a5;text-align:left">Chave do CT-e</th><th style="padding:4px 8px;border:1px solid #fca5a5;text-align:right">Valor cobrado</th><th style="padding:4px 8px;border:1px solid #fca5a5"></th></tr></thead><tbody>${semNfGeral.map((c) => `<tr><td style="padding:4px 8px;border:1px solid #fca5a5">${escapeHtmlAuditoria(c.fatura || '')}</td><td style="padding:4px 8px;border:1px solid #fca5a5">${escapeHtmlAuditoria(c.numero_cte || '-')}</td><td style="padding:4px 8px;border:1px solid #fca5a5;font-family:monospace">${escapeHtmlAuditoria(c.chave_cte || '')}</td><td style="padding:4px 8px;border:1px solid #fca5a5;text-align:right">${dinheiro(c.valor_frete)}</td><td style="padding:4px 8px;border:1px solid #fca5a5">${c.url ? `<a href="${escapeHtmlAuditoria(c.url)}" target="_blank" rel="noopener" style="background:#b91c1c;color:#fff;font-weight:700;padding:5px 10px;border-radius:6px;text-decoration:none;white-space:nowrap">Responder: retirar ou justificar</a>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+        : '';
       const blocoEntregaLote = semEntregaGeral.length
-        ? `<div style="margin:0 0 14px;padding:14px 18px;background:#fef2f2;border:1px solid #fca5a5;border-radius:10px;color:#7f1d1d"><strong>⚠ ${semEntregaGeral.length} CT-e(s) sem entrega comprovada no lote — favor verificar</strong><p style="margin:6px 0 0;font-size:13px">O pagamento so deve ser liberado com todos os CT-es entregues. CT-es: <b>${semEntregaGeral.map((item) => `${escapeHtmlAuditoria(item.numero_cte || item.chave_cte || '-')}${entregaCtesLote?.get(chaveEntregaRegistro(item))?.status === STATUS_ENTREGA.NAO_ENTREGUE ? ' (não entregue)' : ' (sem rastreamento)'}`).join(' · ')}</b></p></div>`
+        ? `<div style="margin:0 0 14px;padding:14px 18px;background:#fef2f2;border:1px solid #fca5a5;border-radius:10px;color:#7f1d1d"><details><summary style="cursor:pointer;font-weight:700">⚠ ${semEntregaGeral.length} CT-e(s) sem entrega comprovada no lote — clique para ver os detalhes</summary><p style="margin:6px 0 0;font-size:13px">O pagamento so deve ser liberado com todos os CT-es entregues. CT-es: <b>${semEntregaGeral.map((item) => `${escapeHtmlAuditoria(item.numero_cte || item.chave_cte || '-')}${entregaCtesLote?.get(chaveEntregaRegistro(item))?.status === STATUS_ENTREGA.NAO_ENTREGUE ? ' (não entregue)' : ' (sem rastreamento)'}`).join(' · ')}</b></p></details>${portaisEntregaLote.map((portal) => botaoPortalEntrega(portal.url, `Responder entregas — fatura ${portal.numero} (${portal.total} CT-e)`)).join('')}</div>`
         : (entregaCtesLote ? '' : `<div style="margin:0 0 14px;padding:14px 18px;background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;color:#7c2d12"><strong>⚠ Nao foi possivel consultar o status de entrega dos CT-es deste lote.</strong></div>`);
       // Laudo hierarquico: uma linha por fatura, expande CT-es; cada CT-e
       // expande o detalhe do calculo. Tudo fechado por padrao.
@@ -4938,12 +6985,15 @@ ${portaisLaudo.length ? `
       }).join('');
       const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" />
         <title>Laudo consolidado de faturas</title>
+        <script>document.documentElement.className+=' js';</script>
         <style>
           body{font-family:Arial,sans-serif;color:#061a44;margin:0;background:#f4f7fb}
           .hero{background:#071d49;color:white;padding:26px 34px}.wrap{padding:24px 34px}
           .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:18px 0}
           .card{border:1px solid #d6e0ef;border-radius:12px;background:white;padding:14px}.card span{display:block;color:#64748b;font-size:12px;font-weight:700}.card strong{display:block;font-size:22px;margin-top:6px}
-          table{width:100%;border-collapse:collapse;background:white;border:1px solid #d6e0ef;border-radius:12px;overflow:hidden}th,td{border-bottom:1px solid #e5ebf5;padding:9px 10px;text-align:left;font-size:12px}th{background:#eef4ff}.main-row{cursor:pointer}.main-row:hover{background:#f8fbff}.detail-row{display:none;background:#fbfdff}.detail-row.open{display:table-row}.detail-row>td{padding:14px}.calc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.calc-box{border:1px solid #dbe3ef;border-radius:10px;background:white;padding:12px}.calc-box h4{margin:0 0 8px}.calc-line{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #e5ebf5;padding:4px 0}.calc-line span{color:#64748b}.calc-line strong{text-align:right}.calc-empty{color:#64748b}.note{padding:12px 14px;border-radius:8px;background:#eff6ff;color:#1e3a8a;margin:16px 0;font-size:13px;font-weight:600}
+          table{width:100%;border-collapse:collapse;background:white;border:1px solid #d6e0ef;border-radius:12px;overflow:hidden}th,td{border-bottom:1px solid #e5ebf5;padding:9px 10px;text-align:left;font-size:12px}th{background:#eef4ff}.main-row{cursor:pointer}.main-row:hover{background:#f8fbff}.detail-row{background:#fbfdff}.js .detail-row{display:none}.js .detail-row.open{display:table-row}.detail-row>td{padding:14px}.calc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.calc-box{border:1px solid #dbe3ef;border-radius:10px;background:white;padding:12px}.calc-box h4{margin:0 0 8px}.calc-line{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid #e5ebf5;padding:4px 0}.calc-line span{color:#64748b}.calc-line strong{text-align:right}.calc-empty{color:#64748b}.note{padding:12px 14px;border-radius:8px;background:#eff6ff;color:#1e3a8a;margin:16px 0;font-size:13px;font-weight:600}
+          .aviso-sem-js{padding:14px 16px;border-radius:10px;background:#fff7ed;border:2px solid #f59e0b;color:#7c2d12;margin:16px 0;font-size:14px;line-height:1.5}.js .aviso-sem-js{display:none}
+          html:not(.js) .filters,html:not(.js) .report-actions,html:not(.js) .note{display:none}
           .report-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0}
           .export-button{border:0;border-radius:8px;background:#0f6b3e;color:#fff;font-weight:700;padding:11px 16px;cursor:pointer;white-space:nowrap}
           .filters{display:grid;grid-template-columns:minmax(240px,2fr) minmax(170px,1fr) auto auto;align-items:end;gap:10px;padding:12px;margin:0 0 12px;background:#f8fafc;border:1px solid #d6e0ef;border-radius:9px}
@@ -4961,7 +7011,9 @@ ${portaisLaudo.length ? `
         </style></head><body>
         <div class="hero"><h1>Laudo consolidado de faturas</h1><p>${escapeHtmlAuditoria(transportadoras || 'Transportadora')} - ${faturasSelecionadas.length} fatura(s) - gerado em ${new Date().toLocaleString('pt-BR')}</p></div>
         <div class="wrap"><div class="cards">${cards.map(([label, value]) => `<div class="card"><span>${escapeHtmlAuditoria(label)}</span><strong>${escapeHtmlAuditoria(value)}</strong></div>`).join('')}</div>
+        ${blocoSemNfLote}
         ${blocoEntregaLote}
+        <div class="aviso-sem-js"><strong>Voce esta vendo a pre-visualizacao do anexo.</strong> Aqui todos os CT-es e calculos ja aparecem abertos, mas filtros, "Exportar Excel" e "Confirmar todas" so funcionam com o arquivo aberto no navegador: <b>baixe o anexo (.html) e abra no Chrome ou Edge</b>. O Excel com todos os CT-es tambem segue anexado no e-mail (.xls). Para confirmar ou contestar use os botoes "OK, confirmar" / "Contestar" de cada fatura.</div>
         <div class="note">Clique em cima de qualquer fatura para ver os CT-es; clique em cima de um CT-e para abrir os detalhes completos do calculo (taxas, ICMS, base do frete etc.).</div>
         <div class="filters">
           <label>Buscar<input id="filtro-busca" type="search" placeholder="Fatura, transportadora ou origem" oninput="aplicarFiltros()"></label>
@@ -5009,59 +7061,22 @@ ${portaisLaudo.length ? `
             document.getElementById('filtro-status').value='';
             aplicarFiltros();
           }
-              function montarTabelaExcelDetalhada(tabela){
-            var nova=document.createElement('table');
-            var cab=document.createElement('tr');
+          ${SCRIPT_EXCEL_LAUDO}
+          function exportarExcel(){
+            var tabela=document.getElementById('tabela-faturas-body').closest('table');
             var fixas=['Fatura','Transportadora','CT-e','Chave','Rota','Canal','Peso','Frete pago','Calculo AMD','Diferenca','Status','Entrega'];
-            var registros=[];
+            var regs=[];
             tabela.querySelectorAll('tbody > .main-row').forEach(function(fat){
               if(fat.style.display==='none')return;
               var grupo=fat.nextElementSibling;
               if(!grupo||!grupo.classList.contains('detail-row'))return;
               grupo.querySelectorAll('tbody .main-row').forEach(function(cte){
-                var det=cte.nextElementSibling;var mapa={};
-                if(det&&det.classList.contains('detail-row')){
-                  det.querySelectorAll('.calc-box').forEach(function(box){
-                    var t=String(box.querySelector('h4')&&box.querySelector('h4').textContent||'Detalhes').trim();
-                    box.querySelectorAll('.calc-line').forEach(function(l){
-                      var k=String(l.querySelector('span')&&l.querySelector('span').textContent||'').trim();
-                      var v=String(l.querySelector('strong')&&l.querySelector('strong').textContent||'').trim();
-                      if(k)mapa[t+' - '+k]=v;
-                    });
-                  });
-                }
-                var c=cte.cells;var base=[fat.cells[0].textContent.trim(),fat.cells[1].textContent.trim()];
-                for(var j=0;j<c.length;j++)base.push(c[j].textContent.trim());
-                registros.push({base:base,mapa:mapa});
+                var base=[fat.cells[0].textContent.trim(),fat.cells[1].textContent.trim()];
+                for(var j=0;j<cte.cells.length;j++)base.push(cte.cells[j].textContent.trim());
+                regs.push({base:base,mapa:mapaDetalheLaudo(cte.nextElementSibling)});
               });
             });
-            var colunas=[];
-            registros.forEach(function(r){Object.keys(r.mapa).forEach(function(k){if(colunas.indexOf(k)<0)colunas.push(k)})});
-            fixas.concat(colunas).forEach(function(n){var th=document.createElement('th');th.textContent=n;cab.appendChild(th)});
-            var thead=document.createElement('thead');thead.appendChild(cab);nova.appendChild(thead);
-            var corpo=document.createElement('tbody');
-            registros.forEach(function(r){
-              var tr=document.createElement('tr');
-              r.base.concat(colunas.map(function(n){return r.mapa[n]||''})).forEach(function(v){var td=document.createElement('td');td.textContent=v;tr.appendChild(td)});
-              corpo.appendChild(tr);
-            });
-            nova.appendChild(corpo);
-            return nova;
-          }
-          function exportarExcel(){
-            var corpo=document.getElementById('tabela-faturas-body');
-            var tabela=corpo.closest('table');
-      var copia=montarTabelaExcelDetalhada(tabela);
-            var conteudo='<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body>'+copia.outerHTML+'</body></html>';
-            var blob=new Blob(['\\ufeff',conteudo],{type:'application/vnd.ms-excel;charset=utf-8'});
-            var url=URL.createObjectURL(blob);
-            var link=document.createElement('a');
-            link.href=url;
-            link.download='laudo-consolidado-faturas-${new Date().toISOString().slice(0, 10)}.xls';
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            setTimeout(function(){URL.revokeObjectURL(url)},1000);
+            gerarXlsLaudo(fixas,regs,'laudo-consolidado-faturas-${new Date().toISOString().slice(0, 10)}.xls');
           }
           function confirmarTodas(){
             var nomeInput=document.getElementById('confirmar-todas-nome');
@@ -5075,18 +7090,22 @@ ${portaisLaudo.length ? `
             botao.disabled=true;
             resultado.style.color='#334155';
             resultado.textContent='Confirmando '+tokens.length+' fatura(s)...';
-            fetch('${escapeHtmlAuditoria(`${typeof window !== 'undefined' ? window.location.origin : ''}/api/portal-fatura-lote`)}', {
+            fetch('${escapeHtmlAuditoria(`${urlBaseApp()}/api/portal-fatura-lote`)}', {
               method:'POST',
               headers:{'Content-Type':'application/json'},
               body:JSON.stringify({tokens:tokens,respondido_por:nome}),
             }).then(function(r){return r.json().then(function(data){return {ok:r.ok,data:data}})}).then(function(res){
               if(!res.ok){resultado.style.color='#b91c1c';resultado.textContent='Erro: '+(res.data&&res.data.erro||'nao foi possivel confirmar.');botao.disabled=false;return}
+              var confirmados=Array.isArray(res.data.tokens_confirmados)?res.data.tokens_confirmados:tokens;
               celulas.forEach(function(el){
+                if(confirmados.indexOf(el.getAttribute('data-token'))<0)return;
                 el.setAttribute('data-confirmada','1');
                 el.innerHTML='<span style="color:#166534;font-weight:700">✓ Confirmada</span>';
               });
-              resultado.style.color='#166534';
-              resultado.textContent=res.data.confirmadas+' fatura(s) confirmada(s) com sucesso.';
+              var bloq=res.data.bloqueadas_sem_nf||[];
+              resultado.style.color=bloq.length?'#b45309':'#166534';
+              resultado.textContent=res.data.confirmadas+' fatura(s) confirmada(s) com sucesso.'+(bloq.length?' Fatura(s) '+bloq.join(', ')+' nao confirmada(s): responda antes os CT-es sem NF (botao "Responder: retirar ou justificar").':'');
+              botao.disabled=false;
             }).catch(function(erro){
               resultado.style.color='#b91c1c';
               resultado.textContent='Erro de conexao: '+erro.message;
@@ -5096,10 +7115,64 @@ ${portaisLaudo.length ? `
           aplicarFiltros();
         </script>
         </body></html>`;
-      baixarArquivoAuditoria(html, `laudo-consolidado-faturas-${new Date().toISOString().slice(0, 10)}.html`, 'text/html;charset=utf-8');
-      setMensagemImportacao(`Laudo consolidado gerado com ${faturasSelecionadas.length} fatura(s).`);
+      const nomeLaudoConsolidado = `laudo-consolidado-faturas-${new Date().toISOString().slice(0, 10)}.html`;
+      // Envio por e-mail (Robo Auditor): nao baixa nada, manda o laudo pelo servidor.
+      const enviarEmail = Boolean(opcoesEnvio.enviarEmail) && laudoTransportador;
+      if (!enviarEmail) baixarArquivoAuditoria(html, nomeLaudoConsolidado, 'text/html;charset=utf-8');
+      // Laudo do transportador: baixa tambem o rascunho de e-mail (.eml, abre
+      // no Outlook) ja com resumo, passo a passo e o laudo anexado.
+      if (laudoTransportador) {
+        const corpoEmail = montarCorpoEmailLaudo({
+          transportadora: transportadoras,
+          faturas: blocos.map((bloco) => ({ numero: bloco.fatura.numero_fatura, url: bloco.linkConfirmacao })),
+          totalCtes: resumoGeral.total,
+          divergentes: resumoGeral.divergentes,
+          semEntrega: semEntregaGeral.length,
+          cobrancaAcima: resumoGeral.cobrancaAcima,
+          totalDescontar: totalDescontarGeral,
+          // Assinatura do e-mail e sempre "Auditoria de Fretes" (sem o nome de quem gerou o laudo).
+          responderTodos: enviarEmail,
+          semVinculoNf: semNfGeral,
+        }, dinheiro);
+        // Excel do laudo vai anexado junto: na pre-visualizacao do Outlook o botao "Exportar Excel" do HTML nao roda.
+        let anexosExtrasLaudo = [];
+        try {
+          const xls = gerarXlsDoLaudoConsolidado(html);
+          if (xls) anexosExtrasLaudo = [{ nome: nomeLaudoConsolidado.replace(/\.html$/, '.xls'), conteudo: xls }];
+        } catch (erroXls) {
+          console.warn('[laudo] Excel do anexo nao gerado:', erroXls?.message || erroXls);
+        }
+        const numerosFaturas = blocos.map((bloco) => bloco.fatura.numero_fatura).filter(Boolean);
+        const assuntoEmail = `Laudo de auditoria de fretes${transportadoras ? ` - ${transportadoras}` : ''} - fatura(s) ${numerosFaturas.slice(0, 5).join(', ')}${numerosFaturas.length > 5 ? '...' : ''}`;
+        if (enviarEmail) {
+          setProgressoLote({ etapa: 'enviando_email', carregados: faturasSelecionadas.length, total: faturasSelecionadas.length });
+          const r = await enviarLaudoPorEmail({
+            faturaIds: faturasSelecionadas.map((item) => item.id),
+            assunto: assuntoEmail,
+            corpoHtml: corpoEmail,
+            anexoHtml: html,
+            anexoNome: nomeLaudoConsolidado,
+            anexosExtras: anexosExtrasLaudo,
+            origem: opcoesEnvio.origem || 'manual',
+            reenvio: Boolean(opcoesEnvio.reenvio),
+          });
+          setMensagemImportacao(`Laudo de ${transportadoras || 'transportadora'} enviado por e-mail (${faturasSelecionadas.length} fatura(s)) para ${(r.para || []).join(', ')}${(r.copia || []).length ? ` — auditor em copia: ${r.copia.join(', ')}` : ''}.`);
+          opcoesEnvio.aoConcluir?.({ ok: true, faturas: faturasSelecionadas.length, para: r.para, copia: r.copia });
+        } else {
+          const eml = montarEml({ assunto: assuntoEmail, corpoHtml: corpoEmail, anexoHtml: html, anexoNome: nomeLaudoConsolidado, anexosExtras: anexosExtrasLaudo });
+          const nomeEmlConsolidado = `email-laudo-${slugArquivoEmail(transportadoras) || 'transportadora'}-${new Date().toISOString().slice(0, 10)}.eml`;
+          setEmlLaudoPendente({ conteudo: eml, nome: nomeEmlConsolidado });
+          setTimeout(() => {
+            baixarArquivoAuditoria(eml, nomeEmlConsolidado, 'message/rfc822');
+          }, 600);
+        }
+      }
+      if (!enviarEmail) {
+        setMensagemImportacao(`Laudo consolidado gerado com ${faturasSelecionadas.length} fatura(s).${laudoTransportador ? ' O e-mail pronto (.eml) também foi baixado: abra no Outlook, preencha o destinatário e envie.' : ''}`);
+      }
     } catch (error) {
       setMensagemImportacao(`Erro ao gerar laudo consolidado: ${error.message}`);
+      opcoesEnvio.aoConcluir?.({ ok: false, erro: error.message });
     } finally {
       setRecalculandoLote(false);
       setProgressoLote(null);
@@ -5114,6 +7187,27 @@ ${portaisLaudo.length ? `
     }
   }, [devolutivaJornadaAberta]);
 
+  // Vindo do Robo ("Abrir laudo consolidado"): as faturas ja chegam selecionadas e o laudo
+  // consolidado do transportador e gerado sozinho, uma unica vez (mesma acao do botao
+  // "Laudo transportador lote"). O auditor so envia o e-mail baixado.
+  const acaoAutoLoteRef = useRef(filtrosIniciais?.acaoAuto || '');
+  useEffect(() => {
+    const acao = acaoAutoLoteRef.current;
+    if (acao !== 'laudo-transportador-lote' && acao !== 'laudo-transportador-lote-email') return;
+    const alvo = Array.isArray(filtrosIniciais?.selecionarIds) ? filtrosIniciais.selecionarIds : [];
+    if (!alvo.length || !state.faturas?.length) return;
+    if (!alvo.every((id) => selecionadasIds.includes(id))) return;
+    acaoAutoLoteRef.current = '';
+    if (acao === 'laudo-transportador-lote-email') {
+      baixarLaudoFaturasSelecionadas('transportador', {
+        viaRobo: true,
+        enviarEmail: true, origem: filtrosIniciais?.origemEmail || 'manual', reenvio: Boolean(filtrosIniciais?.reenvioEmail), aoConcluir: filtrosIniciais?.aoConcluirEmail,
+      });
+    } else {
+      baixarLaudoFaturasSelecionadas('transportador', { viaRobo: true });
+    }
+  }, [state.faturas, selecionadasIds]);
+
   const faturaAtual = aberta ? state.faturas.find((item) => item.id === aberta.id) : null;
 
   // Detalhe abre como tela propria no lugar da lista; ao fechar, a lista volta
@@ -5122,7 +7216,42 @@ ${portaisLaudo.length ? `
     return <FaturaDetalhe state={state} fatura={faturaAtual} onClose={() => setAberta(null)} onState={onState} />;
   }
 
-  const importarFaturas = async (event) => {
+  // Importacao SO do Id do OMS: atualiza apenas faturas.oms_invoice_id das faturas que ja existem (nao cria, nao regrava valores/CT-es).
+  const importarSoIds = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    event.target.value = '';
+    setImportando(true);
+    setMensagemImportacao('Lendo planilha para importar so o Id do OMS...');
+    try {
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
+      const nomeFaturas = workbook.SheetNames.find((nome) => nome.toLowerCase().includes('fatura')) || workbook.SheetNames[0];
+      if (!nomeFaturas) throw new Error('Aba de faturas nao encontrada.');
+      const rows = XLSX.utils.sheet_to_json(workbook.Sheets[nomeFaturas], { defval: '' });
+      const r = await importarIdsOmsDaPlanilha(rows, { aoProgredir: (p) => setMensagemImportacao(`Id do OMS: ${p.etapa === 'buscando' ? 'buscando faturas' : 'gravando'} ${p.feitas}/${p.total}...`) });
+      const exemplos = [...r.pendencias, ...r.falhas].slice(0, 5).map((x) => `${x.numero} (${x.motivo})`).join('; ');
+      setMensagemImportacao(`Id do OMS: ${resumirImportacaoIds(r)}${exemplos ? ` Exemplos: ${exemplos}` : ''}`);
+      // Recarrega as faturas para a lista e o Diagnostico mostrarem o Id novo sem precisar atualizar a pagina.
+      if (r.gravadas > 0) {
+        try {
+          const atualizado = await carregarPlataformaAuditoria();
+          onState({
+            ...atualizado,
+            protocolos: state.protocolos?.length ? state.protocolos : atualizado.protocolos,
+            solicitacaoHistorico: state.solicitacaoHistorico?.length ? state.solicitacaoHistorico : atualizado.solicitacaoHistorico,
+            pagamentos: state.pagamentos?.length ? state.pagamentos : atualizado.pagamentos,
+          });
+        } catch { /* o Id ja foi gravado; aparece ao recarregar a pagina */ }
+      }
+    } catch (error) {
+      setMensagemImportacao(`Erro ao importar o Id do OMS: ${error.message}`);
+    } finally {
+      setImportando(false);
+    }
+  };
+
+  const importarFaturas = (event) => medirProcesso('IMPORTACAO_FATURAS_VERUM', `Importar faturas ${event?.target?.files?.[0]?.name || ''}`.trim(), () => importarFaturasInterno(event));
+  const importarFaturasInterno = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
     event.target.value = '';
@@ -5163,6 +7292,7 @@ ${portaisLaudo.length ? `
       // uma fatura que ja existia, pra nao atropelar quem ja estava tratando.
       const vinculosImportacao = await carregarVinculosTransportadoras().catch(() => []);
       const mapaVinculosImportacao = criarMapaVinculosTransportadoras(vinculosImportacao);
+      const mapaNomeOficialPorCnpj = await carregarMapaNomeOficialPorRaizCnpj().catch(() => new Map());
       const mapaAuditorPorTransportadora = new Map();
       // Casamento por CNPJ (raiz), quando a carteira tem um cadastrado: imune
       // a nome de transportadora errado/divergente na fatura (a fatura 3161355
@@ -5189,6 +7319,18 @@ ${portaisLaudo.length ? `
       let detalhesSalvos = 0;
       let processadas = 0;
       const detalhesPorFaturaImportada = new Map();
+      let faturasSemMudanca = 0;
+      let faturasPreservadas = 0;
+      let ctesCompletados = 0;
+      // Fatura que ja existe: carrega o registro completo para so completar o que esta vazio.
+      const faturasExistentesCache = new Map();
+      const faturaExistente = async (id) => {
+        if (faturasExistentesCache.has(id)) return faturasExistentesCache.get(id);
+        const { data, error } = await getSupabaseOms().from('faturas').select('*').eq('id', id).maybeSingle();
+        if (error) throw new Error(`Leitura da fatura existente: ${error.message}`);
+        faturasExistentesCache.set(id, data || {});
+        return data || {};
+      };
 
       // Grava varias faturas em paralelo (pool com limite) em vez de uma por
       // vez: cada fatura eh uma ida ao banco (gravar + limpar + gravar CT-es),
@@ -5202,39 +7344,90 @@ ${portaisLaudo.length ? `
         // Reimportacao atualiza a fatura existente em vez de duplicar:
         // reaproveita o id quando numero+serie+transportadora ja existem.
         const chaveExistente = `${chaveFatura(fatura.numero_fatura, fatura.serie_fatura)}::${String(fatura.transportadora || '').trim().toUpperCase()}`;
-        const anterior = emAndamentoPorChave.get(chaveExistente);
+        // CNPJ tem prioridade: o nome gravado no banco pode ser o oficial do
+        // cadastro (diferente do nome do arquivo) e a chave por nome nao casava,
+        // criando uma fatura nova a cada reimportacao.
+        const chaveCnpj = chaveFaturaPorCnpj(fatura.numero_fatura, fatura.serie_fatura, fatura.cnpj_transportadora);
+        const chaveSerial = chaveCnpj || chaveExistente;
+        const anterior = emAndamentoPorChave.get(chaveSerial);
         const execucao = (async () => {
           if (anterior) await anterior.catch(() => {});
-          const existenteId = existentesPorChave.get(chaveExistente);
-          const nomeResolvido = aplicarVinculoTransportadora(fatura.transportadora, mapaVinculosImportacao);
+          const existenteId = (chaveCnpj && existentesPorChave.get(chaveCnpj)) || existentesPorChave.get(chaveExistente);
           const raizFatura = obterRaizCnpj(fatura.cnpj_transportadora);
+          // CNPJ manda sobre o nome: fatura que vem com nome de filial/cidade
+          // ("PORTO ALEGRE") grava com o nome oficial do cadastro, senao fica
+          // sem auditor e fora dos filtros. A chave de reimportacao segue o nome original.
+          const nomeOficialPorCnpj = raizCnpjValida(raizFatura) ? mapaNomeOficialPorCnpj.get(raizFatura) : '';
+          const nomeOriginalFatura = fatura.transportadora;
+          if (nomeOficialPorCnpj) fatura.transportadora = nomeOficialPorCnpj;
+          const nomeResolvido = aplicarVinculoTransportadora(fatura.transportadora, mapaVinculosImportacao);
           const auditorDaCarteira = existenteId ? null : (
             (raizCnpjValida(raizFatura) && mapaAuditorPorRaizCnpj.get(raizFatura))
             || mapaAuditorPorTransportadora.get(normalizarNomeTransportadora(nomeResolvido))
           );
-          const resultado = await salvarFaturaSupabase({
-            ...(existenteId ? { id: existenteId } : {}),
-            ...fatura,
-            ...(auditorDaCarteira || {}),
-            importado_por: sessao?.nome || sessao?.email || '',
-            importado_em: new Date().toISOString(),
-          });
-          if (!resultado?.ok || !resultado.id) return;
+          const db = getSupabaseOms();
+          const omsIdLinha = lerOmsInvoiceId(row);
+          let resultado;
+          let atual = null;
+          if (existenteId) {
+            // Reimportacao SO COMPLETA: nunca sobrescreve a fatura (nem status, calculo ou auditor) e nunca apaga CT-e.
+            // Unica excecao: dados de envio ao ERP (vem do OMS e so complementam).
+            atual = await faturaExistente(existenteId);
+            const campos = camposDaReimportacao(atual, { ...fatura, ...(omsIdLinha ? { oms_invoice_id: omsIdLinha } : {}) }, ['transportadora', 'status']);
+            if (Object.keys(campos).length) {
+              const { error: erroCompletar } = await db.from('faturas').update({ ...campos, updated_at: new Date().toISOString() }).eq('id', existenteId);
+              if (erroCompletar) throw new Error(`Completar fatura ${fatura.numero_fatura}: ${erroCompletar.message}`);
+              faturasAtualizadas += 1;
+            } else {
+              faturasSemMudanca += 1;
+            }
+            resultado = { ok: true, id: existenteId };
+          } else {
+            resultado = await salvarFaturaSupabase({
+              ...fatura,
+              status: fatura.status || 'RECEBIDA',
+              ...(auditorDaCarteira || {}),
+              importado_por: sessao?.nome || sessao?.email || '',
+              importado_em: new Date().toISOString(),
+            });
+            if (!resultado?.ok || !resultado.id) return;
+            if (omsIdLinha) {
+              try { await db?.from('faturas').update({ oms_invoice_id: omsIdLinha }).eq('id', resultado.id); } catch { /* coluna ainda nao criada: importacao segue */ }
+            }
+            faturasNovas += 1;
+            faturasExistentesCache.set(resultado.id, { id: resultado.id, status: 'RECEBIDA', ctes_auditados: 0 });
+          }
           faturasSalvas += 1;
-          if (existenteId) faturasAtualizadas += 1;
-          else faturasNovas += 1;
           existentesPorChave.set(chaveExistente, resultado.id);
-          const detalhes = detalhesDaFatura(grupos, fatura.numero_fatura, fatura.serie_fatura, fatura.cnpj_transportadora, fatura.transportadora)
+          if (chaveCnpj) existentesPorChave.set(chaveCnpj, resultado.id);
+          const detalhes = detalhesDaFatura(grupos, fatura.numero_fatura, fatura.serie_fatura, fatura.cnpj_transportadora, nomeOriginalFatura)
             .map((item) => parseDetalheFaturaVerum(item, resultado.id, fatura));
           if (detalhes.length) {
-            // Reimportacao: limpa os CT-es antigos da fatura para nao duplicar.
-            if (existenteId) await limparDetalhesFaturaSupabase(existenteId);
-            await salvarDetalhesFaturaSupabase(detalhes);
-            detalhesSalvos += detalhes.length;
-            detalhesPorFaturaImportada.set(resultado.id, detalhes);
+            if (!existenteId) {
+              await salvarDetalhesFaturaSupabase(detalhes);
+              detalhesSalvos += detalhes.length;
+              detalhesPorFaturaImportada.set(resultado.id, detalhes);
+            } else if (faturaJaTratada(atual)) {
+              // Fatura ja tratada: os CT-es ficam exatamente como estao.
+              faturasPreservadas += 1;
+            } else {
+              const { data: gravados, error: erroCtes } = await db.from('fatura_detalhes').select('*').eq('fatura_id', existenteId);
+              if (erroCtes) throw new Error(`CT-es da fatura ${fatura.numero_fatura}: ${erroCtes.message}`);
+              const plano = planejarCtesReimportacao(gravados || [], detalhes);
+              if (plano.inserir.length) {
+                await salvarDetalhesFaturaSupabase(plano.inserir);
+                detalhesSalvos += plano.inserir.length;
+              }
+              for (const item of plano.completar) {
+                // eslint-disable-next-line no-await-in-loop
+                const { error: erroItem } = await db.from('fatura_detalhes').update(item.campos).eq('id', item.id);
+                if (erroItem) throw new Error(`Completar CT-e da fatura ${fatura.numero_fatura}: ${erroItem.message}`);
+              }
+              ctesCompletados += plano.completar.length;
+            }
           }
         })();
-        emAndamentoPorChave.set(chaveExistente, execucao);
+        emAndamentoPorChave.set(chaveSerial, execucao);
         await execucao;
         processadas += 1;
         setProgressoImportacao({ etapa: 'salvando_faturas', carregados: processadas, total: rowsFaturas.length });
@@ -5282,15 +7475,23 @@ ${portaisLaudo.length ? `
         recebidas: rowsFaturas.length,
         novas: faturasNovas,
         atualizadas: faturasAtualizadas,
+        semMudanca: faturasSemMudanca,
+        preservadas: faturasPreservadas,
+        ctesCompletados,
         ignoradas: analise.faturasIgnoradas,
         ctesVinculados: detalhesSalvos,
         ctesNaoVinculados: analise.detalhesNaoVinculados,
-        faltamRecalcular: faturasSalvas,
+        faltamRecalcular: faturasNovas,
       };
       setUltimaCargaFaturas(resumoCarga);
       localStorage.setItem(ULTIMA_CARGA_FATURAS_KEY, JSON.stringify(resumoCarga));
+      registrarImportacao({
+        tipo: 'faturas-verum', arquivos: [file], linhas: rowsFaturas.length,
+        resumo: `${faturasNovas} nova(s), ${faturasAtualizadas} completada(s), ${faturasPreservadas} tratada(s) preservada(s), ${detalhesSalvos} CT-e(s) novo(s)`,
+      });
       setMensagemImportacao(
-        `Importacao concluida: ${faturasNovas} nova(s), ${faturasAtualizadas} atualizada(s), ${detalhesSalvos} CT-e(s) vinculado(s), `
+        `Importacao concluida: ${faturasNovas} nova(s); ${faturasAtualizadas} existente(s) completada(s) so nos campos vazios; ${faturasSemMudanca} sem nada a completar; `
+        + `${faturasPreservadas} ja tratada(s) preservada(s) (CT-es intactos); ${detalhesSalvos} CT-e(s) novo(s), ${ctesCompletados} CT-e(s) completado(s), `
         + `${analise.faturasIgnoradas} fatura(s) ignorada(s). `
         + `Use "Recalcular CT-es" em cada fatura para calcular o status AMD.${alertaVinculo}`,
       );
@@ -5298,13 +7499,37 @@ ${portaisLaudo.length ? `
       const resumoErro = { status: 'ERRO', arquivo: file.name, concluidaEm: new Date().toISOString(), erro: error.message };
       setUltimaCargaFaturas(resumoErro);
       localStorage.setItem(ULTIMA_CARGA_FATURAS_KEY, JSON.stringify(resumoErro));
+      registrarImportacao({ tipo: 'faturas-verum', arquivos: [file], status: 'ERRO', resumo: error.message });
       setMensagemImportacao(`Erro na importacao: ${error.message}`);
     } finally {
+      window.dispatchEvent(new Event('envios-erp-atualizados'));
       setImportando(false);
       setProgressoImportacao(null);
     }
   };
 
+
+  // Janela da Central de importacoes (Dashboard): so o importador da planilha Verum.
+  if (modo === 'importacao') {
+    return (
+      <div className="panel-card" style={{ margin: 0 }}>
+        <div className="section-row compact-top">
+          <div>
+            <div className="panel-title">Importar fatura Verum</div>
+            <p>Planilha do Verum com as abas Faturas e Detalhes. Reimportar uma fatura que já existe só completa campos vazios: nunca sobrescreve nem apaga, e fatura já tratada não é alterada. Depois use "Recalcular CT-es" em cada fatura para o status AMD.</p>
+          </div>
+          <div className="actions-right">
+            <button className="btn-primary" disabled={importando} onClick={() => arquivoRef.current?.click()}>
+              {importando ? 'Importando...' : 'Escolher arquivo e importar'}
+            </button>
+            <input ref={arquivoRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={importarFaturas} />
+          </div>
+        </div>
+        <AmdProcessingOverlay ativo={importando} progresso={progressoImportacao} mensagemRodape="Pode levar mais tempo em arquivos com muitas faturas/CT-es e várias transportadoras." />
+        {mensagemImportacao && <div className="hint-box compact">{mensagemImportacao}</div>}
+      </div>
+    );
+  }
   return (
     <>
       {mostrarAuditoriaAvulsa && (
@@ -5768,6 +7993,7 @@ ${portaisLaudo.length ? `
 
       {mostrarFaturas && (
       <>
+      <ProdutividadeDiaFaturas compacto />
       <div className="panel-card">
         <div className="section-row compact-top">
           <div>
@@ -5785,6 +8011,10 @@ ${portaisLaudo.length ? `
             <button className="btn-secondary" disabled={detectandoCanais} onClick={detectarCanais} title="Varre os CT-es já auditados e grava o canal predominante de cada fatura">
               {detectandoCanais ? `Detectando canais... ${progressoCanais?.carregados ?? ''}` : 'Detectar canais'}
             </button>
+            <button className="btn-secondary" disabled={importando} onClick={() => arquivoIdsRef.current?.click()} title="Atualiza SO o Id do OMS das faturas que ja existem (nao cria fatura nem mexe em valores ou CT-es)">
+              Importar só o Id do OMS
+            </button>
+            <input ref={arquivoIdsRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={importarSoIds} />
             <button className="btn-primary" disabled={importando} onClick={() => arquivoRef.current?.click()}>
               {importando ? 'Importando...' : 'Importar fatura Verum'}
             </button>
@@ -5795,8 +8025,25 @@ ${portaisLaudo.length ? `
           {visaoFatura === 'minhas' ? 'Mostrando suas faturas.' : visaoFatura === 'sem_auditor' ? 'Mostrando faturas sem auditor definido.' : 'Mostrando todas as faturas.'}
           {' '}Clique em um card para filtrar rápido; clique de novo para tirar o filtro.
         </p>
+        {ehGestorAlerta && <FaturasExcluidasGestao versao={versaoExclusoes} />}
+        {(alertaPrazo.aVencer.length + alertaPrazo.vencidas.length) > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, margin: '8px 0 12px' }}>
+            <button type="button" onClick={() => { setVisaoFatura(ehGestorAlerta ? 'todas' : 'minhas'); setFiltroRapido('alerta_a_vencer'); }} style={{ flex: '1 1 260px', cursor: 'pointer', textAlign: 'left', font: 'inherit', padding: '12px 14px', borderRadius: 10, border: '1px solid #e67e22', background: '#fff6ea' }}>
+              <strong style={{ color: '#b45309' }}>⏰ A vencer em {A_VENCER_ALERTA_DIAS} dias (não pagas)</strong>
+              <div style={{ fontSize: 26, fontWeight: 700, color: '#e67e22' }}>{alertaPrazo.aVencer.length}</div>
+              <small>{dinheiro(alertaPrazo.valorAVencer)} · clique para ver as faturas</small>
+            </button>
+            <button type="button" onClick={() => { setVisaoFatura(ehGestorAlerta ? 'todas' : 'minhas'); setFiltroRapido('alerta_vencidas'); }} style={{ flex: '1 1 260px', cursor: 'pointer', textAlign: 'left', font: 'inherit', padding: '12px 14px', borderRadius: 10, border: '1px solid #cf2f2f', background: '#fdecec' }}>
+              <strong style={{ color: '#9b1111' }}>⚠ Vencidas e não pagas (últimos 2 meses)</strong>
+              <div style={{ fontSize: 26, fontWeight: 700, color: '#9b1111' }}>{alertaPrazo.vencidas.length}</div>
+              <small>{dinheiro(alertaPrazo.valorVencidas)} · clique para ver as faturas</small>
+            </button>
+          </div>
+        )}
         <div className="summary-strip audit-quick-cards">
           {[
+            ['repetidas', 'Repetidas (mesma transportadora)', resumoCards.repetidas, resumoCards.repetidas ? '#b45309' : '#047857'],
+            ['repetidas_sem_acao', 'Repetidas sem ação (podem excluir)', resumoCards.repetidasSemAcao, resumoCards.repetidasSemAcao ? '#dc2626' : '#047857'],
             ['vencidas', 'Vencidas', resumoCards.vencidas, resumoCards.vencidas ? '#9b1111' : '#047857'],
             ['a_vencer', 'A vencer (7 dias)', resumoCards.aVencer, resumoCards.aVencer ? '#d97706' : '#047857'],
             ['novas', 'Novas (recebidas)', resumoCards.novas, '#0369a1'],
@@ -5831,12 +8078,17 @@ ${portaisLaudo.length ? `
           </label>
         </div>
         <div className="form-grid three">
+          <label className="field">Transportadora
+            <select value={transportadoraFiltroFatura} onChange={(e) => setTransportadoraFiltroFatura(e.target.value)}>
+              <option value="">Todas ({transportadorasDisponiveis.length})</option>
+              {transportadorasDisponiveis.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </label>
           <label className="field">Pagamento
             <select value={filtroPagamento} onChange={(e) => setFiltroPagamento(e.target.value)}>
               <option value="">Todos</option>
               <option value="PAGO">Pago</option>
               <option value="PAGO_DIVERGENTE">Pago com divergencia</option>
-              <option value="PARTIDA_LANCADA">Partida lancada (aguardando)</option>
               <option value="LANCADA_FINANCEIRO">Lancada no financeiro (aguardando)</option>
               <option value="NAO_PAGO">Nao pago</option>
             </select>
@@ -5856,6 +8108,45 @@ ${portaisLaudo.length ? `
             </select>
           </label>
         </div>
+        <div className="form-grid three">
+          <label className="field">Valor a descontar
+            <select value={filtroDesconto} onChange={(e) => setFiltroDesconto(e.target.value)}>
+              <option value="">Todos</option>
+              <option value="zero">Zero (nada a descontar)</option>
+              <option value="com_desconto">Com desconto</option>
+            </select>
+          </label>
+          <label className="field">Entrega dos CT-es
+            <select value={filtroEntregaFatura} onChange={(e) => setFiltroEntregaFatura(e.target.value)}>
+              <option value="">Todas</option>
+              <option value="entregue">100% entregues (pode liberar)</option>
+              <option value="pendente">Com CT-e a entregar</option>
+            </select>
+          </label>
+          <div className="field">
+            <span>&nbsp;</span>
+            <button type="button" className="btn-secondary" disabled={verificandoEntregas || !faltamVerificarEntrega.length} onClick={verificarEntregas}
+              title="Consulta o tracking dos CT-es das faturas filtradas para preencher a coluna Entrega e habilitar o filtro ao lado">
+              {verificandoEntregas
+                ? `Verificando entregas... ${progressoEntregas?.carregados ?? 0}/${progressoEntregas?.total ?? faltamVerificarEntrega.length}`
+                : faltamVerificarEntrega.length
+                  ? `Verificar entregas (${faltamVerificarEntrega.length} fatura(s))`
+                  : 'Entregas verificadas nas faturas filtradas'}
+            </button>
+          </div>
+          <div className="field">
+            <span>&nbsp;</span>
+            <button type="button" className="btn-secondary" disabled={atualizandoListaEP || verificandoEntregas} onClick={atualizarEntregasEPartidas}
+              title="Recarrega a entrega (tracking) e os pagamentos/partidas do banco e reaplica a baixa nas faturas">
+              {atualizandoListaEP ? 'Atualizando entregas e partidas...' : '↻ Atualizar entregas e partidas'}
+            </button>
+          </div>
+        </div>
+        {filtroEntregaFatura && faltamVerificarEntrega.length > 0 && !verificandoEntregas && (
+          <div className="hint-box compact">O filtro de entrega só considera faturas já verificadas — clique em "Verificar entregas" para incluir as {faltamVerificarEntrega.length} restantes.</div>
+        )}
+        {erroEntregas && <div className="hint-box compact error-text">{erroEntregas}</div>}
+        {msgListaEP && !erroEntregas && <div className="hint-box compact">{msgListaEP}</div>}
         <button
           type="button"
           className="btn-secondary audit-small-button"
@@ -5878,9 +8169,12 @@ ${portaisLaudo.length ? `
               <label className="field">Vencimento até<input type="date" value={vencimentoFim} onChange={(e) => setVencimentoFim(e.target.value)} /></label>
             </div>
             <div className="form-grid three">
-              <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <input type="checkbox" checked={somenteAuditadas} onChange={(e) => setSomenteAuditadas(e.target.checked)} />
-                Só faturas com todos os CT-es na base (100% auditadas)
+              <label className="field">Auditoria dos CT-es
+                <select value={somenteAuditadas} onChange={(e) => setSomenteAuditadas(e.target.value)}>
+                  <option value="">Todas</option>
+                  <option value="completa">100% auditadas</option>
+                  <option value="falta">Falta auditar</option>
+                </select>
               </label>
             </div>
             <div className="form-grid three">
@@ -5919,7 +8213,8 @@ ${portaisLaudo.length ? `
               <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginTop: 8 }}>
                 <span>Recebidas: <strong>{Number(ultimaCargaFaturas.recebidas || 0).toLocaleString('pt-BR')}</strong></span>
                 <span>Novas: <strong>{Number(ultimaCargaFaturas.novas || 0).toLocaleString('pt-BR')}</strong></span>
-                <span>Atualizadas, sem duplicar: <strong>{Number(ultimaCargaFaturas.atualizadas || 0).toLocaleString('pt-BR')}</strong></span>
+                <span title="Faturas que ja existiam: so os campos vazios foram preenchidos. Nada foi sobrescrito.">Completadas (só vazios): <strong>{Number(ultimaCargaFaturas.atualizadas || 0).toLocaleString('pt-BR')}</strong></span>
+                <span title="Faturas ja tratadas: CT-es e valores ficaram exatamente como estavam.">Tratadas preservadas: <strong>{Number(ultimaCargaFaturas.preservadas || 0).toLocaleString('pt-BR')}</strong></span>
                 <span>Ignoradas: <strong>{Number(ultimaCargaFaturas.ignoradas || 0).toLocaleString('pt-BR')}</strong></span>
                 <span>CT-es vinculados: <strong>{Number(ultimaCargaFaturas.ctesVinculados || 0).toLocaleString('pt-BR')}</strong></span>
                 <span style={{ color: ultimaCargaFaturas.ctesNaoVinculados ? '#b45309' : undefined }}>CT-es sem vínculo: <strong>{Number(ultimaCargaFaturas.ctesNaoVinculados || 0).toLocaleString('pt-BR')}</strong></span>
@@ -5929,10 +8224,18 @@ ${portaisLaudo.length ? `
           </div>
         )}
         {mensagemImportacao && <div className="hint-box compact">{mensagemImportacao}</div>}
+        {emlLaudoPendente && (
+          <div className="hint-box compact" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>E-mail pronto do laudo (abre como rascunho no Outlook). Se não baixou sozinho, clique aqui:</span>
+            <button type="button" className="primary-button" onClick={() => baixarArquivoAuditoria(emlLaudoPendente.conteudo, emlLaudoPendente.nome, 'message/rfc822')}>Baixar e-mail (.eml)</button>
+            <button type="button" className="secondary-button" onClick={() => setEmlLaudoPendente(null)}>Fechar</button>
+          </div>
+        )}
         <p className="compact">Layout esperado: abas Faturas e Detalhes, com Transportadora, Numero Fatura, Data Vencimento, Valor Fatura e Chave CTe.</p>
       </div>
       {selecionadasIds.length > 0 && (
         <>
+        {resumoSelecaoFaturas.carregando && <div className="hint-box compact">Calculando os valores exatos das faturas selecionadas...</div>}
         <div className="summary-strip auditoria-avulsa-summary">
           <Card label="Faturas selecionadas" value={resumoSelecaoFaturas.faturas} />
           <Card label="CT-es selecionados" value={resumoSelecaoFaturas.ctes} />
@@ -5948,8 +8251,11 @@ ${portaisLaudo.length ? `
         <OpcoesLaudoTransportador opcoes={opcoesLaudoTransportadorLote} onMudar={setOpcoesLaudoTransportadorLote} />
         <div className="audit-action-bar">
           <span>{selecionadasIds.length} fatura(s) selecionada(s)</span>
-          <button className="btn-primary" disabled={recalculandoLote} onClick={recalcularLote}>
+          <button className="btn-primary" disabled={recalculandoLote} onClick={() => recalcularLote()}>
             {recalculandoLote ? 'Recalculando...' : `Recalcular CT-es (${selecionadasIds.length} fatura(s))`}
+          </button>
+          <button className="btn-secondary" disabled={recalculandoLote} onClick={() => recalcularLote({ corrigirTracking: true })} title="Acha as chaves dos CT-es, corrige origem/destino da base pelo tracking e recalcula, para todas as faturas selecionadas.">
+            Corrigir base (tracking) ({selecionadasIds.length})
           </button>
           <select value={statusLote} onChange={(e) => setStatusLote(e.target.value)} disabled={recalculandoLote}>
             <option value="">Status em massa</option>
@@ -5960,13 +8266,30 @@ ${portaisLaudo.length ? `
           <input value={emailAuditorLote} onChange={(e) => setEmailAuditorLote(e.target.value)} placeholder="E-mail auditor" disabled={recalculandoLote} style={{ maxWidth: 210 }} />
           <button className="btn-secondary" disabled={recalculandoLote || !auditorLote.trim()} onClick={() => atualizarFaturasEmMassa('auditor')}>Aplicar auditor</button>
           <button className="btn-primary" disabled={recalculandoLote} onClick={abrirLiberacaoLote}>Liberar selecionadas</button>
+          <button className="btn-secondary" style={{ color: '#dc2626', borderColor: '#dc2626' }} disabled={recalculandoLote} onClick={excluirSelecionadas} title="Apaga as faturas selecionadas (ex.: duplicidade). A gestao e avisada.">
+            Excluir faturas ({selecionadasIds.length})
+          </button>
           {modalLiberacaoLote && (
             <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <div className="hint-box" style={{ background: '#fff', width: 'min(640px, 94vw)', maxHeight: '92vh', overflow: 'auto', padding: 20 }}>
                 <h3 style={{ marginTop: 0 }}>Liberar {faturasSelecionadas.length} fatura(s)</h3>
                 {faturasComCobrancaAMaior().length > 0
                   ? <p><strong>{faturasComCobrancaAMaior().length}</strong> fatura(s) tem cobranca a maior e vao para a aprovacao da gestao (Carol). Responda abaixo — a resposta vai junto para ela. As demais sao liberadas direto.</p>
-                  : <p>Nenhuma fatura com cobranca a maior identificada; serao liberadas para pagamento. (Se alguma tiver diferenca ao recalcular, vai para a gestao com a sua observacao.)</p>}
+                  : <p>Nenhuma fatura com cobranca a maior identificada; serao liberadas para pagamento, sem precisar justificar desconto. (Se alguma tiver diferenca ao recalcular, vai para a gestao com a sua observacao.)</p>}
+                {(() => {
+                  const semEntrega = faturasSelecionadas
+                    .map((item) => ({ item, ent: entregaDe(item) }))
+                    .filter(({ ent }) => ent && ent.pendentes > 0);
+                  const naoVerificadas = faturasSelecionadas.filter((item) => !entregaDe(item)).length;
+                  if (!semEntrega.length && !naoVerificadas) return null;
+                  return (
+                    <div className="hint-box compact" style={{ borderLeft: `4px solid ${semEntrega.length ? '#dc2626' : '#d97706'}` }}>
+                      {semEntrega.length > 0 && <div><strong>{semEntrega.length} fatura(s) com CT-e a entregar:</strong> {semEntrega.slice(0, 8).map(({ item, ent }) => `${item.numero_fatura} (${ent.pendentes})`).join(', ')}{semEntrega.length > 8 ? '...' : ''}</div>}
+                      {naoVerificadas > 0 && <div>{naoVerificadas} fatura(s) selecionada(s) sem a entrega verificada — use "Verificar entregas" na tela antes de liberar.</div>}
+                    </div>
+                  );
+                })()}
+                {faturasComCobrancaAMaior().length > 0 && (
                 <div className="field">
                   <span>Esse valor de diferenca sera descontado?{faturasComCobrancaAMaior().length > 0 ? ' *' : ''}</span>
                   <div style={{ display: 'flex', gap: 16, marginTop: 4 }}>
@@ -5974,6 +8297,7 @@ ${portaisLaudo.length ? `
                     <label><input type="radio" name="descontarLote" checked={modalLiberacaoLote.descontar === 'NAO'} onChange={() => setModalLiberacaoLote((p) => ({ ...p, descontar: 'NAO' }))} /> Nao</label>
                   </div>
                 </div>
+                )}
                 {modalLiberacaoLote.descontar === 'NAO' && (
                   <label className="field">Qual o motivo de nao descontar? * (minimo 10 caracteres)
                     <textarea rows={3} value={modalLiberacaoLote.motivo} onChange={(e) => setModalLiberacaoLote((p) => ({ ...p, motivo: e.target.value }))} />
@@ -6000,6 +8324,16 @@ ${portaisLaudo.length ? `
         <span className="compact">
           {lista.length ? `Pagina ${paginaFaturasAtual} de ${totalPaginasFaturas} - mostrando ${listaPaginada.length} de ${lista.length} fatura(s)` : 'Nenhuma fatura encontrada com os filtros atuais.'}
         </span>
+        <div className="actions-right">
+          <button className="btn-secondary audit-small-button" disabled={!lista.length} onClick={exportarFaturasFiltradas}
+            title="Exporta para Excel formatado todas as faturas do filtro atual (todas as páginas)">
+            Exportar filtradas ({lista.length})
+          </button>
+          <button className="btn-secondary audit-small-button" disabled={!lista.length} onClick={copiarNumerosFaturas}
+            title="Copia os números das faturas do filtro atual (todas as páginas), um por linha">
+            {numerosCopiados || `Copiar números (${lista.length})`}
+          </button>
+        </div>
         {totalPaginasFaturas > 1 && (
           <div className="actions-right">
             <button className="btn-secondary audit-small-button" disabled={paginaFaturasAtual <= 1} onClick={() => setPaginaFaturas((p) => Math.max(1, p - 1))}>Anterior</button>
@@ -6010,14 +8344,18 @@ ${portaisLaudo.length ? `
       <div className="table-card">
         <div className="sim-analise-tabela-wrap">
           <table className="sim-analise-tabela">
-            <thead><tr><th><input type="checkbox" checked={todasFiltradasSelecionadas} disabled={!lista.length} onChange={alternarSelecaoFiltradas} title="Selecionar/desmarcar todas as faturas filtradas (todas as paginas)" /></th><th>Fatura</th><th>Transportadora</th><th>Origem</th><th>Vencimento</th><th>Valor</th><th>CT-es</th><th>Divergencia</th><th>Auditor</th><th>Status</th><th>Pagamento</th><th>Fornecedor</th><th></th></tr></thead>
+            <thead><tr><th><input type="checkbox" checked={todasFiltradasSelecionadas} disabled={!lista.length} onChange={alternarSelecaoFiltradas} title="Selecionar/desmarcar todas as faturas filtradas (todas as paginas)" /></th><th>Fatura</th><th>Transportadora</th><th>Origem</th><th>Vencimento</th><th>Valor</th><th>CT-es</th><th>Divergencia</th><th title="Cobranca a maior dos CT-es, no mesmo calculo da tela da fatura">A descontar</th><th title="Entrega dos CT-es (tracking). Use Verificar entregas para preencher.">Entrega</th><th>Auditor</th><th>Status</th><th>Pagamento</th><th>Fornecedor</th><th></th></tr></thead>
             <tbody>
               {listaPaginada.map((fatura) => {
-                const auditadaCompleta = faturaTotalmenteAuditada(fatura);
+                const exataAud = entregaDe(fatura);
+                const contagemAud = contagemAuditoria(fatura, exataAud);
+                const auditadaCompleta = Boolean(exataAud) && faturaTotalmenteAuditada(fatura, exataAud);
+                const faltaCalculo = Boolean(exataAud) && contagemAud.total > 0 && contagemAud.calculados < contagemAud.total;
+                const repetida = repetidasPorId.get(fatura.id);
                 return (
-                  <tr key={fatura.id} onClick={() => setAberta(fatura)} style={{ cursor: 'pointer', ...(auditadaCompleta ? { background: '#f0fdf4', borderLeft: '3px solid #16a34a' } : {}) }}>
+                  <tr key={fatura.id} onClick={() => setAberta(fatura)} style={{ cursor: 'pointer', ...(auditadaCompleta ? { background: '#f0fdf4', borderLeft: '3px solid #16a34a' } : {}), ...(repetida ? { background: '#fff7ed', borderLeft: '4px solid #ea580c' } : {}) }}>
                     <td onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={selecionadasIds.includes(fatura.id)} onChange={() => alternarSelecao(fatura.id)} /></td>
-                    <td><strong>{fatura.numero_fatura}</strong>{fatura.ocorrencia_texto && <span title={`Ocorrencia: ${fatura.ocorrencia_texto}`} style={{ marginLeft: 4 }}>📌</span>}</td>
+                    <td><strong>{fatura.numero_fatura}</strong>{repetida && <span title={`Esta fatura aparece ${repetida.total}x para a mesma transportadora (mesmo numero e serie). Use "Excluir faturas" para apagar as copias.`} style={{ display: 'inline-block', marginLeft: 6, padding: '1px 6px', borderRadius: 999, background: '#ea580c', color: '#fff', fontSize: 11, fontWeight: 700 }}>REPETIDA ×{repetida.total}</span>}{semIdOms(fatura) && <span title="Fatura sem o Id do OMS: nao consegue ser enviada ao SAP. Use 'Importar so o Id do OMS' com a planilha da Verum." style={{ display: 'inline-block', marginLeft: 6, padding: '1px 6px', borderRadius: 999, background: '#b91c1c', color: '#fff', fontSize: 11, fontWeight: 700 }}>SEM ID OMS</span>}{fatura.ocorrencia_texto && <span title={`Ocorrencia: ${fatura.ocorrencia_texto}`} style={{ marginLeft: 4 }}>📌</span>}</td>
                     <td>{fatura.transportadora}</td>
                     <td title={resumoOrigensFaturas.get(fatura.id)?.tooltip || 'Origem ainda nao carregada/auditada'}>
                       {resumoOrigensFaturas.get(fatura.id)?.principal || '-'}
@@ -6028,10 +8366,54 @@ ${portaisLaudo.length ? `
                     <td style={{ color: corAlerta(fatura), fontWeight: 700 }}>{dataBr(fatura.data_vencimento)}<small className="audit-days">{diasAte(fatura.data_vencimento)} dia(s)</small></td>
                     <td>{dinheiro(fatura.valor_fatura)}</td>
                     <td>
-                      {fatura.ctes_auditados || fatura.ctes_vinculados || 0}/{fatura.ctes_totais || 0}
+                      {exataAud ? `${contagemAud.calculados}/${contagemAud.total}` : `${fatura.ctes_auditados || fatura.ctes_vinculados || 0}/${fatura.ctes_totais || 0}`}
                       {auditadaCompleta && <small style={{ display: 'block', color: '#16a34a', fontWeight: 700 }}>100% auditada</small>}
+                      {faltaCalculo && <small style={{ display: 'block', color: '#b91c1c', fontWeight: 700 }} title="Há CT-es sem cálculo na tela da fatura (não localizados ou sem tabela). Use Recalcular CT-es para localizar e calcular.">{contagemAud.total - contagemAud.calculados} sem cálculo — recalcular</small>}
+                      {!exataAud && Number(fatura.ctes_totais || 0) > 0 && Number(fatura.ctes_auditados || 0) >= Number(fatura.ctes_totais || 0) && <small style={{ display: 'block', color: '#94a3b8' }}>conferindo…</small>}
                     </td>
-                    <td className={Number(fatura.diferenca) ? 'negativo' : ''}>{dinheiro(fatura.diferenca)}</td>
+                    <td>
+                      {(() => {
+                        // Exato (CT-es + calculo atual): separa cobranca a maior e a menor,
+                        // em vez do saldo gravado na fatura, que misturava as duas.
+                        const ent = entregaDe(fatura);
+                        if (!ent) return <span style={{ color: '#94a3b8' }} title="Calculando...">…</span>;
+                        if (!(ent.maior > 0) && !(ent.menor > 0)) return <span style={{ color: '#047857' }}>R$ 0,00</span>;
+                        return (
+                          <>
+                            {ent.maior > 0 && <div style={{ color: '#dc2626', fontWeight: 700 }}>{dinheiro(ent.maior)} <small>a maior</small></div>}
+                            {ent.menor > 0 && <div style={{ color: '#d97706', fontWeight: 700 }}>{dinheiro(ent.menor)} <small>a menor</small></div>}
+                          </>
+                        );
+                      })()}
+                    </td>
+                    <td style={{ fontWeight: 700, color: '#94a3b8' }}>
+                      {(() => {
+                        const ent = entregaDe(fatura);
+                        if (!ent) return <span title="Calculando...">…</span>;
+                        const considera = faturaConsideraMenor(fatura);
+                        const valor = descontoConformeEscolha(ent.maior, ent.menor, considera);
+                        return (
+                          <span style={{ color: valor > TOLERANCIA_DESCONTO_PENDENTE ? '#d97706' : '#047857' }}
+                            title={`Cobranca a maior ${dinheiro(ent.maior)}; a menor ${dinheiro(ent.menor)} ${considera ? '(considerada — marcado na fatura)' : '(nao considerada)'}`}>
+                            {dinheiro(valor)}{considera ? ' ⚖' : ''}
+                          </span>
+                        );
+                      })()}
+                    </td>
+                    <td>
+                      {(() => {
+                        const ent = entregaDe(fatura);
+                        if (!ent) return <span style={{ color: '#94a3b8' }} title="Ainda nao verificada — clique em Verificar entregas">—</span>;
+                        if (!ent.total) return <span style={{ color: '#94a3b8' }} title="Fatura sem CT-es vinculados">sem CT-es</span>;
+                        if (ent.pendentes == null) return <span style={{ color: '#94a3b8' }} title="Nao foi possivel consultar o tracking">—</span>;
+                        if (!ent.pendentes) return <span style={{ color: '#166534', fontWeight: 700 }} title={`${ent.entregues}/${ent.total} CT-es entregues`}>✓ 100% entregue</span>;
+                        return (
+                          <span style={{ color: '#b91c1c', fontWeight: 700 }} title={`${ent.entregues}/${ent.total} entregues; ${ent.pendentes} sem entrega comprovada${ent.semTracking ? ` (${ent.semTracking} sem tracking)` : ''}`}>
+                            {ent.pendentes} a entregar
+                          </span>
+                        );
+                      })()}
+                    </td>
                     <td>{fatura.auditor_nome || <strong className="error-text">SEM AUDITOR DEFINIDO</strong>}</td>
                     <td><Status value={fatura.status} /></td>
                     <td
@@ -6076,6 +8458,7 @@ ${portaisLaudo.length ? `
 
 function Gestao({ state, onState }) {
   const [visao, setVisao] = useState('transportadora');
+  const refListaSemAuditor = useRef(null);
   const [filtroBusca, setFiltroBusca] = useState('');
   const [filtroAuditor, setFiltroAuditor] = useState('');
   const [filtroVencimento, setFiltroVencimento] = useState('');
@@ -6126,7 +8509,17 @@ function Gestao({ state, onState }) {
     listarUsuariosSupabase()
       .then((usuarios) => {
         if (cancelado) return;
-        setAuditores((usuarios || []).filter((u) => u.perfil === 'AUDITORIA_FRETES' && u.ativo));
+        // Perfil de auditor + pessoas liberadas nominalmente (ex.: Caroline,
+        // que tem outro perfil mas tambem recebe carteira de transportadora).
+        // Bianca (Ruzzante) tem perfil de gestora e tambem recebe carteira: liberada pelo nome.
+        const EMAILS_EXTRA_AUDITORES = new Set(['caroline.waldhelm@cantu.inc']);
+        const NOMES_EXTRA_AUDITORES = [/^bianca\b/];
+        const nomeNorm = (u) => String(u.nome || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+        setAuditores((usuarios || [])
+          .filter((u) => u.ativo && (u.perfil === 'AUDITORIA_FRETES'
+            || EMAILS_EXTRA_AUDITORES.has(String(u.email || '').trim().toLowerCase())
+            || NOMES_EXTRA_AUDITORES.some((re) => re.test(nomeNorm(u)))))
+          .sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR')));
       })
       .catch((error) => { if (!cancelado) setErroAuditores(error.message || 'Erro ao carregar auditores.'); })
       .finally(() => { if (!cancelado) setCarregandoAuditores(false); });
@@ -6339,6 +8732,71 @@ function Gestao({ state, onState }) {
   // (carteira cadastrada com alias, fatura importada com o nome oficial —
   // ver aplicarAtribuicaoComEstado acima). So mexe em faturas SEM auditor
   // definido; quem ja tem auditor fica como esta, pra preservar continuidade.
+  // Casamento por nome com fallbacks seguros: nome exato; sem sufixo de filial
+  // ("RECOLI | SPO", "X - MATRIZ"); e prefixo, so quando aponta pra UMA carteira.
+  const auditorPorNomeTransportadora = (nomeFatura, mapaPorCarteira) => {
+    const nome = resolverNomeTransportadora(nomeFatura);
+    const exato = mapaPorCarteira.get(normalizarNomeTransportadora(nome));
+    if (exato) return exato;
+    const semSufixo = normalizarNomeTransportadora(String(nome || '').split('|')[0].split(' - ')[0]);
+    if (!semSufixo) return null;
+    if (mapaPorCarteira.has(semSufixo)) return mapaPorCarteira.get(semSufixo);
+    const candidatos = new Set();
+    mapaPorCarteira.forEach((dados, chave) => {
+      if (semSufixo.length >= 5 && (semSufixo.startsWith(`${chave} `) || chave.startsWith(`${semSufixo} `))) candidatos.add(dados.auditor_nome);
+    });
+    if (candidatos.size !== 1) return null;
+    const unico = [...candidatos][0];
+    let achado = null;
+    mapaPorCarteira.forEach((dados) => { if (dados.auditor_nome === unico) achado = dados; });
+    return achado;
+  };
+  // Diagnostico: faturas sem auditor agrupadas pelo nome que veio na fatura, pra
+  // ver quais nomes nao casam com nenhuma carteira (e por que a sincronizacao nao pega).
+  const semAuditorPorNome = useMemo(() => {
+    const mapa = new Map();
+    state.faturas.forEach((fatura) => {
+      if (fatura.auditor_nome) return;
+      const nome = fatura.transportadora || '(sem nome)';
+      const atual = mapa.get(nome) || { nome, total: 0, abertas: 0, cnpj: '' };
+      atual.total += 1;
+      if (!ENCERRADOS.has(fatura.status)) atual.abertas += 1;
+      if (!atual.cnpj && fatura.cnpj_transportadora) atual.cnpj = fatura.cnpj_transportadora;
+      mapa.set(nome, atual);
+    });
+    return [...mapa.values()].sort((a, b) => b.abertas - a.abertas || b.total - a.total);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.faturas]);
+  // Correcao manual: escolhe a carteira certa pra um nome de fatura que nao casa.
+  // Grava o vinculo (nome na fatura -> carteira) pra as proximas faturas ja casarem
+  // e atribui o auditor da carteira as faturas sem auditor com esse nome.
+  const [escolhaCarteira, setEscolhaCarteira] = useState({});
+  const [atribuindoNome, setAtribuindoNome] = useState('');
+  const carteirasComAuditor = useMemo(() => carteiras.filter((item) => item.auditor_nome)
+    .sort((a, b) => a.transportadora.localeCompare(b.transportadora, 'pt-BR')), [carteiras]);
+  const atribuirNomeACarteira = async (nomeFatura) => {
+    const carteira = carteirasComAuditor.find((item) => item.transportadora === escolhaCarteira[nomeFatura]);
+    if (!carteira) return;
+    setAtribuindoNome(nomeFatura);
+    setErroAtribuicao('');
+    try {
+      const existentes = await carregarVinculosTransportadoras();
+      await salvarVinculosTransportadoras([...(existentes || []), { nomeCte: nomeFatura, nomeTabela: carteira.transportadora, origem: 'auditoria-carteira' }]);
+      setMapaVinculos(criarMapaVinculosTransportadoras([...(existentes || []), { nomeCte: nomeFatura, nomeTabela: carteira.transportadora }]));
+      const ids = state.faturas.filter((f) => !f.auditor_nome && (f.transportadora || '(sem nome)') === nomeFatura).map((f) => f.id);
+      const resultado = await atribuirAuditorEmLote(state, ids, {
+        auditorNome: carteira.auditor_nome, auditorEmail: carteira.auditor_email || '',
+        descricao: `Nome "${nomeFatura}" vinculado a carteira ${carteira.transportadora} (${carteira.auditor_nome}).`,
+        usuarioNome: carregarSessao()?.nome || 'Gestao',
+      });
+      onState(resultado.state);
+      setResultadoSincronizacao({ corrigidas: resultado.atualizadas, aindaSemCarteira: resultado.state.faturas.filter((f) => !f.auditor_nome).length });
+    } catch (error) {
+      setErroAtribuicao(error.message || 'Erro ao vincular a carteira.');
+    } finally {
+      setAtribuindoNome('');
+    }
+  };
   const [sincronizandoAuditores, setSincronizandoAuditores] = useState(false);
   const [resultadoSincronizacao, setResultadoSincronizacao] = useState(null);
   const sincronizarFaturasSemAuditor = async () => {
@@ -6362,8 +8820,7 @@ function Gestao({ state, onState }) {
       const resolverAuditor = (fatura) => {
         const raizFatura = obterRaizCnpj(fatura.cnpj_transportadora);
         if (raizCnpjValida(raizFatura) && mapaAuditorPorRaizCnpj.has(raizFatura)) return mapaAuditorPorRaizCnpj.get(raizFatura);
-        const chave = normalizarNomeTransportadora(resolverNomeTransportadora(fatura.transportadora));
-        return mapaAuditorPorCarteira.get(chave) || null;
+        return auditorPorNomeTransportadora(fatura.transportadora, mapaAuditorPorCarteira);
       };
       const pendentes = state.faturas.filter((fatura) => !fatura.auditor_nome && resolverAuditor(fatura));
       let estadoAtual = state;
@@ -6485,10 +8942,44 @@ function Gestao({ state, onState }) {
     <>
       <AmdProcessingOverlay ativo={salvandoAtribuicao} progresso={{}} mensagemRodape="Gravando a atribuição de auditor." />
       <div className="summary-strip">
-        <Card label="Auditores ativos" value={new Set(carteiras.filter((item) => item.auditor_nome).map((item) => item.auditor_nome)).size} />
-        <Card label="Transportadoras" value={carteiras.length} />
-        <Card label="Sem responsavel" value={carteiras.filter((item) => !item.auditor_nome).length} color="#9b1111" />
-        <Card label="Faturas vencidas" value={carteiras.reduce((total, item) => total + item.vencidas, 0)} color="#9b1111" />
+        <Card
+          label="Auditores ativos"
+          value={new Set(carteiras.filter((item) => item.auditor_nome).map((item) => item.auditor_nome)).size}
+          ativo={visao === 'auditor' && !filtroAuditor && !filtroVencimento && !filtroBusca}
+          titulo="Ver a carteira por auditor"
+          onClick={() => { setVisao('auditor'); setFiltroBusca(''); setFiltroAuditor(''); setFiltroVencimento(''); }}
+        />
+        <Card
+          label="Transportadoras"
+          value={carteiras.length}
+          ativo={visao === 'transportadora' && !filtroAuditor && !filtroVencimento && !filtroBusca}
+          titulo="Mostrar todas as transportadoras (limpa os filtros)"
+          onClick={() => { setVisao('transportadora'); setFiltroBusca(''); setFiltroAuditor(''); setFiltroVencimento(''); }}
+        />
+        <Card
+          label="Transportadoras sem auditor"
+          value={carteiras.filter((item) => !item.auditor_nome).length}
+          color="#9b1111"
+          ativo={filtroAuditor === 'SEM_AUDITOR'}
+          titulo="Mostrar só as transportadoras sem auditor"
+          onClick={() => { setVisao('transportadora'); setFiltroBusca(''); setFiltroAuditor((atual) => (atual === 'SEM_AUDITOR' ? '' : 'SEM_AUDITOR')); }}
+        />
+        <Card
+          label="Faturas vencidas"
+          value={carteiras.reduce((total, item) => total + item.vencidas, 0)}
+          color="#9b1111"
+          ativo={filtroVencimento === 'vencida'}
+          titulo="Mostrar só as transportadoras com fatura vencida"
+          onClick={() => { setVisao('transportadora'); setFiltroVencimento((atual) => (atual === 'vencida' ? '' : 'vencida')); }}
+        />
+        <Card
+          label="Faturas sem auditor"
+          value={semAuditorPorNome.reduce((total, linha) => total + linha.abertas, 0)}
+          detail={`em aberto, ${semAuditorPorNome.filter((linha) => linha.abertas > 0).length} nome(s) na fatura · ${semAuditorPorNome.reduce((total, linha) => total + linha.total, 0)} no total`}
+          color="#b45309"
+          titulo="Ir para a lista de faturas sem auditor (nomes que nao casam com a carteira)"
+          onClick={() => refListaSemAuditor.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+        />
       </div>
       <div className="table-card" style={{ marginTop: 12 }}>
         <div className="panel-title audit-table-title">Sincronizar faturas sem auditor</div>
@@ -6508,6 +8999,47 @@ function Gestao({ state, onState }) {
           </p>
         )}
         {erroAtribuicao && <p className="error-text">{erroAtribuicao}</p>}
+        {semAuditorPorNome.length > 0 && (
+          <div ref={refListaSemAuditor} style={{ marginTop: 12, scrollMarginTop: 80 }}>
+            <strong>Faturas sem auditor, por nome da transportadora na fatura</strong>
+            <p style={{ margin: '4px 0 8px', color: '#475569' }}>Mostra o nome exatamente como veio na fatura. Nomes com sufixo (ex.: “| SPO”) ou diferentes do cadastro são os que a sincronização não acha. As primeiras 40, das que têm mais faturas em aberto.</p>
+            <div className="sim-analise-tabela-wrap">
+              <table className="sim-analise-tabela">
+                <thead><tr><th>Nome na fatura</th><th>CNPJ (fatura)</th><th>Em aberto</th><th>Total sem auditor</th><th>Carteira encontrada</th><th>Escolher a carteira certa</th></tr></thead>
+                <tbody>
+                  {semAuditorPorNome.slice(0, 40).map((linha) => {
+                    const chaveNome = normalizarNomeTransportadora(resolverNomeTransportadora(linha.nome));
+                    const carteiraExata = mapaCarteirasExistentes.get(chaveNome);
+                    return (
+                      <tr key={linha.nome}>
+                        <td>{linha.nome}</td>
+                        <td>{linha.cnpj || <span style={{ color: '#9b1111' }}>sem CNPJ</span>}</td>
+                        <td style={{ fontWeight: 700 }}>{linha.abertas}</td>
+                        <td>{linha.total}</td>
+                        <td>{carteiraExata ? (carteiraExata.auditor_nome ? <>{carteiraExata.auditor_nome} <span style={{ color: '#b45309' }}>(clique em Sincronizar)</span></> : <span style={{ color: '#9b1111' }}>carteira existe, sem auditor</span>) : <span style={{ color: '#9b1111' }}>nenhuma carteira com esse nome</span>}</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <SelectBuscavel
+                              value={escolhaCarteira[linha.nome] || ''}
+                              onChange={(valor) => setEscolhaCarteira((atual) => ({ ...atual, [linha.nome]: valor }))}
+                              opcoes={carteirasComAuditor.map((c) => ({ value: c.transportadora, label: `${c.transportadora} — ${c.auditor_nome}` }))}
+                              placeholder="Digite parte do nome…"
+                              style={{ width: 280 }}
+                            />
+                            <button type="button" disabled={!escolhaCarteira[linha.nome] || Boolean(atribuindoNome)} onClick={() => atribuirNomeACarteira(linha.nome)}>
+                              {atribuindoNome === linha.nome ? 'Aplicando...' : 'Vincular'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {semAuditorPorNome.length > 40 && <p style={{ color: '#64748b' }}>+ {semAuditorPorNome.length - 40} nome(s) na fila.</p>}
+          </div>
+        )}
       </div>
       {porAuditor.size > 0 && (
         <div className="table-card">
@@ -6711,12 +9243,12 @@ function Gestao({ state, onState }) {
                   <div className="form-grid three" style={{ marginTop: 10 }}>
                     <label className="field">
                       Transportadora
-                      <select value={transportadoraParaAdicionar} onChange={(e) => setTransportadoraParaAdicionar(e.target.value)}>
-                        <option value="">Selecione uma transportadora</option>
-                        {disponiveis.map((item) => (
-                          <option key={item.transportadora} value={item.transportadora}>{item.transportadora}{item.auditor_nome ? ` (atual: ${item.auditor_nome})` : ''}</option>
-                        ))}
-                      </select>
+                      <SelectBuscavel
+                        value={transportadoraParaAdicionar}
+                        onChange={setTransportadoraParaAdicionar}
+                        opcoes={disponiveis.map((item) => ({ value: item.transportadora, label: `${item.transportadora}${item.auditor_nome ? ` (atual: ${item.auditor_nome})` : ''}` }))}
+                        placeholder="Digite parte do nome da transportadora…"
+                      />
                     </label>
                     <div className="audit-form-actions">
                       <button className="btn-secondary" onClick={() => setAdicionandoParaAuditor(null)}>Cancelar</button>
@@ -6814,18 +9346,225 @@ function Gestao({ state, onState }) {
 
 // CT-es de uma fatura ja cruzados com a base auditada (rota, peso, NF, calculo AMD).
 async function carregarCtesFaturaParaAprovacao(fatura) {
-  const lista = deduplicarDetalhesFatura((await carregarDetalhesFaturaSupabase(fatura.id)) || []);
-  const referencia = await buscarReferenciaCtes(lista.flatMap((item) => [item.chave_cte, item.numero_cte]));
-  return lista.map((item) => mesclarDetalheComReferenciaAuditoria(item, referencia));
+  return (await carregarDetalhesExatosFaturas([fatura.id])).get(fatura.id) || [];
 }
 
 // Fila de faturas onde a auditoria calculou cobranca a maior (desconto a
 // aplicar) e o auditor respondeu se sera descontado — a gestao (eu/Carol)
 // decide: aprovar com desconto, aprovar sem desconto (o adicional vira saldo
 // autorizado), autorizar e mandar pra Suprimentos ajustar a tabela, ou recusar.
+
+// Botao do laudo que leva a transportadora ao portal de comprovantes de entrega.
+const botaoPortalEntrega = (url, rotulo = 'Responder e enviar comprovantes de entrega') => (url
+  ? `<p style="margin:10px 0 0"><a href="${escapeHtmlAuditoria(url)}" target="_blank" rel="noopener" style="display:inline-block;padding:10px 16px;background:#b91c1c;color:#fff;border-radius:8px;font-weight:700;text-decoration:none;font-size:13px">${escapeHtmlAuditoria(rotulo)}</a></p>`
+  : '');
+
+const ROTULO_RESPOSTA_ENTREGA = { ENTREGUE: 'Entregue (comprovante)', NAO_ENTREGUE: 'Nao entregue / devolucao', EM_ANALISE: 'Em analise' };
+
+// Respostas da transportadora (portal de entrega): o auditor confere os comprovantes e
+// aprova (CT-e passa a contar como entregue) ou rejeita (transportadora reenvia).
+function RespostasEntregaFatura({ faturaId, usuarioNome, aoValidar }) {
+  const [respostas, setRespostas] = useState(null);
+  const [erro, setErro] = useState('');
+  const [processando, setProcessando] = useState('');
+  const carregar = async () => setRespostas(await carregarRespostasEntregaFatura(faturaId));
+  useEffect(() => { carregar(); }, [faturaId]);
+
+  const validar = async (resposta, aprovar) => {
+    let observacao = '';
+    if (!aprovar) {
+      observacao = window.prompt('Motivo da rejeicao (a transportadora vera ao reenviar):') || '';
+      if (!observacao.trim()) return;
+    }
+    setProcessando(resposta.id);
+    setErro('');
+    try {
+      await validarRespostaEntrega({ id: resposta.id, aprovar, observacao, usuarioNome });
+      await carregar();
+      aoValidar?.();
+    } catch (error) {
+      setErro(error.message || String(error));
+    } finally {
+      setProcessando('');
+    }
+  };
+
+  if (!respostas?.length) return null;
+  return (
+    <div className="hint-box compact" style={{ marginBottom: 10 }}>
+      <strong>Respostas da transportadora sobre entregas ({respostas.length})</strong>
+      {erro && <div className="error-text">{erro}</div>}
+      <div className="sim-analise-tabela-wrap" style={{ maxHeight: 280, overflow: 'auto', marginTop: 6 }}>
+        <table className="sim-analise-tabela">
+          <thead><tr><th>CT-e</th><th>Resposta</th><th>Justificativa</th><th>Comprovantes</th><th>Enviado por</th><th>Status</th><th /></tr></thead>
+          <tbody>
+            {respostas.map((r) => (
+              <tr key={r.id}>
+                <td>{r.numero_cte || String(r.chave).slice(-9)}</td>
+                <td>{ROTULO_RESPOSTA_ENTREGA[r.resposta] || r.resposta}</td>
+                <td style={{ fontSize: 12, maxWidth: 280 }}>{r.justificativa || '-'}</td>
+                <td>{(r.anexos || []).length ? (r.anexos || []).map((a) => <div key={a.path}><a href={urlAnexoEntrega(a.path)} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>📎 {a.nome}</a></div>) : '-'}</td>
+                <td style={{ fontSize: 12 }}>{r.respondido_por || '-'}<br />{r.respondido_em ? new Date(r.respondido_em).toLocaleString('pt-BR') : ''}</td>
+                <td>{r.status_validacao === 'APROVADO' ? <strong style={{ color: '#14733b' }}>Aprovada</strong> : r.status_validacao === 'REJEITADO' ? <strong style={{ color: '#9b1111' }}>Rejeitada</strong> : 'Aguardando'}{r.observacao_validacao ? <div style={{ fontSize: 11 }}>{r.observacao_validacao}</div> : null}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  {r.status_validacao === 'PENDENTE' && (
+                    <>
+                      <button type="button" className="btn-primary audit-small-button" disabled={processando === r.id} onClick={() => validar(r, true)} title={r.resposta === 'ENTREGUE' ? 'CT-e passa a contar como entregue' : 'Registra a resposta como conferida'}>Aprovar</button>{' '}
+                      <button type="button" className="btn-secondary audit-small-button" disabled={processando === r.id} onClick={() => validar(r, false)}>Rejeitar</button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// Respostas da transportadora no portal "Confirmar fatura": por CT-e com cobranca acima,
+// concordo (com o desconto que ela reconhece) ou nao concordo (com motivo). A auditoria decide CT-e a CT-e:
+// aceitar, aceitar com ajuste (meio termo: desconto acordado) ou rejeitar; tambem em lote pelos selecionados.
+function RespostasDivergenciaFatura({ faturaId, usuarioNome, aoMudarConfirmacao, destaque = false }) {
+  const [linhas, setLinhas] = useState(null);
+  const [erro, setErro] = useState('');
+  const [processando, setProcessando] = useState('');
+  const [selecionados, setSelecionados] = useState(() => new Set());
+  const carregar = async () => { setLinhas(await carregarDivergenciasFatura(faturaId)); setSelecionados(new Set()); };
+  useEffect(() => { carregar(); }, [faturaId]);
+  const pendente = (r) => Boolean(r.resposta) && (r.status_validacao || 'PENDENTE') === 'PENDENTE';
+  // Roda a decisao nas linhas, uma a uma. Devolve o ultimo status da confirmacao, ou undefined se falhou.
+  const executar = async (chave, lista, fn) => {
+    setProcessando(chave);
+    setErro('');
+    try {
+      let novoStatus = null;
+      for (const linha of lista) {
+        // eslint-disable-next-line no-await-in-loop
+        novoStatus = await fn(linha);
+      }
+      await carregar();
+      return novoStatus;
+    } catch (error) {
+      setErro(error.message || String(error));
+      await carregar();
+      return undefined;
+    } finally {
+      setProcessando('');
+    }
+  };
+  const aceitar = async (lista) => {
+    const novoStatus = await executar(lista.length === 1 ? lista[0].id : 'lote', lista, (linha) => validarRespostaDivergencia({ linha, aprovar: true, usuarioNome }));
+    if (novoStatus !== undefined) aoMudarConfirmacao?.(novoStatus);
+  };
+  const rejeitar = async (lista) => {
+    const observacao = (window.prompt(`Motivo da rejeição de ${lista.length} CT-e(s) (a transportadora verá ao responder de novo):`) || '').trim();
+    if (!observacao) return;
+    const novoStatus = await executar(lista.length === 1 ? lista[0].id : 'lote', lista, (linha) => validarRespostaDivergencia({ linha, aprovar: false, observacao, usuarioNome }));
+    if (novoStatus !== undefined) aoMudarConfirmacao?.('CONTESTADO');
+  };
+  const aceitarComAjuste = async (linha) => {
+    const sugestao = linha.resposta === 'CONCORDO' ? Number(linha.valor_desconto || 0) : Number(linha.diferenca || 0);
+    const texto = window.prompt(
+      `CT-e ${linha.numero_cte || linha.chave}: cobrança acima de ${dinheiro(linha.diferenca)}.\nO fornecedor ${linha.resposta === 'CONCORDO' ? `reconheceu ${dinheiro(linha.valor_desconto)}` : 'não concordou'}.\n\nDesconto acordado neste CT-e (R$):`,
+      sugestao.toFixed(2).replace('.', ','),
+    );
+    if (texto == null) return;
+    const limpo = String(texto).trim();
+    const valor = Number(limpo.includes(',') ? limpo.replace(/\./g, '').replace(',', '.') : limpo);
+    if (!limpo || !Number.isFinite(valor) || valor < 0) { setErro('Valor de desconto inválido.'); return; }
+    if (valor > Number(linha.diferenca || 0) + 0.005) { setErro(`O desconto acordado (${dinheiro(valor)}) não pode passar da cobrança acima (${dinheiro(linha.diferenca)}).`); return; }
+    const observacao = (window.prompt('Observação do acordo (opcional):') || '').trim();
+    const novoStatus = await executar(linha.id, [linha], (l) => validarRespostaDivergencia({ linha: l, aprovar: true, descontoAcordado: valor, observacao, usuarioNome }));
+    if (novoStatus !== undefined) aoMudarConfirmacao?.(novoStatus);
+  };
+  if (!linhas || !linhas.length) return null;
+  const respondidas = linhas.filter((r) => r.resposta);
+  const pendentes = respondidas.filter(pendente);
+  const selecionadasPendentes = pendentes.filter((r) => selecionados.has(r.id));
+  const concordou = respondidas.filter((r) => r.resposta === 'CONCORDO').length;
+  const totalReconhecido = respondidas.filter((r) => r.resposta === 'CONCORDO').reduce((acc, r) => acc + Number(r.valor_desconto || 0), 0);
+  const totalAceito = respondidas.filter((r) => r.status_validacao === 'ACEITO').reduce((acc, r) => acc + descontoValidoDivergencia(r), 0);
+  const alternar = (id) => setSelecionados((atual) => { const n = new Set(atual); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const todosMarcados = pendentes.length > 0 && pendentes.every((r) => selecionados.has(r.id));
+  const ocupado = Boolean(processando);
+  return (
+    <div className="hint-box compact" style={{ marginBottom: 10, ...(destaque && pendentes.length ? { borderColor: '#fdba74', background: '#fff7ed' } : {}) }}>
+      <strong>Devolutiva do fornecedor por CT-e — {respondidas.length} de {linhas.length} CT-e(s) com cobrança acima respondidos</strong>
+      <div style={{ fontSize: 12, marginTop: 4 }}>
+        {respondidas.length
+          ? (
+            <>
+              Concordou em {concordou}, não concordou em {respondidas.length - concordou}. Desconto reconhecido pelo fornecedor: <strong>{dinheiro(totalReconhecido)}</strong>. Desconto aceito pela auditoria até agora: <strong>{dinheiro(totalAceito)}</strong>.
+              {pendentes.length ? <strong style={{ color: '#c2410c' }}> {pendentes.length} resposta(s) aguardando sua validação.</strong> : null}
+            </>
+          )
+          : 'Laudo com estes CT-es enviado ao fornecedor; nenhuma resposta por CT-e ainda.'}
+      </div>
+      {pendentes.length > 0 && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+          <button type="button" className="btn-primary audit-small-button" disabled={ocupado || !selecionadasPendentes.length} onClick={() => aceitar(selecionadasPendentes)}>Aceitar selecionadas ({selecionadasPendentes.length})</button>
+          <button type="button" className="btn-secondary audit-small-button" disabled={ocupado || !selecionadasPendentes.length} onClick={() => rejeitar(selecionadasPendentes)}>Rejeitar selecionadas ({selecionadasPendentes.length})</button>
+          <button type="button" className="btn-secondary audit-small-button" disabled={ocupado} onClick={() => { if (window.confirm(`Aceitar as ${pendentes.length} resposta(s) pendente(s) como o fornecedor respondeu?`)) aceitar(pendentes); }}>Aceitar todas pendentes</button>
+        </div>
+      )}
+      {erro && <div className="error-text">{erro}</div>}
+      {respondidas.length > 0 && (
+        <div className="sim-analise-tabela-wrap" style={{ maxHeight: 360, overflow: 'auto', marginTop: 6 }}>
+          <table className="sim-analise-tabela">
+            <thead>
+              <tr>
+                <th>{pendentes.length > 0 && <input type="checkbox" checked={todosMarcados} onChange={() => setSelecionados(todosMarcados ? new Set() : new Set(pendentes.map((r) => r.id)))} title="Marcar todas as pendentes" />}</th>
+                <th>CT-e</th><th>Cobrado</th><th>Calculado</th><th>Cobrança acima</th><th>Resposta</th><th>Desconto do fornecedor</th><th>Motivo / justificativa</th><th>Enviado por</th><th>Auditoria</th><th>Desconto aceito</th><th />
+              </tr>
+            </thead>
+            <tbody>
+              {respondidas.map((r) => (
+                <tr key={r.id} style={pendente(r) ? { background: '#fffbeb' } : undefined}>
+                  <td>{pendente(r) && <input type="checkbox" checked={selecionados.has(r.id)} onChange={() => alternar(r.id)} />}</td>
+                  <td>{r.numero_cte || String(r.chave).slice(-9)}</td>
+                  <td>{dinheiro(r.valor_cobrado)}</td>
+                  <td>{dinheiro(r.valor_calculado)}</td>
+                  <td>{dinheiro(r.diferenca)}</td>
+                  <td>{r.resposta === 'CONCORDO' ? <strong style={{ color: '#14733b' }}>Concorda</strong> : <strong style={{ color: '#9b1111' }}>Não concorda</strong>}</td>
+                  <td>{r.resposta === 'CONCORDO' ? dinheiro(r.valor_desconto) : '-'}</td>
+                  <td style={{ fontSize: 12, maxWidth: 280, whiteSpace: 'pre-wrap' }}>{r.justificativa || '-'}</td>
+                  <td style={{ fontSize: 12 }}>{r.respondido_por || '-'}<br />{r.respondido_em ? new Date(r.respondido_em).toLocaleString('pt-BR') : ''}</td>
+                  <td>
+                    {r.status_validacao === 'ACEITO'
+                      ? <strong style={{ color: '#14733b' }}>{r.desconto_acordado != null ? 'Aceita c/ ajuste' : 'Aceita'}</strong>
+                      : r.status_validacao === 'REJEITADO'
+                        ? <strong style={{ color: '#9b1111' }}>Rejeitada</strong>
+                        : <span style={{ color: '#c2410c', fontWeight: 600 }}>Aguardando você</span>}
+                    {r.validado_por ? <div style={{ fontSize: 11 }}>{r.validado_por}</div> : null}
+                    {r.observacao_validacao ? <div style={{ fontSize: 11 }}>{r.observacao_validacao}</div> : null}
+                  </td>
+                  <td>{r.status_validacao === 'ACEITO' ? dinheiro(descontoValidoDivergencia(r)) : '-'}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    {pendente(r) && (
+                      <>
+                        <button type="button" className="btn-primary audit-small-button" disabled={ocupado} onClick={() => aceitar([r])} title="Aceita como o fornecedor respondeu">Aceitar</button>{' '}
+                        <button type="button" className="btn-secondary audit-small-button" disabled={ocupado} onClick={() => aceitarComAjuste(r)} title="Meio termo: aceita com outro valor de desconto neste CT-e">Aceitar c/ ajuste</button>{' '}
+                        <button type="button" className="btn-secondary audit-small-button" disabled={ocupado} onClick={() => rejeitar([r])} title="Devolve ao fornecedor para responder de novo">Rejeitar</button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const DECISOES_GESTAO = {
   APROVACAO_GESTAO_CONFIRMOU_DESCONTO: 'Aprovada COM desconto',
   APROVACAO_GESTAO_SEM_DESCONTO: 'Aprovada SEM desconto',
+  APROVACAO_GESTAO_LIBEROU_SEM_DIFERENCA: 'Liberada — sem diferenca',
+  APROVACAO_GESTAO_LIBEROU_AUDITORIA_FUTURA: 'Liberada — auditoria futura',
   APROVACAO_GESTAO_AUTORIZOU_E_ENVIOU_SUPRIMENTOS: 'Enviada p/ Suprimentos',
   APROVACAO_GESTAO_RECUSOU: 'Recusada',
 };
@@ -6840,10 +9579,25 @@ function HistoricoAprovacaoGestao({ state }) {
   const [de, setDe] = useState('');
   const [ate, setAte] = useState('');
   const [busca, setBusca] = useState('');
+  const [doBanco, setDoBanco] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [erroCarga, setErroCarga] = useState('');
+
+  useEffect(() => {
+    let cancelado = false;
+    listarDecisoesGestao(Object.keys(DECISOES_GESTAO))
+      .then((linhas) => { if (!cancelado) setDoBanco(linhas); })
+      .catch((error) => { if (!cancelado) setErroCarga(error.message || String(error)); })
+      .finally(() => { if (!cancelado) setCarregando(false); });
+    return () => { cancelado = true; };
+  }, []);
 
   const registros = useMemo(() => {
     const faturas = new Map((state.faturas || []).map((f) => [f.id, f]));
-    return (state.historico || [])
+    // Junta o banco com o state (decisoes recem-tomadas nesta sessao), sem duplicar.
+    const porId = new Map();
+    [...(doBanco || []), ...(state.historico || [])].forEach((h) => { if (h?.id != null && !porId.has(h.id)) porId.set(h.id, h); });
+    return [...porId.values()]
       .filter((h) => DECISOES_GESTAO[h.acao])
       .map((h) => {
         const fatura = faturas.get(h.fatura_id) || {};
@@ -6853,7 +9607,7 @@ function HistoricoAprovacaoGestao({ state }) {
           data: h.created_at || '',
           decisao: h.acao,
           quem: h.usuario_nome || '-',
-          valor: achou ? Number(achou[1].replace(/\./g, '').replace(',', '.')) : null,
+          valor: h.metadata?.desconto_aprovado ?? (achou ? Number(achou[1].replace(/\./g, '').replace(',', '.')) : null),
           descricao: h.descricao || '',
           numero: fatura.numero_fatura || '-',
           transportadora: fatura.transportadora || '-',
@@ -6861,7 +9615,7 @@ function HistoricoAprovacaoGestao({ state }) {
         };
       })
       .sort((a, b) => String(b.data).localeCompare(String(a.data)));
-  }, [state.historico, state.faturas]);
+  }, [doBanco, state.historico, state.faturas]);
 
   const unicos = (campo) => [...new Set(registros.map((r) => r[campo]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const filtrados = useMemo(() => {
@@ -6895,6 +9649,7 @@ function HistoricoAprovacaoGestao({ state }) {
         <Card label="Decisoes" value={filtrados.length} color="#9153F0" />
         <Card label="Aprovado c/ desconto" value={dinheiro(somaPor('APROVACAO_GESTAO_CONFIRMOU_DESCONTO'))} color="#14733b" />
         <Card label="Aprovado s/ desconto (autorizado)" value={dinheiro(somaPor('APROVACAO_GESTAO_SEM_DESCONTO'))} color="#9b1111" />
+        <Card label="Liberado p/ auditoria futura" value={dinheiro(somaPor('APROVACAO_GESTAO_LIBEROU_AUDITORIA_FUTURA'))} color="#7c3aed" />
         <Card label="Enviado p/ Suprimentos" value={dinheiro(somaPor('APROVACAO_GESTAO_AUTORIZOU_E_ENVIOU_SUPRIMENTOS'))} color="#b45309" />
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', margin: '10px 0' }}>
@@ -6911,7 +9666,8 @@ function HistoricoAprovacaoGestao({ state }) {
         <table className="sim-analise-tabela">
           <thead><tr><th>Data</th><th>Fatura</th><th>Transportadora</th><th>Solicitante</th><th>Decisao</th><th>Valor</th><th>Decidido por</th><th>Justificativa / detalhe</th></tr></thead>
           <tbody>
-            {!filtrados.length && <tr><td colSpan={8}>Nenhuma decisao encontrada.</td></tr>}
+            {erroCarga && <tr><td colSpan={8} className="error-text">{erroCarga}</td></tr>}
+            {!filtrados.length && <tr><td colSpan={8}>{carregando ? 'Carregando decisoes...' : 'Nenhuma decisao encontrada.'}</td></tr>}
             {filtrados.map((r) => (
               <tr key={r.id}>
                 <td style={{ whiteSpace: 'nowrap' }}>{r.data ? new Date(r.data).toLocaleString('pt-BR') : '-'}</td>
@@ -6946,6 +9702,7 @@ function AprovacaoGestao({ state, onState }) {
   const [filtroTransportadora, setFiltroTransportadora] = useState('');
   const [filtroSolicitante, setFiltroSolicitante] = useState('');
   const [filtroBusca, setFiltroBusca] = useState('');
+  const [filtroOrigem, setFiltroOrigem] = useState('');
 
   const pendentesTodas = useMemo(() => (
     (state.faturas || [])
@@ -6957,17 +9714,71 @@ function AprovacaoGestao({ state, onState }) {
   const opcoesTransportadora = useMemo(() => [...new Set(pendentesTodas.map((item) => item.transportadora).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [pendentesTodas]);
   const opcoesSolicitante = useMemo(() => [...new Set(pendentesTodas.map(nomeSolicitante))].sort((a, b) => a.localeCompare(b)), [pendentesTodas]);
 
+  // O historico carregado na tela tem so os 1000 eventos mais recentes; os envios
+  // antigos caem fora e a resposta do auditor sumia. Busca direto os envios das pendentes.
+  const [enviosGestao, setEnviosGestao] = useState({});
+  const chavePendentes = pendentesTodas.map((item) => item.id).join(',');
+  useEffect(() => {
+    const ids = chavePendentes ? chavePendentes.split(',') : [];
+    if (!ids.length) return undefined;
+    let cancelado = false;
+    (async () => {
+      try {
+        const client = getSupabaseClient();
+        const mapa = {};
+        for (let i = 0; i < ids.length; i += 100) {
+          const { data } = await client.from('auditoria_fatura_historico')
+            .select('fatura_id, descricao, usuario_nome, created_at')
+            .eq('status_novo', 'AGUARDANDO_APROVACAO_GESTAO')
+            .in('fatura_id', ids.slice(i, i + 100))
+            .order('created_at', { ascending: false });
+          (data || []).forEach((h) => { if (!mapa[h.fatura_id]) mapa[h.fatura_id] = h; });
+        }
+        if (!cancelado) setEnviosGestao(mapa);
+      } catch {
+        // Sem a consulta direta, cai no historico ja carregado em state.
+      }
+    })();
+    return () => { cancelado = true; };
+  }, [chavePendentes]);
+
+  const respostaAuditor = (fatura) => {
+    // A coluna observacao_aprovacao nao existe na tabela faturas (o upsert a descarta),
+    // entao a resposta do auditor tambem e lida do evento de envio no historico.
+    const envio = enviosGestao[fatura.id] || (state.historico || []).find((h) => h.fatura_id === fatura.id && h.status_novo === 'AGUARDANDO_APROVACAO_GESTAO');
+    const doHistorico = envio ? String(envio.descricao || '').replace(/^.*?(?:cobranca a maior|valor a descontar) de R\$[\s ]*[\d.]+,\d{2}\.\s*/i, '') : '';
+    const texto = fatura.observacao_aprovacao || doHistorico;
+    const sim = texto.includes('[DESCONTO: SIM]');
+    const nao = texto.includes('[DESCONTO: NAO]');
+    const robo = /\[VIA ROBO\]/.test(String(envio?.descricao || '')) || /\[VIA ROBO\]/.test(texto);
+    return { sim, nao, robo, texto: texto.replace(/\[DESCONTO: (SIM|NAO)\]\s*/, ''), quem: envio?.usuario_nome || '' };
+  };
+
   // Filtros dinamicos: transportadora, solicitante (auditor) e busca livre por fatura.
   const pendentes = useMemo(() => {
     const busca = filtroBusca.trim().toLowerCase();
     return pendentesTodas.filter((item) => (
       (!filtroTransportadora || item.transportadora === filtroTransportadora)
       && (!filtroSolicitante || nomeSolicitante(item) === filtroSolicitante)
+      && (!filtroOrigem || (respostaAuditor(item).robo ? 'ROBO' : 'MANUAL') === filtroOrigem)
       && (!busca || [item.numero_fatura, item.transportadora, item.auditor_nome].some((v) => String(v || '').toLowerCase().includes(busca)))
     ));
-  }, [pendentesTodas, filtroTransportadora, filtroSolicitante, filtroBusca]);
+    // respostaAuditor depende de enviosGestao e do historico.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendentesTodas, filtroTransportadora, filtroSolicitante, filtroOrigem, filtroBusca, enviosGestao, state.historico]);
+  const qtdRobo = pendentesTodas.filter((item) => respostaAuditor(item).robo).length;
 
-  const valorPendente = (item) => Number(item.desconto_pendente_valor || item.diferenca || 0);
+  const diferencaAtual = (item) => {
+    const ctes = ctesPorFatura[item.id]?.lista;
+    if (!ctes) return Number(item.desconto_pendente_valor || item.auditoria_total_descontar || 0);
+    const resumo = resumirDetalhesAuditoria(ctes, carregarToleranciaAuditoria());
+    return descontoConformeEscolha(resumo.cobrancaAcima, resumo.cobrancaAbaixo, faturaConsideraMenor(item));
+  };
+  const valorPendente = (item) => {
+    const diferenca = diferencaAtual(item);
+    const proposto = Number(item.desconto_pendente_valor);
+    return proposto > 0 && proposto <= diferenca + 0.01 ? proposto : diferenca;
+  };
   const escolhidas = pendentes.filter((item) => selecionadas.includes(item.id));
   const todasMarcadas = pendentes.length > 0 && escolhidas.length === pendentes.length;
 
@@ -6983,6 +9794,41 @@ function AprovacaoGestao({ state, onState }) {
       return null;
     }
   };
+
+  // Preenche os valores visiveis da fila com o mesmo pipeline exato usado na
+  // decisao. O valor salvo fica apenas como placeholder durante a leitura.
+  const idsPendentesSemResumo = pendentes.filter((item) => !ctesPorFatura[item.id]?.lista && !ctesPorFatura[item.id]?.carregando && !ctesPorFatura[item.id]?.erro).map((item) => item.id).join('|');
+  useEffect(() => {
+    if (!idsPendentesSemResumo) return;
+    const ids = idsPendentesSemResumo.split('|');
+    setCtesPorFatura((prev) => {
+      const next = { ...prev };
+      ids.forEach((id) => { next[id] = { ...(next[id] || {}), carregando: true }; });
+      return next;
+    });
+    // Sem guarda de "cancelado": marcar como carregando muda a chave do efeito e
+    // dispararia o cleanup, descartando o resultado e deixando os CT-es presos em
+    // "Carregando". Em lotes pequenos, pra o detalhe aparecer logo e nao esperar a fila toda.
+    (async () => {
+      for (let i = 0; i < ids.length; i += 8) {
+        const lote = ids.slice(i, i + 8);
+        try {
+          const mapa = await carregarDetalhesExatosFaturas(lote);
+          setCtesPorFatura((prev) => {
+            const next = { ...prev };
+            lote.forEach((id) => { next[id] = { lista: mapa.get(id) || [] }; });
+            return next;
+          });
+        } catch (error) {
+          setCtesPorFatura((prev) => {
+            const next = { ...prev };
+            lote.forEach((id) => { next[id] = { erro: error.message || String(error) }; });
+            return next;
+          });
+        }
+      }
+    })();
+  }, [idsPendentesSemResumo]);
 
   const alternarExpansao = (fatura) => {
     setExpandidas((prev) => ({ ...prev, [fatura.id]: !prev[fatura.id] }));
@@ -7016,12 +9862,21 @@ function AprovacaoGestao({ state, onState }) {
   const abrirDecisao = (tipo) => {
     if (!escolhidas.length) return;
     escolhidas.forEach((fatura) => { carregarCtes(fatura); });
-    setDecisao({ tipo, justificativa: '', tipoAjuste: TIPOS_AJUSTE_TABELA[0].valor, erro: '' });
+    const descontos = tipo === 'COM_DESCONTO'
+      ? Object.fromEntries(escolhidas.map((fatura) => [fatura.id, Number(valorPendente(fatura) || 0).toFixed(2)]))
+      : {};
+    const prazoPadrao = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const demandaIds = tipo === 'AUDITORIA_FUTURA'
+      ? Object.fromEntries(escolhidas.map((fatura) => [fatura.id, crypto.randomUUID()]))
+      : {};
+    setDecisao({ tipo, justificativa: '', tipoAjuste: TIPOS_AJUSTE_TABELA[0].valor, descontos, prazoAuditoria: prazoPadrao, demandaIds, erro: '' });
   };
 
   const TITULOS_DECISAO = {
+    LIBERAR: 'Aprovar e liberar para pagamento (sem diferenca)',
     COM_DESCONTO: 'Aprovar COM desconto',
     SEM_DESCONTO: 'Aprovar SEM desconto (autorizar o adicional)',
+    AUDITORIA_FUTURA: 'Liberar pagamento e auditar depois',
     SUPRIMENTOS: 'Autorizar e enviar para Suprimentos',
     RECUSAR: 'Recusar (devolver para a auditoria)',
   };
@@ -7029,29 +9884,133 @@ function AprovacaoGestao({ state, onState }) {
   const confirmarDecisao = async () => {
     const { tipo, justificativa, tipoAjuste } = decisao;
     const texto = String(justificativa || '').trim();
+    if (tipo === 'COM_DESCONTO') {
+      const invalida = escolhidas.find((fatura) => {
+        const desconto = Number(decisao.descontos?.[fatura.id]);
+        const diferenca = Number(diferencaAtual(fatura) || 0);
+        return !Number.isFinite(desconto) || desconto <= 0;
+      });
+      if (invalida) {
+        setDecisao((p) => ({ ...p, erro: `Confira o desconto da fatura ${invalida.numero_fatura}: informe um valor maior que zero.` }));
+        return;
+      }
+      // Desconto maior que a diferenca calculada (transportadora concedeu mais): permitido, com justificativa.
+      const acimaFatura = escolhidas.find((fatura) => {
+        const limite = Number(fatura.valor_fatura || 0);
+        return limite > 0 && Number(decisao.descontos?.[fatura.id]) > limite + 0.01;
+      });
+      if (acimaFatura) {
+        setDecisao((p) => ({ ...p, erro: `O desconto da fatura ${acimaFatura.numero_fatura} nao pode superar o valor da fatura.` }));
+        return;
+      }
+      const maiorQueDiferenca = escolhidas.some((fatura) => Number(decisao.descontos?.[fatura.id]) > Number(diferencaAtual(fatura) || 0) + 0.01);
+      if (maiorQueDiferenca && texto.length < 10) {
+        setDecisao((p) => ({ ...p, erro: 'Desconto maior que a diferenca calculada: informe a justificativa (minimo 10 caracteres).' }));
+        return;
+      }
+    }
     if (tipo === 'RECUSAR' && texto.length < 5) { setDecisao((p) => ({ ...p, erro: 'Informe o motivo da recusa.' })); return; }
     if (tipo === 'SEM_DESCONTO' && texto.length < 10) { setDecisao((p) => ({ ...p, erro: 'Informe a justificativa de aprovar sem desconto (minimo 10 caracteres).' })); return; }
+    if (tipo === 'AUDITORIA_FUTURA' && texto.length < 10) { setDecisao((p) => ({ ...p, erro: 'Explique por que a fatura sera paga antes da auditoria (minimo 10 caracteres).' })); return; }
+    if (tipo === 'AUDITORIA_FUTURA' && !decisao.prazoAuditoria) { setDecisao((p) => ({ ...p, erro: 'Informe o prazo para concluir a auditoria futura.' })); return; }
     if (tipo === 'SUPRIMENTOS' && texto.length < 30) { setDecisao((p) => ({ ...p, erro: `Justificativa muito curta (${texto.length}/30 caracteres). Explique o ajuste que Suprimentos precisa fazer.` })); return; }
     setProcessando(true);
     setDecisao((p) => ({ ...p, erro: '' }));
     const resultados = [];
     let proximo = state;
+    // Trava de partida: aprovar (qualquer decisao que libera) so com todos os CT-es com partida no SAP.
+    let aptidoesGestao = new Map();
+    if (tipo !== 'RECUSAR') {
+      try { aptidoesGestao = await conferirPartidasParaLiberar(escolhidas); } catch (error) {
+        setProcessando(false);
+        setDecisao((p) => ({ ...p, erro: `Não foi possível conferir as partidas dos CT-es no SAP (${error.message}). Tente de novo.` }));
+        return;
+      }
+    }
     for (const fatura of escolhidas) {
       try {
+        if (tipo !== 'RECUSAR' && !aptidoesGestao.get(fatura.id)?.apta) {
+          throw new Error(`não liberada — ${aptidoesGestao.get(fatura.id)?.mensagem || 'CT-es sem partida no SAP'}. Devolva ao auditor ou aguarde as partidas`);
+        }
         const nome = fatura.numero_fatura;
-        const valor = valorPendente(fatura);
+        // A fila pode ter sido aberta antes de um recalculo ou autorizacao de
+        // saldo. Reconfere os CT-es no momento da decisao para nao aprovar o
+        // desconto_pendente_valor antigo exibido na fatura.
+        const ctes = ctesPorFatura[fatura.id]?.lista || await carregarCtesFaturaParaAprovacao(fatura);
+        const resumoAtual = resumirDetalhesAuditoria(ctes, carregarToleranciaAuditoria());
+        const diferencaCalculada = descontoConformeEscolha(
+          resumoAtual.cobrancaAcima,
+          resumoAtual.cobrancaAbaixo,
+          faturaConsideraMenor(fatura),
+        );
+        const descontoInformado = Number(decisao.descontos?.[fatura.id]);
+        if (tipo === 'COM_DESCONTO' && (!Number.isFinite(descontoInformado) || descontoInformado <= 0)) {
+          throw new Error('informe um desconto maior que zero.');
+        }
+        const valor = tipo === 'COM_DESCONTO'
+          ? Number(descontoInformado.toFixed(2))
+          : Number(diferencaCalculada.toFixed(2));
+        const valorReconhecidoDevido = Number(Math.max(diferencaCalculada - valor, 0).toFixed(2));
         let statusNovo = 'LIBERADA_COM_DESCONTO';
         let acao = 'APROVACAO_GESTAO_CONFIRMOU_DESCONTO';
-        let descricao = `Gestao aprovou: desconto de ${dinheiro(valor)} confirmado, fatura liberada para pagamento com desconto.${texto ? ` Obs.: ${texto}` : ''}`;
-        let campos = { desconto_aplicado_confirmado: true, desconto_pendente_valor: 0 };
+        let descricao = `Gestao aprovou desconto de ${dinheiro(valor)} sobre a diferenca calculada de ${dinheiro(diferencaCalculada)}. ${dinheiro(valorReconhecidoDevido)} reconhecido(s) como valor devido, sem desconto. Fatura liberada para pagamento com desconto.${texto ? ` Obs.: ${texto}` : ''}`;
+        let campos = {
+          desconto_aplicado_confirmado: true,
+          desconto_pendente_valor: 0,
+          valor_calculado: Number(resumoAtual.calculoAmd.toFixed(2)),
+          diferenca: Number((Number(fatura.valor_fatura || 0) - resumoAtual.calculoAmd).toFixed(2)),
+          valor_recuperado: valor,
+          auditoria_cobranca_acima: Number(resumoAtual.cobrancaAcima.toFixed(2)),
+          auditoria_cobranca_abaixo: Number(resumoAtual.cobrancaAbaixo.toFixed(2)),
+          auditoria_total_descontar: valor,
+          ctes_totais: resumoAtual.total,
+          ctes_auditados: resumoAtual.calculados,
+          ctes_divergentes: resumoAtual.divergentes,
+          ctes_sem_calculo: resumoAtual.semCalculo,
+        };
 
         if (tipo === 'RECUSAR') {
           statusNovo = 'COM_DIVERGENCIA';
           acao = 'APROVACAO_GESTAO_RECUSOU';
           descricao = `Gestao recusou a liberacao: ${texto}. Fatura devolvida para a auditoria.`;
           campos = { desconto_aplicado_confirmado: false };
+        } else if (tipo === 'AUDITORIA_FUTURA') {
+          await salvarDemanda({
+            id: decisao.demandaIds?.[fatura.id],
+            auditor_nome: fatura.auditor_nome || null,
+            auditor_email: fatura.auditor_email || null,
+            fatura_id: String(fatura.id),
+            numero_fatura: fatura.numero_fatura || null,
+            transportadora: fatura.transportadora || null,
+            titulo: `Auditoria futura da fatura ${fatura.numero_fatura}`,
+            observacao: `Pagamento liberado antes da conclusao da auditoria pela gestao (${usuarioNome}). Diferenca identificada: ${dinheiro(diferencaCalculada)}. Motivo: ${texto}`,
+            prazo: decisao.prazoAuditoria,
+            status: 'ABERTA',
+            criado_por: usuarioNome,
+          });
+          statusNovo = 'PRONTA_PARA_PAGAMENTO';
+          acao = 'APROVACAO_GESTAO_LIBEROU_AUDITORIA_FUTURA';
+          descricao = `Gestao liberou a fatura para pagamento antes da auditoria final. Auditoria futura registrada para ${dataBr(decisao.prazoAuditoria)}, responsavel ${fatura.auditor_nome || 'a definir'}, diferenca atual ${dinheiro(diferencaCalculada)}. Motivo: ${texto}`;
+          campos = {
+            desconto_aplicado_confirmado: false,
+            desconto_pendente_valor: 0,
+            valor_recuperado: 0,
+            auditoria_total_descontar: 0,
+          };
+        } else if (tipo === 'LIBERAR') {
+          // Fatura sem cobranca a maior (ex.: enviada pelo robo auditor): so confirma a liberacao.
+          // Reconfere agora, com os CT-es atuais, para nao liberar algo que mudou.
+          if (auditoriaEstaIncompleta(resumoAtual)) {
+            throw new Error(`auditoria incompleta (${resumoAtual.semCalculo} de ${resumoAtual.total} CT-e(s) sem calculo): use outra decisao.`);
+          }
+          if (diferencaCalculada > 0.01) {
+            throw new Error(`ha cobranca a maior de ${dinheiro(diferencaCalculada)}: aprove com ou sem desconto.`);
+          }
+          statusNovo = 'PRONTA_PARA_PAGAMENTO';
+          acao = 'APROVACAO_GESTAO_LIBEROU_SEM_DIFERENCA';
+          descricao = `Gestao aprovou e liberou para pagamento: ${resumoAtual.calculados} de ${resumoAtual.total} CT-e(s) calculados, sem cobranca a maior. Justificativa: ${texto || JUSTIFICATIVA_PADRAO_SEM_DIVERGENCIA}.`;
+          campos = { ...campos, desconto_aplicado_confirmado: false, desconto_pendente_valor: 0, valor_recuperado: 0, auditoria_total_descontar: 0 };
         } else if (tipo === 'SEM_DESCONTO' || tipo === 'SUPRIMENTOS') {
-          const ctes = ctesPorFatura[fatura.id]?.lista || await carregarCtesFaturaParaAprovacao(fatura);
           const itens = itensComAdicional(fatura, ctes);
           if (!itens.length) throw new Error('nenhum CT-e com adicional calculado pela AMD nesta fatura (sem simulacao ou sem diferenca positiva).');
           const totalAdicional = itens.reduce((acc, item) => acc + item.valor_divergente, 0);
@@ -7075,8 +10034,20 @@ function AprovacaoGestao({ state, onState }) {
           descricao,
           usuario_nome: usuarioNome,
           usuario_email: sessao?.email || '',
+          metadata: tipo === 'COM_DESCONTO' ? {
+              diferenca_calculada: Number(diferencaCalculada.toFixed(2)),
+              desconto_aprovado: valor,
+              valor_reconhecido_devido: valorReconhecidoDevido,
+            } : tipo === 'AUDITORIA_FUTURA' ? {
+              auditoria_futura: true,
+              demanda_id: decisao.demandaIds?.[fatura.id],
+              prazo_auditoria: decisao.prazoAuditoria,
+              diferenca_calculada: Number(diferencaCalculada.toFixed(2)),
+            } : {},
         });
-        resultados.push({ ok: true, nome });
+        // Aprovada e liberada no AMD (inclui a decisao da gestao): libera no OMS/SAP. RECUSAR nao entra (status COM_DIVERGENCIA).
+        const rOms = await liberarNoOmsAposAprovacao({ fatura: { ...fatura, ...campos }, statusNovo, nomeAuditor: usuarioNome });
+        resultados.push({ ok: true, nome, oms: rOms });
       } catch (error) {
         resultados.push({ ok: false, nome: fatura.numero_fatura, erro: error.message || String(error) });
       }
@@ -7086,21 +10057,43 @@ function AprovacaoGestao({ state, onState }) {
     setSelecionadas((prev) => prev.filter((id) => !okIds.includes(id)));
     const falhas = resultados.filter((r) => !r.ok);
     const feitas = resultados.length - falhas.length;
-    setMensagem(`${feitas} fatura(s): ${TITULOS_DECISAO[tipo].toLowerCase()}.${falhas.length ? ` Falhou em ${falhas.map((f) => `${f.nome} (${f.erro})`).join('; ')}` : ''}`);
+    const omsFeitas = resultados.filter((r) => r.ok && r.oms);
+    const omsPendentes = omsFeitas.filter((r) => !['enviado', 'ja_liberada'].includes(r.oms.resultado));
+    setMensagem(`${feitas} fatura(s): ${TITULOS_DECISAO[tipo].toLowerCase()}.${omsFeitas.length ? ` OMS/SAP: ${omsFeitas.length - omsPendentes.length} de ${omsFeitas.length} liberada(s) no OMS.${omsPendentes.length ? ` Pendentes: ${omsPendentes.slice(0, 5).map((r) => `${r.nome} (${r.oms.mensagem})`).join('; ')}` : ''}` : ''}${falhas.length ? ` Falhou em ${falhas.map((f) => `${f.nome} (${f.erro})`).join('; ')}` : ''}`);
     setProcessando(false);
     if (falhas.length) setDecisao((p) => ({ ...p, erro: `Falhou em ${falhas.length} fatura(s): ${falhas.map((f) => `${f.nome} (${f.erro})`).join('; ')}` }));
     else setDecisao(null);
   };
 
-  const respostaAuditor = (fatura) => {
-    // A coluna observacao_aprovacao nao existe na tabela faturas (o upsert a descarta),
-    // entao a resposta do auditor tambem e lida do evento de envio no historico.
-    const envio = (state.historico || []).find((h) => h.fatura_id === fatura.id && h.status_novo === 'AGUARDANDO_APROVACAO_GESTAO');
-    const doHistorico = envio ? String(envio.descricao || '').replace(/^.*?cobranca a maior de R\$[\s ]*[\d.]+,\d{2}\.\s*/i, '') : '';
-    const texto = fatura.observacao_aprovacao || doHistorico;
-    const sim = texto.includes('[DESCONTO: SIM]');
-    const nao = texto.includes('[DESCONTO: NAO]');
-    return { sim, nao, texto: texto.replace(/\[DESCONTO: (SIM|NAO)\]\s*/, ''), quem: envio?.usuario_nome || '' };
+
+  // Varre a fila e devolve para "Para revisar" (card "CT-e faltando" do robo) toda fatura com CT-e
+  // nao localizado na base: sem esse CT-e auditado ela nao pode ser aprovada.
+  const [varrendo, setVarrendo] = useState('');
+  const devolverCteFaltando = async () => {
+    if (!pendentesTodas.length) return;
+    if (!window.confirm(`Verificar as ${pendentesTodas.length} fatura(s) da fila e devolver para "Para revisar" as que tem CT-e nao localizado na base?`)) return;
+    setProcessando(true); setMensagem('');
+    const devolvidas = []; const falhas = []; const ids = new Set();
+    try {
+      const { devolverParaRevisaoSeCteFaltando } = await import('../utils/auditoriaRoboCore');
+      const db = getSupabaseClient();
+      for (let i = 0; i < pendentesTodas.length; i += 1) {
+        const f = pendentesTodas[i];
+        setVarrendo(`Verificando ${i + 1} de ${pendentesTodas.length} (fatura ${f.numero_fatura})...`);
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const r = await devolverParaRevisaoSeCteFaltando(db, f, { usuario: `Robo Auditor (varredura por ${usuarioNome})` });
+          if (r.devolvida) { devolvidas.push(`${f.numero_fatura} (${r.faltando} CT-e)`); ids.add(f.id); }
+        } catch (e) { falhas.push(`${f.numero_fatura}: ${e.message || e}`); }
+      }
+    } finally {
+      setVarrendo(''); setProcessando(false);
+    }
+    if (devolvidas.length) {
+      onState({ ...state, faturas: (state.faturas || []).map((f) => (ids.has(f.id) ? { ...f, status: 'COM_DIVERGENCIA' } : f)) });
+      setSelecionadas((prev) => prev.filter((id) => !ids.has(id)));
+    }
+    setMensagem(`${devolvidas.length} fatura(s) com CT-e faltando devolvidas para "Para revisar"${devolvidas.length ? `: ${devolvidas.join(', ')}` : ''}.${falhas.length ? ` Falhou em ${falhas.length}: ${falhas.join('; ')}` : ''}`);
   };
 
   const totalEscolhido = escolhidas.reduce((acc, item) => acc + valorPendente(item), 0);
@@ -7116,6 +10109,7 @@ function AprovacaoGestao({ state, onState }) {
         <button type="button" className={aba === 'historico' ? 'btn-primary' : 'btn-secondary'} onClick={() => setAba('historico')}>Historico de decisoes</button>
       </div>
       {aba === 'historico' ? <HistoricoAprovacaoGestao state={state} /> : (<>
+      <BaixaEntregaAprovacaoGestao ehGestor={ehGestor} usuarioNome={usuarioNome} />
       <p style={{ margin: '0 0 10px', fontSize: 13, color: '#64748b' }}>
         Faturas com cobranca a maior enviadas pela auditoria, ja com a resposta do auditor (sera descontado? por que nao?). Clique na fatura pra ver os CT-es e a analise do frete.
         {ehGestor ? ' Marque uma ou mais faturas e escolha a decisao.' : ' Apenas gestao pode decidir — auditores acompanham aqui, mas as acoes ficam bloqueadas.'}
@@ -7138,17 +10132,45 @@ function AprovacaoGestao({ state, onState }) {
             {opcoesSolicitante.map((nome) => <option key={nome} value={nome}>{nome}</option>)}
           </select>
         </label>
+        <label className="field" style={{ minWidth: 200 }}>Origem
+          <select value={filtroOrigem} onChange={(e) => setFiltroOrigem(e.target.value)}>
+            <option value="">Todas</option>
+            <option value="ROBO">Somente Robo ({qtdRobo})</option>
+            <option value="MANUAL">Somente manual ({pendentesTodas.length - qtdRobo})</option>
+          </select>
+        </label>
         <label className="field" style={{ minWidth: 220 }}>Buscar
           <input value={filtroBusca} onChange={(e) => setFiltroBusca(e.target.value)} placeholder="Fatura, transportadora ou auditor" />
         </label>
-        {(filtroTransportadora || filtroSolicitante || filtroBusca) && (
-          <button type="button" className="btn-secondary" onClick={() => { setFiltroTransportadora(''); setFiltroSolicitante(''); setFiltroBusca(''); }}>Limpar filtros</button>
+        {(filtroTransportadora || filtroSolicitante || filtroOrigem || filtroBusca) && (
+          <button type="button" className="btn-secondary" onClick={() => { setFiltroTransportadora(''); setFiltroSolicitante(''); setFiltroOrigem(''); setFiltroBusca(''); }}>Limpar filtros</button>
         )}
       </div>
       {ehGestor && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' }}>
+          <button type="button" className="btn-secondary" disabled={processando || !pendentesTodas.length} onClick={devolverCteFaltando}
+            title="Fatura com CT-e nao localizado na base nao pode ser aprovada: volta para a auditoria, no card 'CT-e faltando' do robo">
+            Verificar fila: devolver as com CT-e faltando
+          </button>
+          {varrendo && <span style={{ fontSize: 12, color: '#475569' }}>{varrendo}</span>}
+        </div>
+      )}
+      {ehGestor && qtdRobo > 0 && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0', padding: '8px 12px', background: '#ecfdf3', border: '1px solid #b7e4c7', borderRadius: 10 }}>
+          <strong style={{ color: '#14733b' }}>{qtdRobo} fatura(s) enviadas pelo Robo</strong>
+          <button type="button" className="btn-primary" disabled={processando} onClick={() => {
+            setFiltroOrigem('ROBO');
+            setSelecionadas(pendentesTodas.filter((item) => respostaAuditor(item).robo).map((item) => item.id));
+          }}>Filtrar e selecionar so as do Robo ({qtdRobo})</button>
+          <span style={{ fontSize: 12, color: '#475569' }}>Depois clique em "Aprovar e liberar (sem diferenca)".</span>
+        </div>
+      )}
+      {ehGestor && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '10px 0' }}>
-          {botao('COM_DESCONTO', 'Aprovar com desconto', 'btn-primary')}
+          {botao('LIBERAR', 'Aprovar e liberar (sem diferenca)', 'btn-primary')}
+          {botao('COM_DESCONTO', 'Aprovar com desconto')}
           {botao('SEM_DESCONTO', 'Aprovar sem desconto')}
+          {botao('AUDITORIA_FUTURA', 'Liberar agora / auditar depois')}
           {botao('SUPRIMENTOS', 'Autorizar e enviar p/ Suprimentos')}
           {botao('RECUSAR', 'Recusar')}
         </div>
@@ -7180,11 +10202,20 @@ function AprovacaoGestao({ state, onState }) {
                   <td>{dataBr(item.data_vencimento)}</td>
                   <td>{dinheiro(item.valor_fatura)}</td>
                   <td>{dinheiro(item.valor_calculado)}</td>
-                  <td><strong style={{ color: '#9b1111' }}>{dinheiro(valorPendente(item))}</strong></td>
+                  <td>
+                    <strong style={{ color: '#9b1111' }}>{dinheiro(valorPendente(item))}</strong>
+                    {Number(item.ctes_sem_calculo || 0) > 0 && (
+                      <div style={{ color: '#b45309', fontSize: 11, fontWeight: 700 }}>
+                        {item.ctes_sem_calculo} CT-e(s) sem calculo — exige decisao
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {resposta.sim && <strong style={{ color: '#14733b' }}>Vai descontar. </strong>}
                     {resposta.nao && <strong style={{ color: '#9b1111' }}>Nao vai descontar. </strong>}
-                    {resposta.texto || (!resposta.sim && !resposta.nao ? <span style={{ color: '#94a3b8' }}>—</span> : null)}
+                    {resposta.robo && <strong style={{ color: '#14733b' }}>Enviada pelo Robo: auditoria completa, sem cobranca a maior, tudo entregue. </strong>}
+                    {!resposta.robo && !resposta.sim && !resposta.nao && <strong style={{ color: '#b45309' }}>Auditor nao informou se vai descontar. </strong>}
+                    {resposta.texto}
                     {resposta.quem && <div style={{ fontSize: 11, color: '#64748b' }}>Enviado por {resposta.quem}</div>}
                   </td>
                 </tr>,
@@ -7235,8 +10266,54 @@ function AprovacaoGestao({ state, onState }) {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div className="hint-box" style={{ background: '#fff', width: 'min(900px, 96vw)', maxHeight: '92vh', overflow: 'auto', padding: 20 }}>
             <h3 style={{ marginTop: 0 }}>{TITULOS_DECISAO[decisao.tipo]} — {escolhidas.length} fatura(s), {dinheiro(totalEscolhido)}</h3>
-            {decisao.tipo === 'COM_DESCONTO' && <p>A fatura e liberada para pagamento com o desconto de cobranca a maior.</p>}
+            {decisao.tipo === 'COM_DESCONTO' && (
+              <>
+                <p>Ajuste o desconto real de cada fatura. A diferenca nao descontada sera registrada como valor reconhecido como devido.</p>
+                <div className="table-card" style={{ marginBottom: 12 }}><div className="sim-analise-tabela-wrap">
+                  <table className="sim-analise-tabela">
+                    <thead><tr><th>Fatura</th><th>Diferenca calculada</th><th>Desconto a aprovar</th><th>Valor devido</th></tr></thead>
+                    <tbody>
+                      {escolhidas.map((fatura) => {
+                        const diferenca = Number(diferencaAtual(fatura) || 0);
+                        const informado = Number(decisao.descontos?.[fatura.id]);
+                        const devido = Number.isFinite(informado) ? Math.max(diferenca - informado, 0) : diferenca;
+                        const invalido = !Number.isFinite(informado) || informado <= 0;
+                        const acimaDiferenca = Number.isFinite(informado) && informado > diferenca + 0.01;
+                        return (
+                          <tr key={fatura.id}>
+                            <td><strong>{fatura.numero_fatura}</strong><small style={{ display: 'block' }}>{fatura.transportadora}</small></td>
+                            <td>{dinheiro(diferenca)}</td>
+                            <td>
+                              <input
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                value={decisao.descontos?.[fatura.id] ?? ''}
+                                onChange={(e) => setDecisao((p) => ({ ...p, descontos: { ...(p.descontos || {}), [fatura.id]: e.target.value } }))}
+                                style={{ width: 140, borderColor: invalido ? '#dc2626' : undefined }}
+                              />
+                              {acimaDiferenca && <small style={{ display: 'block', color: '#b45309' }}>Maior que a diferenca: justificativa obrigatoria</small>}
+                            </td>
+                            <td style={{ color: devido > 0.005 ? '#b45309' : '#14733b', fontWeight: 700 }}>{dinheiro(devido)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div></div>
+              </>
+            )}
+            {decisao.tipo === 'LIBERAR' && <p>Confirma a liberacao para pagamento de faturas <strong>sem cobranca a maior</strong> (ex.: as enviadas pelo robo auditor). Os CT-es sao reconferidos agora; se houver diferenca ou CT-e sem calculo, a fatura nao e liberada por aqui.</p>}
             {decisao.tipo === 'SEM_DESCONTO' && <p>O adicional de cada CT-e cobrado a mais vira <strong>saldo autorizado</strong> (gestao/auditoria) e a fatura e liberada para pagamento sem desconto.</p>}
+            {decisao.tipo === 'AUDITORIA_FUTURA' && (
+              <div className="hint-box compact" style={{ borderLeft: '4px solid #7c3aed' }}>
+                <strong>Pagamento liberado agora, auditoria mantida como pendencia.</strong>
+                <p style={{ margin: '4px 0 8px' }}>Sera criada uma demanda aberta no Meu Painel do auditor de cada fatura, ligada ao numero da fatura e ao motivo informado.</p>
+                <label className="field">Prazo para concluir a auditoria futura *
+                  <input type="date" value={decisao.prazoAuditoria || ''} onChange={(e) => setDecisao((p) => ({ ...p, prazoAuditoria: e.target.value }))} />
+                </label>
+              </div>
+            )}
             {decisao.tipo === 'SUPRIMENTOS' && <p>O adicional ja fica <strong>autorizado</strong> na auditoria, a fatura e liberada e um chamado AMD e aberto para Suprimentos assumir e ajustar a tabela.</p>}
             {decisao.tipo === 'RECUSAR' && <p>As faturas voltam para a auditoria tratar a divergencia.</p>}
             {decisao.tipo === 'SUPRIMENTOS' && (
@@ -7247,8 +10324,8 @@ function AprovacaoGestao({ state, onState }) {
               </label>
             )}
             <label className="field">
-              {decisao.tipo === 'RECUSAR' ? 'Motivo da recusa *' : decisao.tipo === 'SEM_DESCONTO' ? 'Justificativa * (minimo 10 caracteres)' : decisao.tipo === 'SUPRIMENTOS' ? 'Justificativa / o que Suprimentos deve ajustar * (minimo 30 caracteres)' : 'Observacao (opcional)'}
-              <textarea rows={4} value={decisao.justificativa} onChange={(e) => setDecisao((p) => ({ ...p, justificativa: e.target.value }))} />
+              {decisao.tipo === 'RECUSAR' ? 'Motivo da recusa *' : decisao.tipo === 'SEM_DESCONTO' ? 'Justificativa * (minimo 10 caracteres)' : decisao.tipo === 'AUDITORIA_FUTURA' ? 'Motivo da liberacao antes da auditoria * (minimo 10 caracteres)' : decisao.tipo === 'SUPRIMENTOS' ? 'Justificativa / o que Suprimentos deve ajustar * (minimo 30 caracteres)' : decisao.tipo === 'LIBERAR' ? `Justificativa (opcional — se vazio, grava "${JUSTIFICATIVA_PADRAO_SEM_DIVERGENCIA}")` : 'Observacao (opcional)'}
+              <textarea rows={4} value={decisao.justificativa} placeholder={decisao.tipo === 'LIBERAR' ? `Em branco = "${JUSTIFICATIVA_PADRAO_SEM_DIVERGENCIA}"` : undefined} onChange={(e) => setDecisao((p) => ({ ...p, justificativa: e.target.value }))} />
             </label>
             {decisao.erro && <div className="hint-box compact error-text">{decisao.erro}</div>}
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
@@ -7263,11 +10340,246 @@ function AprovacaoGestao({ state, onState }) {
   );
 }
 
-function Financeiro({ state, onState }) {
+// Planilha do protocolo (lote) no modelo enviado ao Financeiro: usada tanto pela
+// auditoria (ao fechar o lote) quanto pela tela do Financeiro (baixar de novo).
+async function exportarPlanilhaLote(lote, itens) {
+  const { default: XS } = await import('xlsx-js-style'); // so esta exportacao precisa de estilo (cores/formatos)
+  const STATUS = { LANCAMENTO_MANUAL: 'Manual', COBRANCA_PROCESSADA: 'Cobrança Processada', MISTA: 'Mista' };
+  const TIPO = { DADOS_BANCARIOS: 'Dados Bancarios', BOLETO: 'Boleto' };
+  const dadosBancarios = (item) => {
+    const d = item.dados_bancarios;
+    if (!d || item.tipo_envio === 'BOLETO') return '';
+    if (d.chave_pix) return `PIX: ${d.chave_pix} CNPJ: ${d.cnpj || item.cnpj_transportadora || ''}`.trim();
+    return [d.favorecido, d.banco && `Banco ${d.banco}`, d.agencia && `Ag ${d.agencia}`, d.conta && `Conta ${d.conta}`, d.tipo_conta].filter(Boolean).join(' ');
+  };
+  const numero = (v) => Number(v || 0);
+  const linhas = itens.map((item) => {
+    const desconto = numero(item.desconto_total);
+    return [
+      String(item.numero_fatura || ''), item.responsavel_nome || '', TIPO[item.tipo_envio] || item.tipo_envio || '', item.transportadora || '',
+      String(item.cnpj_transportadora || '').replace(/\D/g, ''), item.vencimento ? new Date(`${String(item.vencimento).slice(0, 10)}T12:00:00`) : '',
+      STATUS[item.status_fatura_protocolo] || '', numero(item.valor_fatura_original || item.valor), desconto, numero(item.valor_real_a_pagar ?? item.valor),
+      item.partida || '', desconto > 0 && item.centro_custo_codigo ? `${item.centro_custo_codigo} ${desconto.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '',
+      item.observacoes || '', dadosBancarios(item),
+    ];
+  });
+  const soma = (col) => Number(linhas.reduce((acc, linha) => acc + linha[col], 0).toFixed(2));
+  const aoa = [['', '', '', '', '', '', '', soma(7), soma(8), soma(9)], ['Fatura', 'Responsável', 'Tipo Envio', 'Transportadora', 'CNPJ', 'Vencimento', 'Status Fatura', 'Valor Fatura', 'Desconto', 'Valor real a pagar', 'Partida', 'CC Desconto', 'Observação', 'Dados Bancários'], ...linhas];
+  const ws = XS.utils.aoa_to_sheet(aoa, { cellDates: true });
+  // Visual do modelo enviado ao Financeiro: totais em roxo, cabecalho magenta, linhas zebradas em rosa.
+  const CONTAB = '_-"R$"\\ * #,##0.00_-;\\-"R$"\\ * #,##0.00_-;_-"R$"\\ * "-"??_-;_-@_-';
+  const fonte = (extra = {}) => ({ name: 'Aptos Narrow', sz: 11, color: { rgb: 'FF000000' }, ...extra });
+  const preenche = (rgb) => ({ patternType: 'solid', fgColor: { rgb }, bgColor: { rgb } });
+  const alinha = { horizontal: 'center', vertical: 'center', wrapText: true };
+  const ultima = linhas.length + 2;
+  [7, 8, 9].forEach((col) => {
+    const ref = XS.utils.encode_cell({ r: 0, c: col });
+    const letra = XS.utils.encode_col(col);
+    ws[ref] = { t: 'n', v: soma(col), f: `SUM(${letra}3:${letra}${Math.max(ultima, 3)})`, z: CONTAB, s: { font: fonte({ bold: true, color: { rgb: 'FFFFFFFF' } }), fill: preenche('FF7030A0'), alignment: alinha } };
+  });
+  for (let col = 0; col < 14; col += 1) {
+    const ref = XS.utils.encode_cell({ r: 1, c: col });
+    ws[ref].s = { font: fonte({ bold: true, color: { rgb: 'FFFFFFFF' } }), fill: preenche('FFA02B93'), alignment: alinha };
+  }
+  linhas.forEach((_, i) => {
+    const fundo = preenche(i % 2 === 0 ? 'FFE49EDD' : 'FFF2CEEF');
+    for (let col = 0; col < 14; col += 1) {
+      const ref = XS.utils.encode_cell({ r: i + 2, c: col });
+      if (!ws[ref]) ws[ref] = { t: 's', v: '' };
+      ws[ref].s = { font: fonte(), fill: fundo, alignment: alinha };
+      if ([7, 8, 9].includes(col)) ws[ref].z = CONTAB;
+      if (col === 5 && ws[ref].t === 'd') ws[ref].z = 'dd/mm/yyyy';
+    }
+  });
+  ws['!cols'] = [10, 16, 20, 38, 18, 13, 22, 17, 14, 19, 17, 30, 40, 60].map((wch) => ({ wch }));
+  ws['!autofilter'] = { ref: `A2:N${Math.max(ultima, 2)}` };
+  ws['!freeze'] = { xSplit: 0, ySplit: 2 };
+  ws['!views'] = [{ state: 'frozen', ySplit: 2 }];
+  ws['!ref'] = `A1:N${Math.max(ultima, 2)}`;
+  const wb = XS.utils.book_new();
+  XS.utils.book_append_sheet(wb, ws, 'envios');
+  const [, , mes, dia, seq] = String(lote).match(/^LOTE-(\d{4})-(\d{2})-(\d{2})-(\d+)$/) || [];
+  const nome = dia ? `PROTOCOLO ${dia}-${mes}${Number(seq) > 1 ? ` (${Number(seq)})` : ''}.xlsx` : `PROTOCOLO ${lote}.xlsx`;
+  XS.writeFile(wb, nome, { cellDates: true });
+}
+
+// Tela do time do Financeiro (fora da auditoria, perfil FINANCEIRO): so ve os
+// protocolos dos lotes ja fechados, agrupados por lote, baixa a planilha da
+// auditoria e da a devolutiva (pago / com problema) fatura a fatura.
+function FinanceiroDevolutiva({ state, onState, sessao }) {
+  const [processando, setProcessando] = useState('');
+  const [erro, setErro] = useState('');
+  const [problemaAberto, setProblemaAberto] = useState(null);
+  const [problemaTexto, setProblemaTexto] = useState('');
+  const [loteAberto, setLoteAberto] = useState('');
+  const protocolos = (state.protocolos || []).filter((item) => item.ativo !== false && String(item.lote || '').startsWith('LOTE-'));
+  const porLote = new Map();
+  protocolos.forEach((item) => { const lista = porLote.get(item.lote) || []; lista.push(item); porLote.set(item.lote, lista); });
+  const lotes = [...porLote.keys()].sort().reverse();
+  if (loteAberto === '' && lotes.length) setLoteAberto(lotes[0]);
+
+  const marcarPago = async (protocolo) => {
+    setProcessando(protocolo.id);
+    setErro('');
+    try {
+      const resultado = await registrarDevolutivaProtocolo(protocolo, { statusPagamento: 'PAGO', usuarioNome: sessao?.nome || sessao?.email || '' });
+      onState({ ...state, protocolos: state.protocolos.map((item) => (item.id === protocolo.id ? { ...item, status_pagamento: 'PAGO', pago_em: new Date().toISOString() } : item)), historico: [resultado.historico, ...(state.historico || [])] });
+    } catch (error) {
+      setErro(error.message || String(error));
+    } finally {
+      setProcessando('');
+    }
+  };
+
+  const confirmarProblema = async () => {
+    if (!problemaTexto.trim()) return;
+    const protocolo = problemaAberto;
+    setProcessando(protocolo.id);
+    setErro('');
+    try {
+      const resultado = await registrarDevolutivaProtocolo(protocolo, { statusPagamento: 'PROBLEMA', problemaDescricao: problemaTexto.trim(), usuarioNome: sessao?.nome || sessao?.email || '' });
+      onState({ ...state, protocolos: state.protocolos.map((item) => (item.id === protocolo.id ? { ...item, status_pagamento: 'PROBLEMA', problema_descricao: problemaTexto.trim() } : item)), historico: [resultado.historico, ...(state.historico || [])] });
+      setProblemaAberto(null);
+      setProblemaTexto('');
+    } catch (error) {
+      setErro(error.message || String(error));
+    } finally {
+      setProcessando('');
+    }
+  };
+
+  const baixarPlanilhaDoLote = () => {
+    const itens = porLote.get(loteAberto);
+    if (itens?.length) exportarPlanilhaLote(loteAberto, itens);
+  };
+
+  // Valida o lote inteiro de uma vez (o normal e o lote fechar batendo). So os
+  // itens com problema reportado ficam de fora — precisam ser tratados a parte
+  // com a auditoria antes de validar.
+  const validarLote = async () => {
+    const itens = (porLote.get(loteAberto) || []).filter((item) => (item.status_pagamento || 'ABERTO') === 'ABERTO');
+    if (!itens.length) return;
+    if (!window.confirm(`Validar o lote inteiro (${itens.length} fatura(s))? Os itens ja marcados com problema ficam de fora.`)) return;
+    setProcessando('lote');
+    setErro('');
+    try {
+      const usuarioNome = sessao?.nome || sessao?.email || '';
+      for (const item of itens) {
+        // eslint-disable-next-line no-await-in-loop
+        await registrarDevolutivaProtocolo(item, { statusPagamento: 'PAGO', usuarioNome });
+      }
+      const validados = new Set(itens.map((item) => item.id));
+      onState({ ...state, protocolos: state.protocolos.map((item) => (validados.has(item.id) ? { ...item, status_pagamento: 'PAGO', pago_em: new Date().toISOString() } : item)) });
+    } catch (error) {
+      setErro(error.message || String(error));
+    } finally {
+      setProcessando('');
+    }
+  };
+
+  return (
+    <div className="panel-card">
+      <div className="panel-title">Protocolos — Financeiro</div>
+      <p className="compact">Lotes fechados pela auditoria para pagamento. Confira as informacoes (mesmas da planilha), valide o lote inteiro de uma vez e reporte problema so nos casos que tiverem algo errado.</p>
+      {erro && <div className="hint-box compact error-text">{erro}</div>}
+      {!lotes.length && <div className="hint-box compact">Nenhum lote fechado ainda.</div>}
+      {lotes.length > 0 && (
+        <div className="tabs-row" style={{ flexWrap: 'wrap' }}>
+          {lotes.map((lote) => {
+            const itens = porLote.get(lote);
+            const pendentes = itens.filter((item) => (item.status_pagamento || 'ABERTO') === 'ABERTO').length;
+            return (
+              <button key={lote} className={`toggle-btn ${loteAberto === lote ? 'active' : ''}`} onClick={() => setLoteAberto(lote)}>
+                {lote.replace('LOTE-', '')} {pendentes ? `(${pendentes} pendente${pendentes > 1 ? 's' : ''})` : '✓'}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {loteAberto && porLote.get(loteAberto) && (
+        <>
+          <div className="actions-right" style={{ margin: '10px 0', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-secondary" onClick={baixarPlanilhaDoLote}>Baixar planilha deste lote</button>
+            <button type="button" className="btn-primary" disabled={processando === 'lote' || !porLote.get(loteAberto).some((item) => (item.status_pagamento || 'ABERTO') === 'ABERTO')} onClick={validarLote}>
+              {processando === 'lote' ? 'Validando...' : 'Validar lote inteiro'}
+            </button>
+          </div>
+          <div className="table-card">
+            <div className="sim-analise-tabela-wrap">
+              <table className="sim-analise-tabela">
+                <thead><tr><th>Protocolo</th><th>Fatura</th><th>Responsavel</th><th>Tipo Envio</th><th>Transportadora</th><th>CNPJ</th><th>Vencimento</th><th>Status Fatura</th><th>Valor Fatura</th><th>Desconto</th><th>Valor real a pagar</th><th>Partida</th><th>CC Desconto</th><th>Observacao</th><th>Dados Bancarios</th><th>Situacao</th><th /></tr></thead>
+                <tbody>
+                  {porLote.get(loteAberto).map((item) => {
+                    const status = item.status_pagamento || 'ABERTO';
+                    const d = item.dados_bancarios;
+                    const dadosBancariosTxt = item.tipo_envio === 'BOLETO'
+                      ? ''
+                      : (d?.chave_pix ? `PIX: ${d.chave_pix} CNPJ: ${d.cnpj || item.cnpj_transportadora || ''}` : [d?.favorecido, d?.banco && `Banco ${d.banco}`, d?.agencia && `Ag ${d.agencia}`, d?.conta && `Conta ${d.conta}`].filter(Boolean).join(' ') || '-');
+                    const desconto = Number(item.desconto_total || 0);
+                    const ccDesconto = desconto > 0 && item.centro_custo_codigo ? `${item.centro_custo_codigo} ${desconto.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '-';
+                    return (
+                      <tr key={item.id}>
+                        <td>{item.protocolo}</td>
+                        <td>{item.numero_fatura || '-'}</td>
+                        <td>{item.responsavel_nome || '-'}</td>
+                        <td>{nomeStatus(item.tipo_envio || item.canal)}</td>
+                        <td>{item.transportadora || '-'}</td>
+                        <td>{item.cnpj_transportadora || '-'}</td>
+                        <td>{item.vencimento ? new Date(`${String(item.vencimento).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR') : '-'}</td>
+                        <td>{nomeStatus(item.status_fatura_protocolo || '-')}</td>
+                        <td>{dinheiro(item.valor_fatura_original ?? item.valor)}</td>
+                        <td>{desconto ? dinheiro(desconto) : '-'}</td>
+                        <td>{dinheiro(item.valor_real_a_pagar ?? item.valor)}</td>
+                        <td>{item.partida || '-'}</td>
+                        <td>{ccDesconto}</td>
+                        <td style={{ fontSize: 12, maxWidth: 200 }}>{item.observacoes || '-'}</td>
+                        <td style={{ fontSize: 12, maxWidth: 220 }}>{dadosBancariosTxt}</td>
+                        <td>
+                          {status === 'PAGO' && <strong style={{ color: '#14733b' }}>Validado{item.pago_em ? ` em ${new Date(item.pago_em).toLocaleDateString('pt-BR')}` : ''}</strong>}
+                          {status === 'PROBLEMA' && <><strong style={{ color: '#9b1111' }}>Com problema</strong><div style={{ fontSize: 11 }}>{item.problema_descricao}</div></>}
+                          {status === 'ABERTO' && <span style={{ color: '#94a3b8' }}>Aguardando validacao</span>}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {status === 'ABERTO' && (
+                            <button type="button" className="btn-primary audit-small-button" disabled={processando === item.id || processando === 'lote'} onClick={() => marcarPago(item)}>Validar</button>
+                          )}{' '}
+                          {status !== 'PROBLEMA' && (
+                            <button type="button" className="btn-secondary audit-small-button" disabled={processando === item.id || processando === 'lote'} onClick={() => { setProblemaAberto(item); setProblemaTexto(''); }}>Problema</button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+      {problemaAberto && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          <div className="hint-box" style={{ background: '#fff', width: 'min(560px, 96vw)', maxHeight: '92vh', overflow: 'auto', padding: 20, borderRadius: 10 }}>
+            <h3 style={{ marginTop: 0 }}>Reportar problema — {problemaAberto.protocolo}</h3>
+            <p className="compact">Fatura {problemaAberto.numero_fatura || '-'} — {problemaAberto.transportadora || '-'} ({dinheiro(problemaAberto.valor_real_a_pagar ?? problemaAberto.valor)}).</p>
+            <p className="compact" style={{ color: '#475569' }}>Ao enviar, essa fatura sai da fila de validacao e volta para a auditoria tratar (ex.: dados bancarios errados, duplicidade). Depois que a auditoria corrigir e marcar como tratado, ela volta pra voce validar de novo aqui.</p>
+            <label className="field">Descreva o problema *<textarea rows={4} value={problemaTexto} onChange={(e) => setProblemaTexto(e.target.value)} placeholder="Ex.: dados bancarios divergentes do cadastro, fatura duplicada, valor incorreto..." /></label>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 10 }}>
+              <button className="btn-secondary" onClick={() => setProblemaAberto(null)}>Cancelar</button>
+              <button className="btn-primary" disabled={!problemaTexto.trim() || processando === problemaAberto.id} onClick={confirmarProblema}>{processando === problemaAberto.id ? 'Enviando...' : 'Enviar para a auditoria'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Financeiro({ state, onState, somenteImportacao = false }) {
   const sessao = carregarSessao();
+  if (sessao?.perfil === 'FINANCEIRO') return <FinanceiroDevolutiva state={state} onState={onState} sessao={sessao} />;
   const pagamentoRef = useRef(null);
   const pagamentoPastaRef = useRef(null);
-  const [subtab, setSubtab] = useState('protocolos');
+  const [subtab, setSubtab] = useState(somenteImportacao ? 'pagamentos' : 'protocolos');
   const [faturaId, setFaturaId] = useState('');
   const [canal, setCanal] = useState('VERUM_SAP');
   const [tipo, setTipo] = useState(SOLICITACAO_FINANCEIRA_TIPOS[0]);
@@ -7279,8 +10591,94 @@ function Financeiro({ state, onState }) {
   const [erroFinanceiro, setErroFinanceiro] = useState('');
   const [processandoPagamentos, setProcessandoPagamentos] = useState(false);
   const [progressoPagamentos, setProgressoPagamentos] = useState(null);
+  const [segundosPagamentos, setSegundosPagamentos] = useState(0);
+  // Relogio do processamento: mostra que o sistema segue trabalhando mesmo numa etapa longa.
+  useEffect(() => {
+    if (!processandoPagamentos) { setSegundosPagamentos(0); return undefined; }
+    const inicio = Date.now();
+    const timer = setInterval(() => setSegundosPagamentos(Math.floor((Date.now() - inicio) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [processandoPagamentos]);
   const [resumoPagamentosSap, setResumoPagamentosSap] = useState(null);
+  const [mensagemPartidas, setMensagemPartidas] = useState('');
   const fatura = state.faturas.find((item) => item.id === faturaId);
+
+  // --- Fechar protocolo do dia (lote) e exportar a planilha do Financeiro ---
+  const [selProtocolos, setSelProtocolos] = useState([]);
+  const [soComProblema, setSoComProblema] = useState(false);
+  const [loteAbertoAuditor, setLoteAbertoAuditor] = useState('');
+  const [tratandoProblema, setTratandoProblema] = useState('');
+  const [loteExportar, setLoteExportar] = useState('');
+  const [fechandoLote, setFechandoLote] = useState(false);
+  const ehLoteFechado = (item) => String(item.lote || '').startsWith('LOTE-');
+  const protocolosAtivos = (state.protocolos || []).filter((item) => item.ativo !== false);
+  const protocolosAbertos = protocolosAtivos.filter((item) => !ehLoteFechado(item));
+  // Lotes ja fechados, agrupados — so abre a tabela do lote quando voce clica nele
+  // (ou quando ha pendencia: abre sozinho no lote com problema).
+  const protocolosFechados = protocolosAtivos.filter(ehLoteFechado);
+  const porLoteFechado = new Map();
+  protocolosFechados.forEach((item) => { const lista = porLoteFechado.get(item.lote) || []; lista.push(item); porLoteFechado.set(item.lote, lista); });
+  const loteComProblema = [...porLoteFechado.keys()].sort().reverse().find((lote) => porLoteFechado.get(lote).some((item) => item.status_pagamento === 'PROBLEMA'));
+  if (loteAbertoAuditor === '' && loteComProblema) setLoteAbertoAuditor(loteComProblema);
+  const protocolosVisiveis = (loteAbertoAuditor ? porLoteFechado.get(loteAbertoAuditor) || [] : [])
+    .filter((item) => !soComProblema || item.status_pagamento === 'PROBLEMA');
+  // Financeiro reportou problema (dados bancarios errados, duplicidade etc.): depois
+  // de corrigir, o auditor marca como tratado pra o protocolo voltar pra fila do
+  // Financeiro (status_pagamento volta a ABERTO, pra ele validar de novo).
+  const tratarProblemaProtocolo = async (item) => {
+    if (!window.confirm(`Marcar o problema do protocolo ${item.protocolo} como tratado? Ele volta para o Financeiro validar de novo.`)) return;
+    setTratandoProblema(item.id);
+    try {
+      const client = getSupabaseClient();
+      const agora = new Date().toISOString();
+      const { error } = await client.from('financeiro_protocolos').update({ status_pagamento: 'ABERTO', problema_descricao: null, devolutiva_por: null, devolutiva_em: null }).eq('id', item.id);
+      if (error) throw error;
+      const historico = {
+        id: `hist-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        fatura_id: (item.fatura_ids || [])[0] || item.id,
+        created_at: agora,
+        acao: 'PROTOCOLO_PROBLEMA_TRATADO',
+        descricao: `Auditoria tratou o problema do protocolo ${item.protocolo} (era: ${item.problema_descricao}). Protocolo voltou para o Financeiro validar.`,
+        usuario_nome: carregarSessao()?.nome || carregarSessao()?.email || 'Auditoria',
+      };
+      await client.from('auditoria_fatura_historico').insert(historico);
+      onState({ ...state, protocolos: state.protocolos.map((p) => (p.id === item.id ? { ...p, status_pagamento: 'ABERTO', problema_descricao: null } : p)), historico: [historico, ...(state.historico || [])] });
+    } catch (error) {
+      setErroFinanceiro(error.message || String(error));
+    } finally {
+      setTratandoProblema('');
+    }
+  };
+  const lotesFechados = [...new Set(protocolosAtivos.filter(ehLoteFechado).map((item) => item.lote))].sort().reverse();
+  const totalSelecionado = protocolosAtivos.filter((item) => selProtocolos.includes(item.id)).reduce((acc, item) => acc + Number(item.valor_real_a_pagar ?? item.valor ?? 0), 0);
+
+  const fecharLoteEExportar = async () => {
+    const itens = protocolosAtivos.filter((item) => selProtocolos.includes(item.id) && !ehLoteFechado(item));
+    if (!itens.length) return;
+    if (!window.confirm(`Fechar o protocolo com ${itens.length} fatura(s) (${dinheiro(totalSelecionado)}) e gerar a planilha para o Financeiro?`)) return;
+    setFechandoLote(true);
+    setErroFinanceiro('');
+    try {
+      const hoje = new Date();
+      const data = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
+      const doDia = lotesFechados.filter((item) => item.startsWith(`LOTE-${data}-`)).length;
+      const lote = `LOTE-${data}-${String(doDia + 1).padStart(2, '0')}`;
+      const next = await fecharLoteProtocolos(state, itens.map((item) => item.id), lote);
+      onState(next);
+      await exportarPlanilhaLote(lote, itens);
+      setSelProtocolos([]);
+      setLoteExportar(lote);
+    } catch (error) {
+      setErroFinanceiro(error.message || String(error));
+    } finally {
+      setFechandoLote(false);
+    }
+  };
+
+  const baixarPlanilhaLote = async () => {
+    const itens = protocolosAtivos.filter((item) => item.lote === loteExportar);
+    if (itens.length) await exportarPlanilhaLote(loteExportar, itens);
+  };
 
   const enviar = async () => {
     if (!fatura) return;
@@ -7358,46 +10756,22 @@ function Financeiro({ state, onState }) {
   // Processa um unico arquivo (SAP ou layout simples) contra o estado atual e
   // devolve o proximo estado + resumo parcial, sem mexer em state React -
   // permite encadear varios arquivos de uma pasta em sequencia.
-  const processarArquivoPagamentos = async (file, stateAtual) => {
+  const processarArquivoPagamentos = async (file, stateAtual, posicao = { indice: 0, total: 1 }) => {
+    // Andamento: texto da etapa + percentual geral (arquivos x etapas). Cede a vez ao navegador antes de cada
+    // passo pesado para a tela redesenhar; sem isso a leitura do Excel e a conciliacao congelam a aba.
+    const avancar = (texto, pct, extra = {}) => {
+      setProgressoPagamentos({
+        etapa: texto, arquivo: file.name, indice: posicao.indice, totalArquivos: posicao.total,
+        percentual: Math.min(99, Math.round(((posicao.indice + Math.min(pct, 100) / 100) / posicao.total) * 100)), ...extra,
+      });
+      return new Promise((resolve) => { setTimeout(resolve, 0); });
+    };
+    const sub = (texto, ini, fim) => (p) => { avancar(texto, p?.total ? ini + (p.carregados / p.total) * (fim - ini) : ini, { carregados: p?.carregados, total: p?.total }); };
+    await avancar('Lendo o arquivo (pode levar alguns segundos em relatórios grandes)', 2);
     const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
     const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: '' });
-    const headers = rows.length ? Object.keys(rows[0]) : [];
-
-    if (pareceRelatorioPagamentosSap(headers)) {
-      // Relatorio SAP: cobre a empresa inteira (dezenas de milhares de
-      // linhas), so persistimos e mudamos status das faturas que casaram.
-      const conciliados = conciliarPagamentosSap(stateAtual.faturas, rows);
-      const matched = conciliados.filter((item) => item.fatura_id);
-      const compensados = matched.filter((item) => item.resultado === 'PAGO' || item.resultado === 'DIVERGENTE');
-      const partidas = matched.filter((item) => item.resultado === 'PARTIDA_LANCADA');
-      const lancadasFinanceiro = matched.filter((item) => item.resultado === 'LANCADA_FINANCEIRO');
-      const cnpjDivergente = conciliados.filter((item) => item.resultado === 'CNPJ_DIVERGENTE').length;
-      const ambiguos = conciliados.filter((item) => item.resultado === 'AMBIGUO').length;
-      const naoLocalizados = conciliados.length - matched.length - cnpjDivergente - ambiguos;
-
-      const salvos = await salvarPagamentosFinanceirosEmLote(matched, (progresso) => setProgressoPagamentos({ etapa: `salvando_pagamentos (${file.name})`, ...progresso }));
-      let next = await atualizarStatusFaturasPagasEmLote(
-        { ...stateAtual, pagamentos: [...salvos.slice(0, 500), ...stateAtual.pagamentos] },
-        compensados,
-        sessao?.nome || sessao?.email || 'Usuario local',
-        (progresso) => setProgressoPagamentos({ etapa: `atualizando_faturas (${file.name})`, ...progresso }),
-      );
-      // Partida lancada sem compensacao ainda (statusComp=2) tambem precisa
-      // aparecer marcada na fatura - senao fica invisivel fora da tabela de
-      // pagamentos, mesmo ja tendo um lancamento contabil aberto no financeiro.
-      next = await marcarFaturasLancadasFinanceiroEmLote(
-        next,
-        [...partidas, ...lancadasFinanceiro],
-        (progresso) => setProgressoPagamentos({ etapa: `marcando_lancadas_financeiro (${file.name})`, ...progresso }),
-      );
-      return {
-        next,
-        resumo: {
-          totalLinhas: conciliados.length, pagas: compensados.length, partidasLancadas: partidas.length,
-          lancadasFinanceiro: lancadasFinanceiro.length, naoLocalizados, ambiguos, cnpjDivergente,
-        },
-      };
-    }
+    const resultadoSap = await importarRelatorioSap({ rows, arquivo: file.name, stateAtual, usuario: sessao?.nome || sessao?.email || '', avancar, sub });
+    if (resultadoSap) return resultadoSap;
 
     const normalizados = rows.map((row) => ({
       numero_fatura: String(row['Numero Fatura'] || row['Fatura'] || row['numero_fatura'] || ''),
@@ -7442,7 +10816,41 @@ function Financeiro({ state, onState }) {
     naoLocalizados: (a?.naoLocalizados || 0) + b.naoLocalizados,
     ambiguos: (a?.ambiguos || 0) + b.ambiguos,
     cnpjDivergente: (a?.cnpjDivergente || 0) + b.cnpjDivergente,
+    paraVincular: (a?.paraVincular || 0) + (b.paraVincular || 0),
+    lancamentosCte: (a?.lancamentosCte || 0) + (b.lancamentosCte || 0),
+    erroLancamentosCte: a?.erroLancamentosCte || b.erroLancamentosCte || '',
+    lancamentosCteOutrosFornecedores: (a?.lancamentosCteOutrosFornecedores || 0) + (b.lancamentosCteOutrosFornecedores || 0),
+    formato: [...new Set([a?.formato, b.formato].filter(Boolean).flatMap((f) => f.split(' + ')))].join(' + '),
+    contasSemCnpj: [...new Set([...(a?.contasSemCnpj || []), ...(b.contasSemCnpj || [])])],
+    linhasSemCnpj: (a?.linhasSemCnpj || 0) + (b.linhasSemCnpj || 0),
   });
+
+  // Recarrega faturas e pagamentos do banco (a tela so carrega uma vez) e reaplica
+  // o status "paga" nas faturas cujo pagamento compensado ja esta gravado mas a
+  // fatura ficou pra tras (ex.: importacao feita por outra pessoa/sessao).
+  const atualizarPartidas = async () => {
+    setErroFinanceiro('');
+    setResumoPagamentosSap(null);
+    setProcessandoPagamentos(true);
+    setProgressoPagamentos({ etapa: 'recarregando faturas e pagamentos' });
+    try {
+      const [base, extras] = await Promise.all([carregarPlataformaAuditoria(), carregarPlataformaAuditoriaFinanceiro()]);
+      let next = { ...base, ...extras };
+      const reaplicado = await reaplicarPagamentosNasFaturas(
+        next, sessao?.nome || sessao?.email || 'Usuario local',
+        (progresso) => setProgressoPagamentos({ etapa: 'atualizando_faturas', ...progresso }),
+      );
+      next = reaplicado.state;
+      onState(next);
+      setErroFinanceiro('');
+      setMensagemPartidas(`Partidas atualizadas: ${reaplicado.lidos} pagamento(s) lido(s) · ${reaplicado.pagas} fatura(s) baixada(s) · ${reaplicado.lancadas} lancamento(s) atualizado(s).`);
+    } catch (error) {
+      setErroFinanceiro(error.message || String(error));
+    } finally {
+      setProcessandoPagamentos(false);
+      setProgressoPagamentos(null);
+    }
+  };
 
   const importarPagamentos = async (event) => {
     const arquivos = Array.from(event.target.files || []).filter((file) => /\.(xlsx|xls|csv)$/i.test(file.name));
@@ -7458,9 +10866,9 @@ function Financeiro({ state, onState }) {
       const falhas = [];
       for (let indice = 0; indice < arquivos.length; indice += 1) {
         const file = arquivos[indice];
-        setProgressoPagamentos({ etapa: `arquivo ${indice + 1}/${arquivos.length}: ${file.name}` });
+        setProgressoPagamentos({ etapa: 'Iniciando', arquivo: file.name, indice, totalArquivos: arquivos.length, percentual: Math.round((indice / arquivos.length) * 100) });
         try {
-          const { next, resumo } = await processarArquivoPagamentos(file, estadoAtual);
+          const { next, resumo } = await processarArquivoPagamentos(file, estadoAtual, { indice, total: arquivos.length });
           estadoAtual = next;
           resumoTotal = somarResumos(resumoTotal, resumo);
           onState(estadoAtual);
@@ -7470,8 +10878,17 @@ function Financeiro({ state, onState }) {
       }
       setResumoPagamentosSap(resumoTotal ? { ...resumoTotal, arquivos: arquivos.length } : null);
       setErroFinanceiro(falhas.length ? `Falha ao processar ${falhas.length} arquivo(s): ${falhas.join(' | ')}` : '');
+      registrarImportacao({
+        tipo: 'sap-pagamentos', arquivos, linhas: resumoTotal?.totalLinhas ?? null,
+        status: resumoTotal ? 'OK' : 'ERRO',
+        resumo: [
+          resumoTotal && `${resumoTotal.pagas || 0} paga(s), ${resumoTotal.partidasLancadas || 0} partida(s) de fatura, ${resumoTotal.lancadasFinanceiro || 0} lançada(s) no financeiro, ${resumoTotal.lancamentosCte || 0} partida(s) de CT-e`,
+          falhas.length && `Falhas: ${falhas.join(' | ')}`,
+        ].filter(Boolean).join(' · '),
+      });
     } catch (error) {
       setErroFinanceiro(error.message || String(error));
+      registrarImportacao({ tipo: 'sap-pagamentos', arquivos, status: 'ERRO', resumo: error.message || String(error) });
     } finally {
       setProcessandoPagamentos(false);
       setProgressoPagamentos(null);
@@ -7480,11 +10897,11 @@ function Financeiro({ state, onState }) {
 
   return (
     <>
-      <div className="tabs-row">
+      {!somenteImportacao && <div className="tabs-row">
         {[
           ['protocolos', 'Protocolos'], ['solicitacoes', 'Solicitacoes e SLA'], ['boletos', 'Boletos'], ['pagamentos', 'Pagamentos'], ['dados-bancarios', 'Dados Bancarios'],
         ].map(([id, label]) => <button key={id} className={`toggle-btn ${subtab === id ? 'active' : ''}`} onClick={() => setSubtab(id)}>{label}</button>)}
-      </div>
+      </div>}
       {erroFinanceiro && <div className="hint-box compact error-text">{erroFinanceiro}</div>}
       {subtab === 'dados-bancarios' && <DadosBancariosTransportadoras sessao={sessao} />}
 
@@ -7498,7 +10915,93 @@ function Financeiro({ state, onState }) {
               <div className="audit-form-actions"><button className="btn-primary" disabled={!faturaId} onClick={enviar}>Gerar protocolo e enviar</button></div>
             </div>
           </div>
-          <SimpleTable headers={['Protocolo', 'Canal', 'Valor', 'Lote', 'Responsavel', 'Status']} rows={state.protocolos.map((item) => [item.protocolo, nomeStatus(item.canal), dinheiro(item.valor), item.lote || '-', item.responsavel_nome || '-', <Status key="s" value={item.status} />])} />
+          <div className="panel-card">
+            <div className="panel-title">Protocolo do dia — fechar e exportar planilha</div>
+            <p className="compact">Selecione as faturas que vao no protocolo e feche o lote — a planilha para o Financeiro e gerada na hora.</p>
+            <div className="actions-right" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button type="button" className="btn-secondary" onClick={() => setSelProtocolos(protocolosAbertos.map((item) => item.id))}>Selecionar todos abertos</button>
+              <button type="button" className="btn-secondary" onClick={() => setSelProtocolos([])} disabled={!selProtocolos.length}>Limpar</button>
+              <button type="button" className="btn-primary" disabled={!selProtocolos.length || fechandoLote} onClick={fecharLoteEExportar}>{fechandoLote ? 'Fechando...' : `Fechar protocolo e exportar (${selProtocolos.length} - ${dinheiro(totalSelecionado)})`}</button>
+            </div>
+          </div>
+          <div className="table-card">
+            <div className="sim-analise-tabela-wrap">
+              <table className="sim-analise-tabela">
+                <thead><tr><th /><th>Protocolo</th><th>Fatura</th><th>Transportadora</th><th>Tipo</th><th>Valor a pagar</th><th>Desconto</th><th>Responsavel</th><th>Status</th></tr></thead>
+                <tbody>
+                  {protocolosAbertos.map((item) => (
+                    <tr key={item.id}>
+                      <td><input type="checkbox" checked={selProtocolos.includes(item.id)} onChange={(e) => setSelProtocolos((prev) => (e.target.checked ? [...prev, item.id] : prev.filter((id) => id !== item.id)))} /></td>
+                      <td>{item.protocolo}</td>
+                      <td>{item.numero_fatura || '-'}</td>
+                      <td>{item.transportadora || '-'}</td>
+                      <td>{nomeStatus(item.tipo_envio || item.canal)}</td>
+                      <td>{dinheiro(item.valor_real_a_pagar ?? item.valor)}</td>
+                      <td>{Number(item.desconto_total || 0) ? dinheiro(item.desconto_total) : '-'}</td>
+                      <td>{item.responsavel_nome || '-'}</td>
+                      <td><Status value={item.status} /></td>
+                    </tr>
+                  ))}
+                  {!protocolosAbertos.length && <tr><td colSpan={9}>Nenhum protocolo em aberto.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="panel-card" style={{ marginTop: 16 }}>
+            <div className="panel-title">Lotes fechados</div>
+            <p className="compact">Cada lote fechado abre com um clique. O Financeiro valida cada fatura ou reporta um problema (coluna "Devolutiva Financeiro") — nesse caso a linha fica em vermelho: trate o que causou o problema e clique em "Marcar tratado" pra ela voltar pra fila deles.</p>
+            {!lotesFechados.length && <div className="hint-box compact">Nenhum lote fechado ainda.</div>}
+            {lotesFechados.length > 0 && (
+              <div className="tabs-row" style={{ flexWrap: 'wrap' }}>
+                {lotesFechados.map((lote) => {
+                  const itens = porLoteFechado.get(lote) || [];
+                  const problemas = itens.filter((item) => item.status_pagamento === 'PROBLEMA').length;
+                  return (
+                    <button key={lote} className={`toggle-btn ${loteAbertoAuditor === lote ? 'active' : ''}`} onClick={() => setLoteAbertoAuditor((prev) => (prev === lote ? '' : lote))}>
+                      {lote.replace('LOTE-', '')} {problemas ? `⚠ ${problemas} com problema` : '✓'}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {loteAbertoAuditor && porLoteFechado.get(loteAbertoAuditor) && (
+            <>
+              <div className="actions-right" style={{ margin: '10px 0', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <label className="compact"><input type="checkbox" checked={soComProblema} onChange={(e) => setSoComProblema(e.target.checked)} /> So com problema do Financeiro</label>
+                <button type="button" className="btn-secondary" onClick={() => exportarPlanilhaLote(loteAbertoAuditor, porLoteFechado.get(loteAbertoAuditor) || [])}>Baixar planilha deste lote</button>
+              </div>
+              <div className="table-card">
+                <div className="sim-analise-tabela-wrap">
+                  <table className="sim-analise-tabela">
+                    <thead><tr><th>Protocolo</th><th>Fatura</th><th>Transportadora</th><th>Tipo</th><th>Valor a pagar</th><th>Desconto</th><th>Responsavel</th><th>Status</th><th>Devolutiva Financeiro</th><th /></tr></thead>
+                    <tbody>
+                      {protocolosVisiveis.map((item) => (
+                        <tr key={item.id} style={item.status_pagamento === 'PROBLEMA' ? { background: '#fef2f2' } : undefined}>
+                          <td>{item.protocolo}</td>
+                          <td>{item.numero_fatura || '-'}</td>
+                          <td>{item.transportadora || '-'}</td>
+                          <td>{nomeStatus(item.tipo_envio || item.canal)}</td>
+                          <td>{dinheiro(item.valor_real_a_pagar ?? item.valor)}</td>
+                          <td>{Number(item.desconto_total || 0) ? dinheiro(item.desconto_total) : '-'}</td>
+                          <td>{item.responsavel_nome || '-'}</td>
+                          <td><Status value={item.status} /></td>
+                          <td style={{ fontSize: 12, maxWidth: 220 }}>
+                            {item.status_pagamento === 'PAGO' && <strong style={{ color: '#14733b' }}>Validado{item.pago_em ? ` em ${new Date(item.pago_em).toLocaleDateString('pt-BR')}` : ''}</strong>}
+                            {item.status_pagamento === 'PROBLEMA' && <><strong style={{ color: '#9b1111' }}>Com problema</strong><div>{item.problema_descricao}</div>{item.devolutiva_por ? <div style={{ color: '#94a3b8' }}>por {item.devolutiva_por}</div> : null}</>}
+                            {(!item.status_pagamento || item.status_pagamento === 'ABERTO') && <span style={{ color: '#94a3b8' }}>Aguardando validacao</span>}
+                          </td>
+                          <td>{item.status_pagamento === 'PROBLEMA' && <button type="button" className="btn-secondary audit-small-button" disabled={tratandoProblema === item.id} onClick={() => tratarProblemaProtocolo(item)}>Marcar tratado</button>}</td>
+                        </tr>
+                      ))}
+                      {!protocolosVisiveis.length && <tr><td colSpan={10}>Nenhum protocolo com problema neste lote.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
         </>
       )}
       {subtab === 'solicitacoes' && (
@@ -7573,6 +11076,9 @@ function Financeiro({ state, onState }) {
         </>
       )}
       {subtab === 'boletos' && (
+        <BoletosPendentesPainel faturas={state.faturas}/>
+      )}
+      {subtab === 'boletos' && (
         <div className="table-card">
           <div className="sim-analise-tabela-wrap">
             <table className="sim-analise-tabela">
@@ -7594,31 +11100,62 @@ function Financeiro({ state, onState }) {
               <div>
                 <div className="panel-title">Comprovantes de pagamento</div>
                 <p>Layout simples: Numero Fatura, Valor Pago, Data Pagamento, Documento Compensacao.</p>
-                <p>Ou exportacao SAP (contas a pagar): reconhece automaticamente as colunas Referência, Nome do fornecedor, Montante (ME), Status comp., Lançto.compensação e Lançamento contábil. So gravamos e atualizamos as faturas que casaram com o relatorio - o restante (outros fornecedores da empresa) e ignorado.</p>
+                <p>Ou exportacao SAP (contas a pagar): reconhece automaticamente as colunas Referência, Nome do fornecedor, Montante (ME), Status comp., Lançto.compensação e Lançamento contábil. Tambem aceita a FBL1N do SAP GUI (Conta, Referência, Nº documento, Doc.compensação...): o CNPJ vem pelo de-para da Conta. Partida de CT-e e fila de vinculo manual so recebem transportadora. So gravamos e atualizamos as faturas que casaram com o relatorio - o restante (outros fornecedores da empresa) e ignorado.</p>
               </div>
               <div className="audit-form-actions">
                 <button className="btn-primary" disabled={processandoPagamentos} onClick={() => pagamentoRef.current?.click()}>{processandoPagamentos ? 'Processando...' : 'Importar arquivo(s)'}</button>
                 <button className="btn-secondary" disabled={processandoPagamentos} onClick={() => pagamentoPastaRef.current?.click()}>{processandoPagamentos ? 'Processando...' : 'Importar pasta'}</button>
+                <button className="btn-secondary" disabled={processandoPagamentos} onClick={atualizarPartidas} title="Recarrega faturas e pagamentos do banco e da baixa nas faturas com pagamento ja compensado">{processandoPagamentos ? 'Processando...' : 'Atualizar partidas'}</button>
               </div>
             </div>
             <input ref={pagamentoRef} type="file" accept=".xlsx,.xls,.csv" multiple hidden onChange={importarPagamentos} />
             <input ref={pagamentoPastaRef} type="file" webkitdirectory="" directory="" multiple hidden onChange={importarPagamentos} />
             {processandoPagamentos && (
-              <div className="hint-box compact">
-                Processando{progressoPagamentos?.etapa ? `: ${progressoPagamentos.etapa}` : '...'}
-                {progressoPagamentos?.total ? ` (${progressoPagamentos.carregados}/${progressoPagamentos.total})` : ''}
+              <div className="hint-box compact" role="status" aria-live="polite">
+                {progressoPagamentos?.totalArquivos > 0 && (
+                  <div style={{ marginBottom: 6 }}>
+                    <strong>Arquivo {Math.min(progressoPagamentos.indice + 1, progressoPagamentos.totalArquivos)} de {progressoPagamentos.totalArquivos}</strong>
+                    {progressoPagamentos.arquivo ? ` · ${progressoPagamentos.arquivo}` : ''}
+                  </div>
+                )}
+                <div>
+                  {progressoPagamentos?.etapa || 'Processando...'}
+                  {progressoPagamentos?.total ? ` — ${Number(progressoPagamentos.carregados || 0).toLocaleString('pt-BR')} de ${progressoPagamentos.total.toLocaleString('pt-BR')}` : ''}
+                </div>
+                {Number.isFinite(progressoPagamentos?.percentual) && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                    <div style={{ flex: 1, height: 10, background: '#e2e8f0', borderRadius: 6, overflow: 'hidden' }} aria-hidden="true">
+                      <div style={{ width: `${progressoPagamentos.percentual}%`, height: '100%', background: '#315ee7', transition: 'width .3s' }} />
+                    </div>
+                    <strong style={{ minWidth: 40, textAlign: 'right' }}>{progressoPagamentos.percentual}%</strong>
+                  </div>
+                )}
+                <div style={{ marginTop: 4, fontSize: 12, color: '#64748b' }}>
+                  Tempo decorrido: {Math.floor(segundosPagamentos / 60)}min {String(segundosPagamentos % 60).padStart(2, '0')}s · não feche esta janela até terminar.
+                </div>
               </div>
             )}
+            {mensagemPartidas && !processandoPagamentos && <div className="hint-box compact">{mensagemPartidas}</div>}
             {resumoPagamentosSap && (
               <div className="hint-box compact">
                 {resumoPagamentosSap.arquivos > 1 ? `${resumoPagamentosSap.arquivos} arquivo(s) processado(s)` : 'Relatorio processado'}: {resumoPagamentosSap.totalLinhas} linha(s) · <strong>{resumoPagamentosSap.pagas}</strong> fatura(s) marcada(s) como paga(s) ·{' '}
                 <strong>{resumoPagamentosSap.lancadasFinanceiro || 0}</strong> ja lancada(s) no financeiro (aguardando pagamento final) ·{' '}
-                <strong>{resumoPagamentosSap.partidasLancadas}</strong> com partida lancada aguardando compensacao · {resumoPagamentosSap.naoLocalizados} sem fatura correspondente
+                {resumoPagamentosSap.naoLocalizados} sem fatura correspondente
                 {resumoPagamentosSap.cnpjDivergente ? ` · ${resumoPagamentosSap.cnpjDivergente} com numero de fatura batendo mas CNPJ da transportadora divergente (nao casado por seguranca)` : ''}
                 {resumoPagamentosSap.ambiguos ? ` · ${resumoPagamentosSap.ambiguos} ambiguo(s) (numero de fatura repetido para o mesmo CNPJ)` : ''}.
+                {resumoPagamentosSap.paraVincular ? <> <strong>{resumoPagamentosSap.paraVincular}</strong> linha(s) do SAP guardada(s) para vincular a mao no painel abaixo.</> : null}
+                {resumoPagamentosSap.lancamentosCte ? <> <strong>{resumoPagamentosSap.lancamentosCte.toLocaleString('pt-BR')}</strong> linha(s) de lancamento de CT-e gravada(s) para a provisao.</> : null}
+                {resumoPagamentosSap.lancamentosCteOutrosFornecedores ? <> {resumoPagamentosSap.lancamentosCteOutrosFornecedores.toLocaleString('pt-BR')} linha(s) com cara de CT-e de fornecedores que nao sao transportadora ignorada(s).</> : null}
+                {resumoPagamentosSap.formato ? <> Formato: {resumoPagamentosSap.formato}.</> : null}
+                {resumoPagamentosSap.linhasSemCnpj ? <> <span className="error-text">{resumoPagamentosSap.linhasSemCnpj} linha(s) da FBL1N sem CNPJ conhecido (conta(s) {resumoPagamentosSap.contasSemCnpj.slice(0, 15).join(', ')}{resumoPagamentosSap.contasSemCnpj.length > 15 ? '...' : ''}): complete o de-para de fornecedores SAP.</span></> : null}
+                {resumoPagamentosSap.erroLancamentosCte ? <> <span className="error-text">Lancamentos de CT-e nao gravados: {resumoPagamentosSap.erroLancamentosCte}</span></> : null}
               </div>
             )}
           </div>
+          {!somenteImportacao && (<>
+          <ProvisaoCtesPainel />
+          <VincularPagamentosSap state={state} onState={onState} sessao={sessao} />
+          <DesfazerVinculosSap state={state} onState={onState} sessao={sessao} />
           <SimpleTable
             headers={['Fatura', 'Transportadora', 'Vencimento', 'Valor pago', 'Data', 'Partida (compensação)', 'Lançamento contábil', 'Resultado', 'Diferenca']}
             rows={state.pagamentos.map((item) => {
@@ -7635,6 +11172,7 @@ function Financeiro({ state, onState }) {
             })}
             empty="Nenhum relatorio financeiro importado."
           />
+          </>)}
         </>
       )}
     </>
@@ -7657,13 +11195,123 @@ function SimpleTable({ headers, rows, empty = 'Nenhum registro encontrado.' }) {
   );
 }
 
-export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', embedded = false, onMudarPagina, onAbrirTransportadoras }) {
+export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', embedded = false, onMudarPagina, onAbrirTransportadoras, filtroExterno = null, somenteImportacao = '' }) {
   const [tab, setTab] = useState(initialTab);
   const [state, setState] = useState(null);
   const [erro, setErro] = useState('');
-  // Vinda do Painel: clicou num status/auditor/etc e quer ver a lista real de
-  // faturas ja filtrada, sem ter que reaplicar os filtros na aba Faturas.
-  const [filtrosIniciaisFaturas, setFiltrosIniciaisFaturas] = useState(null);
+  // Vinda do Painel (ou do aviso de prazo do App): clicou num status/auditor/etc
+  // e quer ver a lista real de faturas ja filtrada, sem reaplicar filtros.
+  const [filtrosIniciaisFaturas, setFiltrosIniciaisFaturas] = useState(filtroExterno);
+  useEffect(() => { if (filtroExterno) { setFiltrosIniciaisFaturas(filtroExterno); setTab('faturas'); } }, [filtroExterno]);
+  // Envio de laudo por e-mail pelo Robo (apos o OK do auditor): a fila gera e envia o laudo consolidado de
+  // uma transportadora por vez (o laudo e montado na tela de Faturas) e volta para a aba Robo no fim.
+  const [filaEmailRobo, setFilaEmailRobo] = useState([]);
+  const [emailRoboEmCurso, setEmailRoboEmCurso] = useState(false);
+  const [resultadosEmailRobo, setResultadosEmailRobo] = useState([]);
+  const enviarLaudosPorEmailRobo = (grupos, origem = 'auto', opcoes = {}) => {
+    if (!grupos?.length) return;
+    setResultadosEmailRobo([]);
+    setFilaEmailRobo((prev) => [...prev, ...grupos.map((g) => ({ ...g, origem, reenvio: Boolean(opcoes.reenvio) }))]);
+  };
+  useEffect(() => {
+    if (emailRoboEmCurso || !filaEmailRobo.length) return;
+    const [proximo, ...resto] = filaEmailRobo;
+    setFilaEmailRobo(resto);
+    setEmailRoboEmCurso(true);
+    setFiltrosIniciaisFaturas({
+      chave: Date.now(), filtro: proximo.transportadora, selecionarIds: proximo.ids, acaoAuto: 'laudo-transportador-lote-email', origemEmail: proximo.origem, reenvioEmail: proximo.reenvio,
+      aoConcluirEmail: (r) => {
+        setResultadosEmailRobo((atual) => [...atual, { transportadora: proximo.transportadora, ...r }]);
+        setEmailRoboEmCurso(false);
+      },
+    });
+    setTab('faturas');
+  }, [filaEmailRobo, emailRoboEmCurso]);
+  useEffect(() => {
+    if (!emailRoboEmCurso && !filaEmailRobo.length && resultadosEmailRobo.length) setTab('robo');
+  }, [emailRoboEmCurso, filaEmailRobo, resultadosEmailRobo]);
+
+  // Envio direto (Automacao > Robo Auditor): laudos que o robo ja aprovou sozinho saem por e-mail assim que a
+  // Auditoria abre (o laudo e montado na tela). Uma vez por carga da pagina; o servidor trava contra envio duplo.
+  const envioDiretoVerificado = useRef(false);
+  useEffect(() => {
+    if (embedded || somenteImportacao || !state || state.modo !== 'SUPABASE' || envioDiretoVerificado.current) return;
+    envioDiretoVerificado.current = true;
+    (async () => {
+      try {
+        const [{ lista }, fila] = await Promise.all([listarRoboTransportadoras(), listarFilaAuditorRobo()]);
+        // Envio direto ligado OU laudo de CT-e sem vinculo de NF; precisa ter e-mail cadastrado.
+        // CT-e sem NF so sai sozinho se a transportadora estiver em e-mail automatico ou envio direto:
+        // em "Auditor envia (manual)" o laudo fica aprovado na fila e o auditor envia.
+        const comEmail = new Map((lista || []).filter((c) => c.ativo && String(c.emails_transportadora || '').trim()).map((c) => [normNome(c.transportadora), c]));
+        if (!comEmail.size) return;
+        const porId = new Map((state.faturas || []).map((f) => [String(f.id), f]));
+        const grupos = new Map();
+        (fila || []).forEach((e) => {
+          if (e.decisao !== 'ENVIAR_LAUDO' || e.acao_executada || ![ROBO_ENVIO_DIRETO_POR, ROBO_SEM_NF_POR].includes(e.aprovado_auditor_por)) return;
+          const f = porId.get(String(e.fatura_id));
+          const cfg = f && comEmail.get(normNome(f.transportadora));
+          if (!cfg || !STATUS_ROBO_AUDITA.includes(f.status)) return;
+          if (e.aprovado_auditor_por === ROBO_ENVIO_DIRETO_POR && !cfg.envio_direto) return;
+          if (e.aprovado_auditor_por === ROBO_SEM_NF_POR && !cfg.envio_direto && !cfg.email_automatico) return;
+          const g = grupos.get(normNome(f.transportadora)) || { transportadora: f.transportadora, ids: [] };
+          if (g.ids.length < 300) g.ids.push(String(f.id));
+          grupos.set(normNome(f.transportadora), g);
+        });
+        if (grupos.size) enviarLaudosPorEmailRobo([...grupos.values()], 'auto');
+      } catch (ex) { console.warn('[robo] envio direto nao verificado:', ex?.message || ex); }
+    })();
+  }, [state, embedded]);
+
+  // Fatura aberta por cima da aba atual (Robo / Meu Painel), sem trocar de aba.
+  const [faturaOverlayId, setFaturaOverlayId] = useState(null);
+  const faturaOverlay = faturaOverlayId && state ? state.faturas.find((f) => String(f.id) === String(faturaOverlayId)) : null;
+
+  // Importador "SAP - pagamentos e partidas" aberto por cima do Diagnostico (o original continua no Financeiro).
+  const [importSapAberto, setImportSapAberto] = useState(false);
+  const [versaoImportSap, setVersaoImportSap] = useState(0);
+  const fecharImportSap = () => { setImportSapAberto(false); setVersaoImportSap((v) => v + 1); };
+  useEffect(() => {
+    if (!importSapAberto) return undefined;
+    const aoTeclar = (ev) => {
+      if (ev.key !== 'Escape') return;
+      if (ev.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName)) return;
+      fecharImportSap();
+    };
+    window.addEventListener('keydown', aoTeclar);
+    return () => window.removeEventListener('keydown', aoTeclar);
+  }, [importSapAberto]);
+
+  // Recorte do Diagnostico aberto na lista de Faturas, por cima (ESC ou Fechar volta ao Diagnostico como estava).
+  const [recorteFaturas, setRecorteFaturas] = useState(null); // { ids: Set, chave, total }
+  const stateRecorte = useMemo(() => (recorteFaturas && state
+    ? { ...state, faturas: state.faturas.filter((f) => recorteFaturas.ids.has(f.id)) }
+    : null), [recorteFaturas, state]);
+  // A lista trabalha so com o recorte: o que ela devolver e mesclado de volta na lista completa (por id),
+  // sem perder as faturas que ficaram fora do recorte.
+  const onStateRecorte = (arg) => setState((prev) => {
+    const base = { ...prev, faturas: prev.faturas.filter((f) => recorteFaturas?.ids.has(f.id)) };
+    const next = typeof arg === 'function' ? arg(base) : arg;
+    if (!next) return prev;
+    const porId = new Map((next.faturas || []).map((f) => [f.id, f]));
+    const faturas = prev.faturas.map((f) => porId.get(f.id) || f);
+    const conhecidas = new Set(prev.faturas.map((f) => f.id));
+    (next.faturas || []).forEach((f) => { if (!conhecidas.has(f.id)) faturas.push(f); });
+    return { ...next, faturas };
+  });
+  useEffect(() => {
+    if (!recorteFaturas) return undefined;
+    const aoTeclar = (ev) => {
+      if (ev.key !== 'Escape' || faturaOverlayId) return;
+      const alvo = ev.target;
+      // Nao fecha enquanto digita num campo.
+      if (alvo && ['INPUT', 'TEXTAREA', 'SELECT'].includes(alvo.tagName)) return;
+      setRecorteFaturas(null);
+    };
+    window.addEventListener('keydown', aoTeclar);
+    return () => window.removeEventListener('keydown', aoTeclar);
+  }, [recorteFaturas, faturaOverlayId]);
+
   const irParaFaturasComFiltro = (filtros) => {
     setFiltrosIniciaisFaturas({ chave: Date.now(), ...filtros });
     setTab('faturas');
@@ -7685,22 +11333,63 @@ export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', e
     carregarPlataformaAuditoria().then(setState).catch((error) => setErro(error.message));
   }, []);
 
+  // Faturas gravadas com nome de filial/cidade mas CNPJ do cadastro: grava o nome
+  // oficial (e o auditor da carteira) e recarrega os dados. Uma vez por sessao.
+  useEffect(() => {
+    if (!state || state.modo !== 'SUPABASE') return;
+    try {
+      if (sessionStorage.getItem('cf_corrigiu_nomes_cnpj_v3')) return;
+      sessionStorage.setItem('cf_corrigiu_nomes_cnpj_v3', '1');
+    } catch { /* sessionStorage indisponivel: roda mesmo assim */ }
+    const usuario = carregarSessao();
+    corrigirNomesFaturasPorCnpj({ usuarioNome: usuario?.nome || usuario?.email || 'Sistema' })
+      .then((r) => {
+        console.info('[auditoria] correcao de nomes por CNPJ:', r);
+        if (r?.renomeadas > 0) carregarPlataformaAuditoria().then(setState).catch(() => {});
+      })
+      .catch((e) => console.warn('[auditoria] correcao de nomes por CNPJ falhou:', e?.message || e));
+  }, [state?.modo]);
+
   useEffect(() => setTab(initialTab), [initialTab]);
 
   // protocolos/solicitacaoHistorico/pagamentos so a aba Financeiro usa — busca
   // sob demanda na primeira vez que ela abre, em vez de atrasar a tela inicial.
   const [financeiroExtrasCarregados, setFinanceiroExtrasCarregados] = useState(false);
+  const [financeiroExtrasProntos, setFinanceiroExtrasProntos] = useState(false);
   useEffect(() => {
-    if (tab !== 'financeiro' || financeiroExtrasCarregados || !state || state.modo !== 'SUPABASE') return;
+    if ((tab !== 'financeiro' && somenteImportacao !== 'sap' && !importSapAberto) || financeiroExtrasCarregados || !state || state.modo !== 'SUPABASE') return;
     setFinanceiroExtrasCarregados(true);
     carregarPlataformaAuditoriaFinanceiro()
       .then((extras) => setState((prev) => (prev ? { ...prev, ...extras } : prev)))
-      .catch((error) => setErro(error.message));
-  }, [tab, financeiroExtrasCarregados, state]);
+      .catch((error) => setErro(error.message))
+      .finally(() => setFinanceiroExtrasProntos(true));
+  }, [tab, financeiroExtrasCarregados, state, importSapAberto]);
 
   const restaurar = () => setState({ ...restaurarDemonstracaoAuditoria(), modo: 'DEMONSTRACAO_LOCAL' });
 
   if (!state) return <div className="panel-card">{erro ? `Erro: ${erro}` : 'Carregando Plataforma de Auditoria de Fretes...'}</div>;
+
+  // Janela da Central de importacoes do Dashboard: so o importador pedido.
+  if (somenteImportacao === 'faturas') return <Faturas state={state} onState={setState} modo="importacao" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} />;
+  if (somenteImportacao === 'sap') {
+    if (state.modo === 'SUPABASE' && !financeiroExtrasProntos) return <div className="panel-card">Carregando dados da Central Financeira...</div>;
+    return <Financeiro state={state} onState={setState} somenteImportacao />;
+  }
+
+  // Perfil Financeiro (fora da auditoria): modulo proprio, sem as outras abas
+  // (Faturas, Gestao etc.) — so o menu ja restringe a pagina, mas essa tela tinha
+  // suas proprias abas internas que davam acesso ao resto da auditoria.
+  if (carregarSessao()?.perfil === 'FINANCEIRO') {
+    return (
+      <div className="page-shell audit-platform-page">
+        <div className="page-header">
+          <h1>Protocolos — Financeiro</h1>
+          <p>Lotes fechados pela auditoria de fretes para pagamento.</p>
+        </div>
+        <Financeiro state={state} onState={setState} />
+      </div>
+    );
+  }
 
   if (embedded) {
     return <Faturas state={state} onState={setState} modo={initialTab === 'auditoria-cte' ? 'auditoria-cte' : 'faturas'} onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} />;
@@ -7721,7 +11410,10 @@ export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', e
       <div className="tabs-row audit-main-tabs">
         {TABS.map(([id, label]) => <button key={id} className={`toggle-btn ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>{label}</button>)}
       </div>
+      {tab === 'meu-painel' && <MeuPainelAuditor state={state} onAbrirFatura={(f) => setFaturaOverlayId(f.id)} onEnviarEmailLaudo={enviarLaudosPorEmailRobo} />}
+      {tab === 'robo' && <RoboAuditoriaPainel state={state} onState={setState} onAbrirFatura={(f) => setFaturaOverlayId(f.id)} onAbrirConsolidado={(transportadora, fats) => irParaFaturasComFiltro({ filtro: transportadora, selecionarIds: fats.map((f) => f.id), acaoAuto: 'laudo-transportador-lote' })} onEnviarEmail={enviarLaudosPorEmailRobo} resultadosEmail={resultadosEmailRobo} onLimparResultadosEmail={() => setResultadosEmailRobo([])} />}
       {tab === 'dashboard' && <Dashboard state={state} />}
+      {tab === 'diagnostico' && <DiagnosticoFaturasPainel state={state} onState={setState} onAbrirFatura={(f) => setFaturaOverlayId(f.id)} onAbrirFaturas={(ids) => setRecorteFaturas({ ids: new Set(ids), chave: Date.now() })} onImportarSap={() => setImportSapAberto(true)} versaoImportSap={versaoImportSap} liberarEmLote={(faturas, resposta, aoProgredir) => liberarFaturasEmLote({ state, faturas, respostaAuditor: resposta, sessao: carregarSessao(), aoProgredir })} conferirCobranca={conferirCobrancaAMaiorLote} />}
       {tab === 'painel' && (
         <PainelAcompanhamento
           state={state}
@@ -7742,7 +11434,31 @@ export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', e
       {tab === 'aprovacao' && <AprovacaoGestao state={state} onState={setState} />}
       {tab === 'gestao' && <Gestao state={state} onState={setState} />}
       {tab === 'financeiro' && <Financeiro state={state} onState={setState} />}
+      {importSapAberto && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 2950, overflow: 'auto', background: '#eef3f9', padding: 16 }}>
+          <div className="panel-card" style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 10 }}>
+            <span><strong>Importar SAP — pagamentos e partidas</strong> (o mesmo importador do Financeiro). ESC ou Fechar volta ao Diagnóstico, que reconfere as partidas.</span>
+            <button type="button" className="btn-secondary" onClick={fecharImportSap}>Fechar e voltar ao Diagnóstico</button>
+          </div>
+          {state.modo === 'SUPABASE' && !financeiroExtrasProntos
+            ? <div className="panel-card">Carregando dados da Central Financeira...</div>
+            : <Financeiro state={state} onState={setState} somenteImportacao />}
+        </div>
+      )}
+      {recorteFaturas && stateRecorte && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 2900, overflow: 'auto', background: '#eef3f9', padding: 16 }}>
+          <div className="panel-card" style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 10 }}>
+            <span><strong>Faturas do Diagnóstico</strong> — {stateRecorte.faturas.length} fatura(s) do recorte. Tudo o que fizer aqui vale para a fatura; ESC ou Fechar volta ao Diagnóstico.</span>
+            <button type="button" className="btn-secondary" onClick={() => setRecorteFaturas(null)}>Fechar e voltar ao Diagnóstico</button>
+          </div>
+          <Faturas key={recorteFaturas.chave} state={stateRecorte} onState={onStateRecorte} modo="faturas" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} filtrosIniciais={{ chave: recorteFaturas.chave, visao: 'todas' }} />
+        </div>
+      )}
+      {faturaOverlay && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 3000, overflow: 'auto', background: '#eef3f9', padding: 16 }}>
+          <FaturaDetalhe state={state} fatura={faturaOverlay} onClose={() => setFaturaOverlayId(null)} onState={setState} />
+        </div>
+      )}
     </div>
   );
 }
-

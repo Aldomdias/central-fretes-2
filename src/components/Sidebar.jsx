@@ -1,7 +1,7 @@
 import { usuarioTemAcesso } from '../utils/authLocal';
 import amdLogo from '../assets/amd-log.png';
 
-const MENU_GRUPOS = [
+export const MENU_GRUPOS = [
   {
     titulo: 'Inicio',
     itens: [
@@ -16,11 +16,14 @@ const MENU_GRUPOS = [
       { chave: 'simulador-reversa', label: 'Simulador Reversa' },
       { chave: 'produtos-catalogo', label: 'Catalogo de produtos' },
       { chave: 'tabelas-negociacao', label: 'Negociacoes' },
+      { chave: 'fracionado-portal', label: 'Portal tabelas fracionado' },
       { chave: 'reajustes', label: 'Reajustes' },
       { chave: 'perda-realizado', label: 'Perda por transportadora' },
       { chave: 'oportunidade-origem', label: 'Oportunidade por origem' },
       { chave: 'oportunidade-transportadora', label: 'Oportunidade transportadora' },
       { chave: 'simular-saida-transportadora', label: 'Saida de transportadora' },
+      { chave: 'tabela-padrao-b2c', label: 'Tabela padrao B2C' },
+      { chave: 'rotas-b2c', label: 'Rotas B2C (download)' },
       { chave: 'gestao-contratos', label: 'Gestao de contratos' },
     ],
   },
@@ -28,13 +31,18 @@ const MENU_GRUPOS = [
     titulo: 'Operacao',
     itens: [
       { chave: 'tracking', label: 'Tracking' },
+      { chave: 'consulta-tracking', label: 'Consulta Tracking' },
       { chave: 'tracking-prazos', label: 'Acompanhar entregas' },
       { chave: 'torre-controle', label: 'Torre de controle' },
+      { chave: 'painel-black', label: 'Painel Black' },
       { chave: 'painel-operacao', label: 'Painel operacao' },
-      { chave: 'lotacao', label: 'Lotacao tabelas' },
+      { chave: 'lotacao-cotacao', label: 'Gestao de tabelas lotacao' },
+      { chave: 'lotacao', label: 'Gestao de tabelas lotacao', soSemAcesso: 'lotacao-cotacao' },
       { chave: 'lotacao-operacao', label: 'Lotacao operacao' },
+      { chave: 'lotacao-transgp', label: 'Auditoria TransGP (API)' },
       { chave: 'autorizacoes-transporte-b2c', label: 'Autorizacoes transporte B2C' },
       { chave: 'autorizacoes-transporte-atacado', label: 'Autorizacoes transporte Atacado' },
+      { chave: 'autorizacoes-transporte-lotacao', label: 'Autorizacoes Lotacao' },
       { chave: 'autorizacoes-suprimentos', label: 'Autorizacoes Suprimentos' },
     ],
   },
@@ -44,6 +52,7 @@ const MENU_GRUPOS = [
       { chave: 'cte', label: 'CT-e' },
       { chave: 'cte-origem-destino', label: 'CT-e Origem x Destino' },
       { chave: 'auditoria-cte', label: 'Auditoria CT-e' },
+      { chave: 'alertas-cte-valor', label: 'Alerta CT-e valor alto' },
       { chave: 'auditoria-ecommerce', label: 'Auditoria E-commerce' },
       { chave: 'lotacao-auditoria', label: 'Auditoria lotacao' },
       { chave: 'painel-auditoria', label: 'Painel auditoria' },
@@ -55,7 +64,14 @@ const MENU_GRUPOS = [
       { chave: 'avaliacao-prazos', label: 'Prazos' },
       { chave: 'prazo-pagamento', label: 'Prazo de pagamento' },
       { chave: 'importar-descontos-obtidos', label: 'Importar descontos obtidos' },
-      { chave: 'painel-descontos-obtidos', label: 'Painel descontos obtidos' },
+      { chave: 'painel-descontos-obtidos', label: 'Central de controle' },
+    ],
+  },
+  {
+    titulo: 'Automacao',
+    itens: [
+      { chave: 'robos', label: 'Robos (Automacao)' },
+      { chave: 'perguntas-ia', label: 'Perguntas para a IA' },
     ],
   },
   {
@@ -70,6 +86,7 @@ const MENU_GRUPOS = [
       { chave: 'transportadoras', label: 'Transportadoras' },
       { chave: 'usuarios', label: 'Usuarios' },
       { chave: 'usuarios-ativos', label: 'Usuarios ativos' },
+      { chave: 'consumo-sistema', label: 'Consumo do sistema' },
       { chave: 'ferramentas', label: 'Ferramentas' },
     ],
   },
@@ -91,8 +108,10 @@ const ICONS = {
   'tracking-prazos': 'M4 19V5m0 14h16M7 15l3-3 3 2 5-7m0 0h-4m4 0v4',
   'auditoria-ecommerce': 'M3 3v18h18M7 15l4-4 3 3 5-6',
   'torre-controle': 'M5 20V9h4v11H5zm5 0V4h4v16h-4zm5 0v-7h4v7h-4z',
+  'painel-black': 'M3 7h11v9H3V7zm11 3h4l3 3v3h-7v-6zM7 19a2 2 0 100-4 2 2 0 000 4zm10 0a2 2 0 100-4 2 2 0 000 4z',
   reajustes: 'M4 17l6-6 4 4 6-8m0 0h-5m5 0v5',
   'gestao-contratos': 'M7 3h7l5 5v13H7a2 2 0 01-2-2V5a2 2 0 012-2zm7 0v5h5M9 13h6M9 17h4',
+  robos: 'M9 3h6v3H9V3zm-4 5h14a1 1 0 011 1v9a1 1 0 01-1 1H5a1 1 0 01-1-1V9a1 1 0 011-1zm4 4h.01M15 12h.01M9 16h6',
   importacao: 'M12 3v12m0 0l-4-4m4 4l4-4M5 19h14',
   'importacao-ia-tabelas': 'M12 3l2.2 4.5L19 8.2l-3.5 3.3.8 4.8L12 14l-4.3 2.3.8-4.8L5 8.2l4.8-.7L12 3z',
   formatacao: 'M4 6h16M4 11h16M4 16h10',
@@ -100,6 +119,8 @@ const ICONS = {
   'icms-uf': 'M4 4h16v16H4V4zm4 4h8M8 12h8M8 16h5',
   usuarios: 'M16 11a4 4 0 10-8 0 4 4 0 008 0zm-12 9a8 8 0 0116 0',
   'usuarios-ativos': 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z',
+  'consumo-sistema': 'M4 19h16M6 16V9m4 7V5m4 11v-5m4 5V7',
+  'perguntas-ia': 'M8 10h8M8 14h5m-7 6l3-3h9a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v9a2 2 0 002 2h1v3z',
   'minha-senha': 'M7 11V8a5 5 0 0110 0v3m-11 0h12v10H6V11zm6 4v3',
 };
 
@@ -139,12 +160,17 @@ export default function Sidebar({
   recolhida = false,
   menuMobileAberto = false,
   onFecharMobile,
+  preferencias,
+  onPreferencias,
 }) {
   const inicial = (usuario?.nome || 'A')[0].toUpperCase();
   const grupos = MENU_GRUPOS
     .map((grupo) => ({
       ...grupo,
-      itens: grupo.itens.filter((item) => item.chave === 'conceito-app' || usuarioTemAcesso(usuario, item.chave)),
+      itens: grupo.itens.filter((item) => {
+        if (item.soSemAcesso && usuarioTemAcesso(usuario, item.soSemAcesso)) return false;
+        return item.chave === 'conceito-app' || usuarioTemAcesso(usuario, item.chave);
+      }),
     }))
     .filter((grupo) => grupo.itens.length);
 
@@ -159,8 +185,8 @@ export default function Sidebar({
 
       <aside className={`sidebar-app ${recolhida ? 'is-collapsed' : ''} ${menuMobileAberto ? 'is-mobile-open' : ''}`}>
         <div className="sidebar-brand">
-          <div className="brand-mark">A</div>
-          <img src={amdLogo} alt="AMD LOG" className="brand-logo" />
+          <div className="brand-mark">{preferencias?.identidade === 'cantu' ? 'C' : 'A'}</div>
+          {preferencias?.identidade === 'cantu' ? <div className="cantu-wordmark" aria-label="Cantu">cantu</div> : <img src={amdLogo} alt="AMD LOG" className="brand-logo" />}
           <div className="brand-copy">
             <strong>Central de Fretes</strong>
             <span>Operacao, simulacao e auditoria</span>
@@ -187,6 +213,23 @@ export default function Sidebar({
         </nav>
 
         <div className="sidebar-footer-note">
+          <div className="appearance-controls" aria-label="Aparência">
+            <label>
+              <span>Identidade</span>
+              <select value={preferencias?.identidade || 'amd'} onChange={(event) => onPreferencias({ ...preferencias, identidade: event.target.value })}>
+                <option value="amd">AMD</option>
+                <option value="cantu">Cantu</option>
+              </select>
+            </label>
+            <label>
+              <span>Tema</span>
+              <select value={preferencias?.modoCor || 'automatico'} onChange={(event) => onPreferencias({ ...preferencias, modoCor: event.target.value })}>
+                <option value="claro">Claro</option>
+                <option value="escuro">Escuro</option>
+                <option value="automatico">Automático</option>
+              </select>
+            </label>
+          </div>
           <div className="sidebar-user-row">
             <div className="sidebar-avatar">{inicial}</div>
             <div className="sidebar-user-meta">

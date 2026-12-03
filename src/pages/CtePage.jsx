@@ -3,6 +3,9 @@ import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import BaseCtesStatus, { invalidarStatusBaseCtes } from '../components/BaseCtesStatus';
 import AmdProcessingOverlay from '../components/AmdProcessingOverlay';
 import { parseRealizadoCtesFile } from '../utils/realizadoCtes';
+import { lerCteXml } from '../utils/cteXml';
+import { guardarXmlsOriginais, montarRegistroXml } from '../services/cteXmlOriginalService';
+import { registrarImportacao } from '../services/importacoesStatusService';
 import {
   competenciaPrecisaEnxuta,
   competenciaPrecisaProcessamento,
@@ -20,6 +23,7 @@ import {
   aplicarVinculoTransportadora,
   carregarVinculosTransportadoras,
   criarMapaVinculosTransportadoras,
+  expandirTermosBuscaTransportadora,
 } from '../services/vinculosTransportadorasService';
 import {
   aplicarPoliticaBaseCte,
@@ -150,6 +154,19 @@ function termoBuscaLike(valor = '') {
   return String(valor || '').trim().replace(/[%*,()]/g, ' ');
 }
 
+// Cidade com ou sem acento: troca vogais e "c" (com ou sem acento) pelo curinga
+// "_" do LIKE, assim "Itajai" casa com "ITAJAÍ" e "São Paulo" com "SAO PAULO".
+// Funciona tanto no ilike do PostgREST quanto no like da RPC (sem migration).
+function padraoCidadeSemAcento(valor = '') {
+  const texto = termoBuscaLike(valor);
+  if (!texto) return '';
+  return texto
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[_%]/g, ' ')
+    .replace(/[aeioucAEIOUC]/g, '_');
+}
+
 function somenteDigitosChave(valor = '') {
   return String(valor || '').replace(/\D/g, '');
 }
@@ -225,6 +242,19 @@ function getTransportadora(row) {
 
 function getTransportadoraOriginal(row) {
   return campo(row, 'transportadora_cte_original', 'transportadora_original_cte', 'transportadora_original') || getTransportadora(row);
+}
+
+function getCnpjTransportadora(row) {
+  const informado = String(campo(row, 'cnpj_transportadora', 'cnpjTransportadora', 'cnpj_transportador') || '').replace(/\D/g, '');
+  if (informado.length === 14) return informado;
+  const chave = String(getChaveCte(row) || '').replace(/\D/g, '');
+  return chave.length === 44 ? chave.slice(6, 20) : '';
+}
+
+function fmtCnpj(value) {
+  const digits = String(value || '').replace(/\D/g, '').slice(0, 14);
+  if (digits.length !== 14) return digits || '-';
+  return digits.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
 }
 
 function aplicarVinculosTransportadorasRows(rows = [], mapaVinculos) {
@@ -643,8 +673,8 @@ function aplicarFiltros(query, filtros = {}, opcoes = {}) {
   // Prefixos preservam o uso de indice. O curinga no inicio fazia o banco
   // varrer a tabela inteira mesmo com transportadora, origem e periodo.
   if (filtros.transportadoraRealizada) query = query.ilike('transportadora', `${filtros.transportadoraRealizada}%`);
-  if (filtros.origem) query = query.ilike('cidade_origem', `${filtros.origem}%`);
-  if (filtros.destino) query = query.ilike('cidade_destino', `${filtros.destino}%`);
+  if (filtros.origem) query = query.ilike('cidade_origem', `${padraoCidadeSemAcento(filtros.origem)}%`);
+  if (filtros.destino) query = query.ilike('cidade_destino', `${padraoCidadeSemAcento(filtros.destino)}%`);
   if (filtros.inicio) query = query.gte('data_emissao', filtros.inicio);
   if (filtros.fim) query = query.lte('data_emissao', filtros.fim);
   // Antes o canal era aplicado apenas no navegador, depois de baixar todo o
@@ -676,8 +706,8 @@ function aplicarFiltroCanalNormalizado(rows = [], filtros = {}) {
 async function consultarCtesOtimizado(supabase, filtros, limite, offset = 0) {
   return supabase.rpc('buscar_realizado_local_ctes_otimizado', {
     p_transportadora: filtros.transportadoraRealizada || '',
-    p_origem: filtros.origem || '',
-    p_destino: filtros.destino || '',
+    p_origem: padraoCidadeSemAcento(filtros.origem),
+    p_destino: padraoCidadeSemAcento(filtros.destino),
     p_canal: filtros.canal || '',
     p_uf_origem: filtros.ufOrigem || '',
     p_uf_destino: filtros.ufDestino || '',
@@ -686,6 +716,40 @@ async function consultarCtesOtimizado(supabase, filtros, limite, offset = 0) {
     p_limite: limite,
     p_offset: offset,
   });
+}
+
+function chaveLinhaCte(row) {
+  return row?.id ?? row?.chave_cte ?? JSON.stringify(row);
+}
+
+function ordenarPorEmissaoDesc(rows = []) {
+  return [...rows].sort((a, b) => String(b?.data_emissao || '').localeCompare(String(a?.data_emissao || '')));
+}
+
+// Quando o nome digitado é o nome vinculado (ex.: MOVIMENTE) e no CT-e consta o
+// nome original (ex.: MVT), a busca precisa rodar para cada nome original.
+function termosTransportadoraDaBusca(filtros = {}) {
+  const termos = (filtros.termosTransportadora || []).filter(Boolean);
+  return !filtros.buscaDocumento && termos.length > 1 ? termos : null;
+}
+
+async function consultarCtesTodosTermos(supabase, filtros, termos, limitePorTermo) {
+  const vistos = new Set();
+  const linhas = [];
+  for (const termo of termos) {
+    const resposta = await executarQuerySupabaseComRetry(
+      () => consultarCtesOtimizado(supabase, { ...filtros, transportadoraRealizada: termo }, limitePorTermo, 0),
+      `Erro Supabase (${TABELA}) ao buscar CT-es da transportadora ${termo}`,
+    );
+    if (resposta?.error) throw new Error(`Erro Supabase (${TABELA}): ${resposta.error.message}`);
+    (resposta?.data || []).forEach((row) => {
+      const chave = chaveLinhaCte(row);
+      if (vistos.has(chave)) return;
+      vistos.add(chave);
+      linhas.push(row);
+    });
+  }
+  return ordenarPorEmissaoDesc(linhas);
 }
 
 async function buscarCtesPagina(filtros = {}, pagina = 1) {
@@ -697,6 +761,18 @@ async function buscarCtesPagina(filtros = {}, pagina = 1) {
   const supabase = getSupabaseClient();
   const inicio = (Number(pagina || 1) - 1) * PAGE_SIZE;
   const fim = inicio + PAGE_SIZE - 1;
+
+  const termosMultiplos = termosTransportadoraDaBusca(filtros);
+  if (termosMultiplos) {
+    const todas = await consultarCtesTodosTermos(supabase, filtros, termosMultiplos, Math.min(inicio + PAGE_SIZE + 1, 1000));
+    const linhasMulti = aplicarFiltroCanalNormalizado(todas, filtros).slice(inicio);
+    return {
+      data: linhasMulti.slice(0, PAGE_SIZE),
+      hasNext: linhasMulti.length > PAGE_SIZE,
+      pagina: Number(pagina || 1),
+      pageSize: PAGE_SIZE,
+    };
+  }
 
   let resposta = await executarQuerySupabaseComRetry(async () => {
     if (!filtros.buscaDocumento) {
@@ -743,6 +819,27 @@ async function buscarCtesParaAnalise(filtros = {}, onProgress) {
   if (!temFiltroAtivo(filtros)) return [];
 
   const supabase = getSupabaseClient();
+  const termosMultiplos = termosTransportadoraDaBusca(filtros);
+  if (termosMultiplos) {
+    const vistos = new Set();
+    const acumuladoMulti = [];
+    for (const termo of termosMultiplos) {
+      const filtrosTermo = { ...filtros, transportadoraRealizada: termo, termosTransportadora: null };
+      // Reaproveita o carregamento em lotes para cada nome original do vínculo.
+      // eslint-disable-next-line no-await-in-loop
+      const linhasTermo = await buscarCtesParaAnalise(filtrosTermo, (p) => {
+        onProgress?.({ carregados: acumuladoMulti.length + Number(p?.carregados || 0), total: null });
+      });
+      linhasTermo.forEach((row) => {
+        const chave = chaveLinhaCte(row);
+        if (vistos.has(chave)) return;
+        vistos.add(chave);
+        acumuladoMulti.push(row);
+      });
+    }
+    return ordenarPorEmissaoDesc(acumuladoMulti);
+  }
+
   const acumulado = [];
   let total = null;
 
@@ -2205,7 +2302,7 @@ function ValidacaoUpload({ validacao }) {
   );
 }
 
-export default function CtePage() {
+export default function CtePage({ transportadoras = [], somenteImportacao = false }) {
   const [filtros, setFiltros] = useState({
     transportadoraRealizada: '',
     origem: '',
@@ -2220,6 +2317,10 @@ export default function CtePage() {
 
   const [competenciaUpload, setCompetenciaUpload] = useState(monthNow());
   const [arquivoUpload, setArquivoUpload] = useState(null);
+  const [tipoArquivoUpload, setTipoArquivoUpload] = useState('planilha');
+  const [arquivosXmlUpload, setArquivosXmlUpload] = useState([]);
+  const [transportadoraXmlId, setTransportadoraXmlId] = useState('');
+  const [falhasXmlUpload, setFalhasXmlUpload] = useState([]);
   const [statusCompetencia, setStatusCompetencia] = useState(null);
   const [validacaoUpload, setValidacaoUpload] = useState(null);
   const [metaUpload, setMetaUpload] = useState(null);
@@ -2284,7 +2385,64 @@ export default function CtePage() {
     verTodos: '',
   });
 
-  const podeImportar = Boolean((modoMultiMesUpload || competenciaUpload) && arquivoUpload && !importando);
+  const transportadoraXml = useMemo(
+    () => transportadoras.find((item) => String(item.id) === String(transportadoraXmlId)) || null,
+    [transportadoras, transportadoraXmlId],
+  );
+  const origemUploadSelecionada = tipoArquivoUpload === 'xml'
+    ? arquivosXmlUpload.length > 0 && Boolean(transportadoraXml)
+    : Boolean(arquivoUpload);
+  const podeImportar = Boolean((modoMultiMesUpload || competenciaUpload) && origemUploadSelecionada && !importando);
+
+  function selecionarXmlsUpload(fileList) {
+    const xmls = Array.from(fileList || []).filter((item) => /\.xml$/i.test(item.name));
+    setArquivosXmlUpload(xmls);
+    setFalhasXmlUpload([]);
+    setMetaUpload(null);
+    setValidacaoUpload(null);
+    setResultadoUpload(null);
+    setResultadoMultiMesUpload(null);
+    setErro(xmls.length ? '' : 'Nenhum arquivo XML foi encontrado na seleção.');
+    setFeedback(xmls.length ? `${fmtN(xmls.length)} XML(s) selecionado(s).` : '');
+  }
+
+  async function lerXmlsUpload() {
+    if (!transportadoraXml) throw new Error('Selecione a transportadora dos XMLs.');
+    const lidos = [];
+    const falhas = [];
+    const paraGuardar = [];
+    for (let index = 0; index < arquivosXmlUpload.length; index += 1) {
+      const arquivo = arquivosXmlUpload[index];
+      setProgressoUpload({
+        etapa: 'leitura',
+        mensagem: `Lendo XML ${fmtN(index + 1)} de ${fmtN(arquivosXmlUpload.length)}...`,
+        percentual: Math.max(2, Math.round(((index + 1) / arquivosXmlUpload.length) * 12)),
+      });
+      try {
+        const row = lerCteXml(await arquivo.text(), arquivo.name);
+        try { paraGuardar.push(await montarRegistroXml(arquivo, row)); } catch { /* sem guardar o original */ }
+        lidos.push({
+          ...row,
+          transportadora: transportadoraXml.nome,
+          cnpj_transportadora: String(transportadoraXml.cnpj || row.cnpj_transportadora || '').replace(/\D/g, ''),
+        });
+      } catch (error) {
+        falhas.push(`${arquivo.name}: ${error.message || 'XML inválido'}`);
+      }
+    }
+    setFalhasXmlUpload(falhas);
+    if (!lidos.length) throw new Error('Nenhum XML de CT-e válido foi encontrado no lote.');
+    // Guarda os XMLs ORIGINAIS (bytes intactos) para enviar depois ao OMS; best-effort.
+    guardarXmlsOriginais(paraGuardar).catch(() => {});
+    const registros = aplicarPoliticaBaseCte(lidos, opcoesPoliticaCte);
+    const aceitos = new Set(registros.map((row) => row.chave_cte || row.chaveCte));
+    const ignorados = lidos.filter((row) => !aceitos.has(row.chave_cte || row.chaveCte));
+    return {
+      registros,
+      ignorados,
+      meta: { aba: 'XMLs em massa', registrosValidos: registros.length, linhasOriginais: arquivosXmlUpload.length },
+    };
+  }
 
   const pendenciaProcessamento = useMemo(
     () => competenciaPrecisaProcessamento(statusCompetencia),
@@ -2317,6 +2475,7 @@ export default function CtePage() {
   );
 
   useEffect(() => {
+    if (somenteImportacao) return;
     carregarComparativoMensal();
   }, []);
 
@@ -2475,8 +2634,10 @@ export default function CtePage() {
   }
 
   async function importarArquivoCte({ forcarSubstituir = false } = {}) {
-    if (!arquivoUpload || (!modoMultiMesUpload && !competenciaUpload)) {
-      setErro('Selecione a competência e o arquivo CT-e para subir.');
+    if (!origemUploadSelecionada || (!modoMultiMesUpload && !competenciaUpload)) {
+      setErro(tipoArquivoUpload === 'xml'
+        ? 'Selecione a transportadora, os XMLs e a competência para subir.'
+        : 'Selecione a competência e o arquivo CT-e para subir.');
       return;
     }
 
@@ -2492,7 +2653,12 @@ export default function CtePage() {
 
     try {
       const modo = forcarSubstituir ? 'substituir' : modoImportacao;
-      const { registros, ignorados, meta } = await parseRealizadoCtesFile(arquivoUpload, opcoesPoliticaCte);
+      const { registros, ignorados, meta } = tipoArquivoUpload === 'xml'
+        ? await lerXmlsUpload()
+        : await parseRealizadoCtesFile(arquivoUpload, opcoesPoliticaCte);
+      const arquivoOrigem = tipoArquivoUpload === 'xml'
+        ? `XML em massa - ${transportadoraXml.nome} (${arquivosXmlUpload.length} arquivos)`
+        : arquivoUpload.name;
       setMetaUpload(meta);
       setIgnoradosUpload(ignorados);
       salvarIgnoradosUploadSessao(ignorados);
@@ -2538,7 +2704,7 @@ export default function CtePage() {
           const faixaPercentual = Math.round(100 / meses.length);
           const respostaMes = await importarRealizadoMensalEnxuto({
             competencia: mes,
-            arquivoOrigem: arquivoUpload.name,
+            arquivoOrigem,
             registros: registrosDoMes,
             modo,
             onProgress: (event) => {
@@ -2589,6 +2755,10 @@ export default function CtePage() {
           + (semCompetencia ? `, ${fmtN(semCompetencia)} CT-e(s) ignorado(s) por falta de data de emissão.` : '.')
         );
         setErro('');
+        registrarImportacao({
+          tipo: 'ctes', arquivos: arquivosDoUpload(), linhas: resultadosPorMes.reduce((t, r) => t + (r.quantidade || 0), 0),
+          resumo: `${tipoArquivoUpload === 'xml' ? 'XML' : 'Planilha'} multi-mês (${modo}): ${meses.length} competência(s)`,
+        });
         return;
       }
 
@@ -2617,7 +2787,7 @@ export default function CtePage() {
 
       const resposta = await importarRealizadoMensalEnxuto({
         competencia: competenciaUpload,
-        arquivoOrigem: arquivoUpload.name,
+        arquivoOrigem,
         registros,
         modo,
         onProgress: (event) => {
@@ -2709,15 +2879,24 @@ export default function CtePage() {
         );
       }
       setErro('');
+      registrarImportacao({
+        tipo: 'ctes', arquivos: arquivosDoUpload(), linhas: comp?.lidos ?? resposta.statusFinal?.detalhado ?? null,
+        resumo: `${tipoArquivoUpload === 'xml' ? 'XML' : 'Planilha'} ${competenciaUpload} (${modo})${comp ? `: ${fmtN(comp.novos)} novo(s), ${fmtN(comp.jaNaBase)} já na base` : `: ${fmtN(resposta.statusFinal?.detalhado)} CT-e(s) na competência`}`,
+      });
 
       if (filtros.inicio || filtros.fim || filtros.canal || filtros.transportadoraRealizada || filtros.origem || filtros.destino || filtros.ufOrigem || filtros.ufDestino) {
         await buscar(1, filtros);
       }
     } catch (error) {
       setErro(error.message || 'Erro ao importar CT-e.');
+      registrarImportacao({ tipo: 'ctes', arquivos: arquivosDoUpload(), status: 'ERRO', resumo: error.message || 'Erro ao importar CT-e.' });
     } finally {
       setImportando(false);
     }
+  }
+
+  function arquivosDoUpload() {
+    return tipoArquivoUpload === 'xml' ? arquivosXmlUpload : [arquivoUpload].filter(Boolean);
   }
 
   async function continuarProcessamentoPendente() {
@@ -2782,6 +2961,8 @@ export default function CtePage() {
 
   function limparUpload() {
     setArquivoUpload(null);
+    setArquivosXmlUpload([]);
+    setFalhasXmlUpload([]);
     setValidacaoUpload(null);
     setMetaUpload(null);
     setResultadoUpload(null);
@@ -2795,6 +2976,10 @@ export default function CtePage() {
     setFeedback('Seleção de arquivo limpa.');
     const input = document.getElementById('cte-upload-file-input');
     if (input) input.value = '';
+    const xmlInput = document.getElementById('cte-upload-xml-input');
+    if (xmlInput) xmlInput.value = '';
+    const pastaInput = document.getElementById('cte-upload-xml-folder-input');
+    if (pastaInput) pastaInput.value = '';
   }
 
   async function diagnosticarChaveInformada() {
@@ -2836,7 +3021,11 @@ export default function CtePage() {
     }
   }
 
-  const buscar = async (paginaSolicitada = 1, filtrosBusca = filtros) => {
+  const buscar = async (paginaSolicitada = 1, filtrosBuscaTela = filtros) => {
+    const filtrosBusca = {
+      ...filtrosBuscaTela,
+      termosTransportadora: expandirTermosBuscaTransportadora(filtrosBuscaTela.transportadoraRealizada, mapaVinculosTransportadoras),
+    };
     setCarregando(true);
     setCarregandoAnalise(true);
     setProgressoAnalise({ etapa: 'buscando_ctes', carregados: 0, total: null });
@@ -2861,8 +3050,15 @@ export default function CtePage() {
     }
 
     try {
-      const dadosAnalise = await buscarCtesParaAnalise(filtrosBusca, setProgressoAnalise);
+      const dadosAnalise = await buscarCtesParaAnalise(filtrosBusca, (progresso) => {
+        setProgressoAnalise({ etapa: 'carregando_ctes_analise', ...progresso });
+      });
+      // Mantém o overlay AMD enquanto o painel é montado com os dados recebidos:
+      // o cálculo da análise roda no render, então só libera a tela depois que
+      // o navegador pintou o painel já pronto.
+      setProgressoAnalise({ etapa: 'montando_painel', carregados: dadosAnalise.length, total: dadosAnalise.length });
       setRowsAnalise(dadosAnalise);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
     } catch (error) {
       setRowsAnalise([]);
       setErro(`Lista carregada, mas a análise resumida falhou. Tente filtros menores ou buscar novamente. Detalhe: ${error.message || String(error)}`);
@@ -3052,11 +3248,12 @@ export default function CtePage() {
   const fimExibicao = rowsFiltradas ? Math.min(inicioExibicao + rowsFiltradas.length - 1, rowsAnaliseInterativas.length) : 0;
 
   return (
-    <div className="page-shell cte-page">
+    <div className={somenteImportacao ? 'cte-page' : 'page-shell cte-page'}>
+      {!somenteImportacao && <>
       <AmdProcessingOverlay
-        ativo={(carregando || carregandoAnalise) && progressoAnalise?.etapa === 'buscando_ctes'}
+        ativo={carregando || carregandoAnalise}
         progresso={progressoAnalise || { etapa: 'buscando_ctes', carregados: 0, total: null }}
-        mensagemRodape="Buscando somente o recorte informado. Bases maiores são carregadas em lotes."
+        mensagemRodape="Buscando somente o recorte informado. Bases maiores são carregadas em lotes. A tela libera sozinha ao terminar."
       />
       <div className="page-top between">
         <div className="page-header">
@@ -3065,6 +3262,7 @@ export default function CtePage() {
           <BaseCtesStatus />
         </div>
       </div>
+      </>}
 
       {erro && (
         <div style={{ padding: '10px 14px', background: '#fff1f1', border: '1px solid #efc4c4', borderRadius: 10, color: '#9b2323', fontSize: 13, marginBottom: 12 }}>
@@ -3078,7 +3276,7 @@ export default function CtePage() {
         </div>
       )}
 
-      {modalCompetenciaAberto && (
+      {!somenteImportacao && modalCompetenciaAberto && (
         <div className="panel-card" style={{ border: '2px solid #185FA5', marginBottom: 12 }}>
           <div className="section-row compact-top">
             <div>
@@ -3133,6 +3331,16 @@ export default function CtePage() {
         badge={statusCompetencia ? `${fmtN(statusCompetencia.detalhado)} CT-es na competência` : 'Upload CTS'}
         defaultOpen
       >
+        <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginBottom: 10 }}>
+          <label className="audit-inline-check" style={{ fontWeight: 700 }}>
+            <input type="radio" name="tipo-arquivo-cte" checked={tipoArquivoUpload === 'planilha'} onChange={() => setTipoArquivoUpload('planilha')} disabled={importando} />
+            Planilha
+          </label>
+          <label className="audit-inline-check" style={{ fontWeight: 700 }}>
+            <input type="radio" name="tipo-arquivo-cte" checked={tipoArquivoUpload === 'xml'} onChange={() => setTipoArquivoUpload('xml')} disabled={importando} />
+            XMLs de CT-e em massa
+          </label>
+        </div>
         <label className="audit-inline-check" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13, fontWeight: 700, margin: '0 0 10px' }}>
           <input type="checkbox" checked={modoMultiMesUpload} onChange={(e) => setModoMultiMesUpload(e.target.checked)} disabled={importando} />
           Este arquivo tem CT-es de vários meses (ex.: lote de um transportador) — cada CT-e é gravado na sua própria competência automaticamente.
@@ -3148,7 +3356,7 @@ export default function CtePage() {
             />
           </div>
 
-          <div className="field">
+          {tipoArquivoUpload === 'planilha' ? <div className="field">
             <label>Arquivo CT-e (completo ou parcial)</label>
             <input
               id="cte-upload-file-input"
@@ -3157,7 +3365,15 @@ export default function CtePage() {
               onChange={(event) => setArquivoUpload(event.target.files?.[0] || null)}
               disabled={importando}
             />
-          </div>
+          </div> : (
+            <div className="field">
+              <label>Transportadora dos XMLs</label>
+              <select value={transportadoraXmlId} onChange={(event) => setTransportadoraXmlId(event.target.value)} disabled={importando}>
+                <option value="">Selecione...</option>
+                {transportadoras.map((item) => <option key={item.id} value={item.id}>{item.nome}</option>)}
+              </select>
+            </div>
+          )}
 
           <div className="field">
             <label>Ação</label>
@@ -3174,6 +3390,19 @@ export default function CtePage() {
             </div>
           </div>
         </div>
+
+        {tipoArquivoUpload === 'xml' ? (
+          <div className="form-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, marginTop: 10 }}>
+            <div className="field">
+              <label>Selecionar vários XMLs</label>
+              <input id="cte-upload-xml-input" type="file" accept=".xml,text/xml,application/xml" multiple onChange={(event) => selecionarXmlsUpload(event.target.files)} disabled={importando} />
+            </div>
+            <div className="field">
+              <label>Ou selecionar uma pasta inteira</label>
+              <input id="cte-upload-xml-folder-input" type="file" accept=".xml,text/xml,application/xml" multiple webkitdirectory="" directory="" onChange={(event) => selecionarXmlsUpload(event.target.files)} disabled={importando} />
+            </div>
+          </div>
+        ) : null}
 
         <div style={{ display: 'grid', gap: 10, margin: '12px 0' }}>
           <label
@@ -3314,8 +3543,21 @@ export default function CtePage() {
               {importando ? 'Processando...' : 'Continuar processamento'}
             </button>
           ) : null}
-          {arquivoUpload ? <span style={{ fontSize: 13, color: 'var(--muted)' }}>Arquivo: <strong>{arquivoUpload.name}</strong></span> : null}
+          {tipoArquivoUpload === 'planilha' && arquivoUpload ? <span style={{ fontSize: 13, color: 'var(--muted)' }}>Arquivo: <strong>{arquivoUpload.name}</strong></span> : null}
+          {tipoArquivoUpload === 'xml' && arquivosXmlUpload.length ? (
+            <span style={{ fontSize: 13, color: 'var(--muted)' }}>
+              <strong>{fmtN(arquivosXmlUpload.length)} XML(s)</strong> para <strong>{transportadoraXml?.nome || 'transportadora não selecionada'}</strong>
+            </span>
+          ) : null}
         </div>
+
+        {falhasXmlUpload.length ? (
+          <div className="sim-alert warn" style={{ marginTop: 10 }}>
+            <strong>{fmtN(falhasXmlUpload.length)} XML(s) inválido(s) foram ignorados:</strong>
+            {falhasXmlUpload.slice(0, 8).map((item) => <div key={item} style={{ marginTop: 4 }}>{item}</div>)}
+            {falhasXmlUpload.length > 8 ? <div style={{ marginTop: 4 }}>… e mais {fmtN(falhasXmlUpload.length - 8)}.</div> : null}
+          </div>
+        ) : null}
 
         {pendenciaProcessamento ? (
           <div className="sim-alert warn" style={{ marginTop: 10 }}>
@@ -3494,6 +3736,7 @@ export default function CtePage() {
         </ExpandCard>
       ) : null}
 
+      {!somenteImportacao && (<>
       <ExpandCard
         title="Diagnóstico por chave"
         subtitle="Busca na base oficial e no último upload ignorado para explicar por que um CT-e entrou ou ficou de fora."
@@ -4349,6 +4592,7 @@ export default function CtePage() {
                     <th>Data</th>
                     <th>Competência</th>
                     <th>Transportadora</th>
+                    <th>CNPJ transportadora</th>
                     <th>Tomador</th>
                     <th>Origem</th>
                     <th>Destino</th>
@@ -4369,7 +4613,7 @@ export default function CtePage() {
                 <tbody>
                   {(!rowsFiltradas || rowsFiltradas.length === 0) && (
                     <tr>
-                      <td colSpan={18} style={{ textAlign: 'center', color: 'var(--muted)', padding: 20 }}>
+                      <td colSpan={19} style={{ textAlign: 'center', color: 'var(--muted)', padding: 20 }}>
                         Nenhum CT-e encontrado. Ajuste os filtros.
                       </td>
                     </tr>
@@ -4379,6 +4623,7 @@ export default function CtePage() {
                     const dataEmissao = getDataEmissao(row);
                     const transp = getTransportadora(row);
                     const transpOriginal = getTransportadoraOriginal(row);
+                    const cnpjTransportadora = getCnpjTransportadora(row);
                     const transpVinculada = transp && transpOriginal && transp !== transpOriginal;
                     const tomador = getTomador(row);
                     const cidOrig = getOrigem(row);
@@ -4421,6 +4666,7 @@ export default function CtePage() {
                             </div>
                           )}
                         </td>
+                        <td style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{fmtCnpj(cnpjTransportadora)}</td>
                         <td style={{ fontSize: 12 }}>{tomador}</td>
                         <td
                           onClick={() => toggleInteractiveFilter('origem', getOrigemLabel(row))}
@@ -4474,6 +4720,7 @@ export default function CtePage() {
           </div>
         </>
       )}
+      </>)}
     </div>
   );
 }

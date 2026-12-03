@@ -3,7 +3,9 @@ import { resolverCubagemFinal } from '../utils/trackingCubagem';
 import { carregarMunicipiosIbgeDb } from './freteDatabaseService';
 import { carregarAliasesCidadeIbge } from './cidadeIbgeAliasService';
 import { carregarMunicipiosIbgeOficial } from '../utils/ibgeMunicipiosOficial';
+import { carregarConfigAlertaCte, registrarAlertasValorCte, enviarEmailAlertasPendentes, registrarUltimoEnvioAuto } from './cteAlertasValorService';
 import { compactarCidadeIbge, normalizarCidadeIbge, resolverIbgeComRegras } from '../utils/ibgeCidadeMatch';
+import { esperarLeve } from '../utils/cederThread';
 
 const TMP_CHUNK_SIZE = 1000;
 const TMP_INSERT_RETRIES = 3;
@@ -37,14 +39,39 @@ function ehTimeoutDb(msg = '') {
 // Grava um lote na base oficial com upsert; se o Postgres cortar por
 // statement timeout, divide o lote pela metade e tenta de novo (recursivo),
 // até conseguir. Assim a importação não aborta — só fatia mais fino.
-async function gravarLocalComRetry(supabase, payload) {
-  if (!payload.length) return;
+// Colunas opcionais (migration 20261104_001). Se ainda nao existirem no banco,
+// a gravacao tira essas colunas e segue - a importacao nunca quebra por elas.
+const COLUNAS_OPCIONAIS_DETALHE = ['codigo_transportadora', 'cnpj_tomador', 'material', 'unidade_medida'];
+let colunasDetalheIndisponiveis = false;
+
+function erroColunaOpcionalAusente(mensagem = '') {
+  const texto = String(mensagem || '').toLowerCase();
+  return COLUNAS_OPCIONAIS_DETALHE.some((coluna) => texto.includes(`'${coluna}'`) || texto.includes(`"${coluna}"`) || texto.includes(`column ${coluna}`));
+}
+
+function semColunasOpcionais(payload = []) {
+  return payload.map((linha) => {
+    const copia = { ...linha };
+    COLUNAS_OPCIONAIS_DETALHE.forEach((coluna) => { delete copia[coluna]; });
+    return copia;
+  });
+}
+
+async function gravarLocalComRetry(supabase, payloadOriginal) {
+  if (!payloadOriginal.length) return;
+  const payload = colunasDetalheIndisponiveis ? semColunasOpcionais(payloadOriginal) : payloadOriginal;
 
   const { error } = await supabase
     .from('realizado_local_ctes')
     .upsert(payload, { onConflict: 'chave_cte', ignoreDuplicates: false });
 
   if (!error) return;
+
+  if (!colunasDetalheIndisponiveis && erroColunaOpcionalAusente(error.message)) {
+    colunasDetalheIndisponiveis = true;
+    await gravarLocalComRetry(supabase, payloadOriginal);
+    return;
+  }
 
   if (ehTimeoutDb(error.message) && payload.length > 1) {
     const meio = Math.ceil(payload.length / 2);
@@ -232,7 +259,7 @@ function getChaveCte(row = {}) {
 }
 
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return esperarLeve(ms);
 }
 
 async function insertChunkWithRetry({ supabase, chunk, tentativa = 1 }) {
@@ -367,7 +394,14 @@ export function montarLinhaTemporariaRealizado(row = {}, competencia = '', arqui
     percentual_frete: toSafeNumber(row.percentualFrete ?? row.percentual_frete),
     qtd_volumes: getVolumes(row),
     canal: cleanText(row.canal || row.canalVendas || row.canais),
-    raw: row.raw || row || {},
+    // O `raw` e a linha da aba Registros; a chave/numero da NF e o remetente podem vir da aba "Notas Fiscais"
+    // (cruzados no parser). Sem copiar aqui, a chave da NF se perdia e a base de CT-es ficava sem ela.
+    raw: {
+      ...(row.raw || row || {}),
+      ...(row.chaveNfe || row.chave_nfe ? { chaveNfe: row.chaveNfe || row.chave_nfe } : {}),
+      ...(row.notaFiscal || row.nota_fiscal ? { notaFiscal: row.notaFiscal || row.nota_fiscal } : {}),
+      ...(row.documentoRemetente || row.documento_remetente ? { documentoRemetente: row.documentoRemetente || row.documento_remetente } : {}),
+    },
   };
 }
 
@@ -698,6 +732,7 @@ const COLUNAS_REALIZADO_LOCAL_CTES = [
   'nota_fiscal',
   'chave_nfe',
   'documento_remetente',
+  ...COLUNAS_OPCIONAIS_DETALHE,
 ];
 
 function montarLinhaLocalFromTmp(row = {}) {
@@ -747,6 +782,11 @@ function montarLinhaLocalFromTmp(row = {}) {
     // do DOCCOB. Vem do proprio arquivo (coluna "Documento remetente" ou
     // cruzado da aba "Notas Fiscais"), sem precisar digitar manualmente.
     documento_remetente: row.documento_remetente || row.raw?.documentoRemetente || row.raw?.documento_remetente,
+    // Detalhe da tela Origem x Destino (vem do XML ou de colunas da planilha).
+    codigo_transportadora: cleanText(row.raw?.codigoTransportadora ?? row.raw?.codigo_transportadora),
+    cnpj_tomador: cleanDigits(row.raw?.cnpjTomador ?? row.raw?.cnpj_tomador),
+    material: cleanText(row.raw?.material),
+    unidade_medida: cleanText(row.raw?.unidadeMedida ?? row.raw?.unidade_medida),
   };
 
   const payload = {};
@@ -833,7 +873,7 @@ async function buscarTrackingImportacaoPorChave(rows = []) {
       if (!parte.length) continue;
       const { data, error } = await supabase
         .from('tracking_rows')
-        .select('chave_cte,chave_nfe,canal,transportadora,cidade_origem,uf_origem,ibge_origem,cidade_destino,uf_destino,ibge_destino,peso,peso_declarado,peso_cubado,cubagem_unitaria,cubagem_total,valor_nf,qtd_volumes')
+        .select('chave_cte,chave_nfe,canal,transportadora,cidade_origem,uf_origem,ibge_origem,cidade_destino,uf_destino,ibge_destino,peso,peso_declarado,peso_cubado,cubagem_unitaria,cubagem_total,cubagem_final,quantidade_itens,valor_nf,qtd_volumes')
         .in(coluna, parte);
 
       if (error) {
@@ -841,7 +881,7 @@ async function buscarTrackingImportacaoPorChave(rows = []) {
         for (const chave of parte) {
           const individual = await supabase
             .from('tracking_rows')
-            .select('chave_cte,chave_nfe,canal,transportadora,cidade_origem,uf_origem,ibge_origem,cidade_destino,uf_destino,ibge_destino,peso,peso_declarado,peso_cubado,cubagem_unitaria,cubagem_total,valor_nf,qtd_volumes')
+            .select('chave_cte,chave_nfe,canal,transportadora,cidade_origem,uf_origem,ibge_origem,cidade_destino,uf_destino,ibge_destino,peso,peso_declarado,peso_cubado,cubagem_unitaria,cubagem_total,cubagem_final,quantidade_itens,valor_nf,qtd_volumes')
             .eq(coluna, chave);
           if (individual.error) {
             erros += 1;
@@ -963,6 +1003,9 @@ async function processarTemporariaParaLocalCliente({ competencia, onProgress, so
   let totalInserido = 0;
   let totalPulados = 0;
   let totalLido = 0;
+  let totalAlertas = 0;
+  const idsAlertasNovos = [];
+  const configAlerta = await carregarConfigAlertaCte();
 
   // Contagem só estimada (planner) e uma vez — count exato em temporária grande
   // estoura statement timeout. Serve apenas para o "restante" da barra.
@@ -1020,6 +1063,8 @@ async function processarTemporariaParaLocalCliente({ competencia, onProgress, so
 
       await gravarLocalComRetry(supabase, payload);
       totalInserido += payload.length;
+      // CT-e de valor alto viram alerta (e e-mail ao final). Nao derruba a importacao.
+      totalAlertas += await registrarAlertasValorCte(payload, configAlerta, idsAlertasNovos);
     }
 
     const idsRemover = lote.map((row) => row.id).filter(Boolean);
@@ -1050,10 +1095,24 @@ async function processarTemporariaParaLocalCliente({ competencia, onProgress, so
     await sleep(40);
   }
 
+  if (totalAlertas > 0) {
+    onProgress?.({ etapa: 'alerta_valor', mensagem: `${totalAlertas.toLocaleString('pt-BR')} CT-e(s) acima do limite de alerta. Enviando e-mail...` });
+    // So os alertas criados nesta importacao (nao arrasta pendentes antigos de varredura).
+    const envio = await enviarEmailAlertasPendentes(idsAlertasNovos);
+    registrarUltimoEnvioAuto({ qtd: idsAlertasNovos.length, ok: Boolean(envio.ok), enviados: envio.enviados || 0, aviso: envio.aviso || '', erro: envio.erro || '' });
+    onProgress?.({
+      etapa: 'alerta_valor',
+      mensagem: envio.ok
+        ? (envio.enviados ? `E-mail de alerta enviado com ${envio.enviados} CT-e(s) acima do limite.` : `Alerta de CT-e: ${envio.aviso || 'nenhum e-mail enviado.'}`)
+        : `Alerta de CT-e: e-mail NÃO enviado (${envio.erro || 'erro desconhecido'}). Os CT-e estão na tela "Alerta CT-e valor alto" para reenviar.`,
+    });
+  }
+
   return {
     totalInserido,
     totalPulados,
     totalLido,
+    totalAlertas,
     ultimoRetorno: { inseridos: totalInserido, restante: 0, modo: 'cliente' },
   };
 }

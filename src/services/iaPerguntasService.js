@@ -1,0 +1,244 @@
+import { getSupabaseClient } from '../lib/supabaseClient';
+
+export const CATEGORIAS_PERGUNTA = [
+  { chave: 'FORMATAR_TABELA', label: 'Formatar tabela (modelo Verum/AMD)', dicaReferencia: 'Transportadora / origem / canal', pedeAnexo: true },
+  { chave: 'ANALISE', label: 'Análise / estudo', dicaReferencia: 'Assunto da análise' },
+  { chave: 'FATURA', label: 'Fatura', dicaReferencia: 'Número da fatura' },
+  { chave: 'AUDITORIA', label: 'Auditoria / Robô', dicaReferencia: 'Número da fatura ou transportadora' },
+  { chave: 'CTE', label: 'CT-e', dicaReferencia: 'Chave ou número do CT-e' },
+  { chave: 'TABELA', label: 'Tabela de frete', dicaReferencia: 'Transportadora / origem' },
+  { chave: 'AMD', label: 'Cálculo AMD', dicaReferencia: 'CT-e, fatura ou transportadora' },
+  { chave: 'GERAL', label: 'Outro assunto', dicaReferencia: 'Opcional' },
+  // Criada sozinha pelo agendador (tarefas fixas da IA); nao aparece em "Nova pergunta".
+  { chave: 'TAREFA_FIXA', label: 'Tarefa fixa', dicaReferencia: '', interna: true },
+];
+
+// Quem atende: Claude (padrao, IA do Aldo de hora em hora) ou o agente da nuvem com OpenAI/Kimi.
+export const ATENDENTES_IA = [
+  { chave: 'CLAUDE', label: 'Claude', descricao: 'Atende tudo: dúvidas, formatação de tabela (inclusive PDF), análises e relatórios.' },
+  { chave: 'OPENAI', label: 'OpenAI', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
+  { chave: 'KIMI', label: 'Kimi', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
+];
+// Analise/estudo pede raciocinio sobre a base: fica com o Claude.
+export const atendentesDaCategoria = (categoria) => (categoria === 'ANALISE' ? ATENDENTES_IA.filter((a) => a.chave === 'CLAUDE') : ATENDENTES_IA);
+export const rotuloAtendente = (chave) => ATENDENTES_IA.find((a) => a.chave === chave)?.label || 'Claude';
+
+export const STATUS_PERGUNTA = {
+  PENDENTE: { label: 'Aguardando IA', cor: '#b7791f' },
+  EM_ANALISE: { label: 'IA analisando', cor: '#3182ce' },
+  EM_ANDAMENTO: { label: 'Em andamento', cor: '#6b46c1' },
+  RESPONDIDA: { label: 'Respondida', cor: '#2f855a' },
+  AGUARDANDO_HUMANO: { label: 'Precisa da equipe', cor: '#c05621' },
+  ERRO: { label: 'Erro', cor: '#c53030' },
+  ENCERRADA: { label: 'Encerrada', cor: '#718096' },
+};
+
+const MIGRATION = 'Aplicar a migration supabase/migrations/20261201_003_ia_perguntas.sql.';
+
+function cliente() {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Supabase não configurado.');
+  return supabase;
+}
+
+function erroAmigavel(error) {
+  const msg = error?.message || String(error || '');
+  if (/atendente|trabalho/.test(msg) && /does not exist|schema cache|not find/i.test(msg)) return new Error('Falta aplicar a migration supabase/migrations/20261201_005_ia_perguntas_atendente.sql.');
+  if (/qtd_anexos|atendido_por/.test(msg) && /does not exist|schema cache|not find/i.test(msg)) return new Error('Falta aplicar a migration supabase/migrations/20261201_004_ia_perguntas_anexos.sql.');
+  if (/ia_perguntas/.test(msg) && /does not exist|schema cache|not find/i.test(msg)) return new Error(`Tabela de perguntas não existe. ${MIGRATION}`);
+  return new Error(msg);
+}
+
+const agora = () => new Date().toISOString();
+
+// OpenAI/Kimi atendem na nuvem: aciona o agente na hora (sem esperar o cron). Falha aqui nao atrapalha: o cron pega depois.
+function acionarAgenteNuvem(pergunta) {
+  if (!pergunta) return;
+  // Claude atende fora do sistema: o servidor manda o e-mail avisando que ha chamado.
+  const rota = ['OPENAI', 'KIMI'].includes(pergunta.atendente) ? 'agora=1' : 'avisar=1';
+  try { fetch(`/api/ia-perguntas?${rota}`, { keepalive: true }).catch(() => {}); } catch { /* sem rede */ }
+}
+
+const BUCKET_ANEXOS = 'ia-perguntas-anexos';
+const LIMITE_ANEXO_MB = 30;
+
+export function urlAnexo(anexo) {
+  if (anexo?.url) return anexo.url;
+  const { data } = cliente().storage.from(BUCKET_ANEXOS).getPublicUrl(anexo?.path || '');
+  return data?.publicUrl || '';
+}
+
+// Sobe os arquivos no Storage e devolve [{nome, tamanho, path, url}] para gravar na mensagem.
+export async function enviarAnexos(arquivos = []) {
+  const lista = Array.from(arquivos || []);
+  if (!lista.length) return [];
+  const client = cliente();
+  const pasta = `${new Date().toISOString().slice(0, 10)}/${Math.random().toString(36).slice(2, 10)}`;
+  const anexos = [];
+  for (const arquivo of lista) {
+    if (arquivo.size > LIMITE_ANEXO_MB * 1024 * 1024) throw new Error(`O arquivo "${arquivo.name}" passa de ${LIMITE_ANEXO_MB} MB.`);
+    const nomeSeguro = arquivo.name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const path = `${pasta}/${nomeSeguro}`;
+    // eslint-disable-next-line no-await-in-loop
+    const { error } = await client.storage.from(BUCKET_ANEXOS).upload(path, arquivo, { upsert: false, contentType: arquivo.type || undefined });
+    if (error) throw new Error(`Erro ao anexar "${arquivo.name}": ${error.message}. Aplicar a migration 20261201_004_ia_perguntas_anexos.sql.`);
+    const { data } = client.storage.from(BUCKET_ANEXOS).getPublicUrl(path);
+    anexos.push({ nome: arquivo.name, tamanho: arquivo.size, path, url: data?.publicUrl || '' });
+  }
+  return anexos;
+}
+
+const contarAnexos = (mensagens = []) => mensagens.reduce((t, m) => t + (Array.isArray(m.anexos) ? m.anexos.length : 0), 0);
+
+export async function listarPerguntas({ sessao, todas = false, limite = 300 } = {}) {
+  let q = cliente().from('ia_perguntas').select('*').order('criado_em', { ascending: false }).limit(limite);
+  if (!todas) q = q.eq('usuario_id', String(sessao?.id || ''));
+  const { data, error } = await q;
+  if (error) throw erroAmigavel(error);
+  return data || [];
+}
+
+// origem (opcional): de onde veio o pedido, para devolver o resultado la (ex.: Portal de tabelas fracionado).
+export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE', origem = null }) {
+  const texto = String(pergunta || '').trim();
+  if (texto.length < 10) throw new Error('Descreva a pergunta com um pouco mais de detalhe.');
+  const nome = sessao?.nome || sessao?.email || 'Usuário';
+  const anexos = await enviarAnexos(arquivos);
+  const { data, error } = await cliente().from('ia_perguntas').insert({
+    usuario_id: sessao?.id ? String(sessao.id) : null,
+    usuario_nome: nome,
+    usuario_email: sessao?.email || '',
+    categoria: categoria || 'GERAL',
+    atendente: categoria === 'ANALISE' ? 'CLAUDE' : (atendente || 'CLAUDE'),
+    referencia: String(referencia || '').trim() || null,
+    pergunta: texto,
+    mensagens: [{ autor: 'usuario', nome, texto, em: agora(), anexos }],
+    qtd_anexos: anexos.length,
+    ...(origem ? { origem } : {}),
+  }).select('*').single();
+  if (error) {
+    if (origem && /origem/.test(error.message || '')) throw new Error('Falta aplicar a migration supabase/migrations/20261201_006_ia_perguntas_origem.sql.');
+    throw erroAmigavel(error);
+  }
+  acionarAgenteNuvem(data);
+  return data;
+}
+
+// Pedidos a IA feitos a partir de um convite do Portal de tabelas fracionado (mais novos primeiro).
+export async function listarPerguntasDoConviteFracionado(conviteId) {
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('id,numero,status,atendente,atendido_por,criado_em,respondido_em,erro,origem,mensagens')
+    .eq('origem->>convite_id', String(conviteId)).order('criado_em', { ascending: false });
+  if (error) return [];
+  return data || [];
+}
+
+// Usuario (ou a equipe) replica, questiona a resposta ou pede mais: reabre (mesmo encerrada) e volta para a fila da IA
+// com a conversa inteira.
+export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null }) {
+  const conteudo = String(texto || '').trim();
+  if (!conteudo) throw new Error('Escreva a mensagem.');
+  const anexos = await enviarAnexos(arquivos);
+  const mensagens = [...(pergunta.mensagens || []), { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos }];
+  const { data, error } = await cliente().from('ia_perguntas').update({
+    mensagens, qtd_anexos: contarAnexos(mensagens), trabalho: null,
+    ...(atendente ? { atendente: pergunta.categoria === 'ANALISE' ? 'CLAUDE' : atendente } : {}),
+    status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null, util: null,
+  }).eq('id', pergunta.id).select('*').single();
+  if (error) throw erroAmigavel(error);
+  acionarAgenteNuvem(data);
+  return data;
+}
+
+// Resposta da equipe (gestao) a uma pergunta que a IA nao resolveu.
+export async function responderComoEquipe({ pergunta, sessao, texto, encerrar = true, arquivos = [] }) {
+  const conteudo = String(texto || '').trim();
+  if (!conteudo) throw new Error('Escreva a resposta.');
+  const nome = sessao?.nome || sessao?.email || 'Equipe';
+  const anexos = await enviarAnexos(arquivos);
+  const mensagens = [...(pergunta.mensagens || []), { autor: 'humano', nome, texto: conteudo, em: agora(), anexos }];
+  const { data, error } = await cliente().from('ia_perguntas').update({
+    mensagens, qtd_anexos: contarAnexos(mensagens), atendido_por: nome, resposta: conteudo, status: encerrar ? 'ENCERRADA' : 'RESPONDIDA', respondido_em: agora(), atualizado_em: agora(),
+    encerrado_em: encerrar ? agora() : null,
+  }).eq('id', pergunta.id).select('*').single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
+// Equipe (ou quem atende) sinaliza que ja comecou: aviso na conversa + status Em andamento.
+export async function marcarEmAndamento({ pergunta, sessao, texto }) {
+  const nome = sessao?.nome || sessao?.email || 'Equipe';
+  const conteudo = String(texto || '').trim() || 'Já comecei a trabalhar nesta solicitação. Respondo aqui assim que concluir.';
+  const mensagens = [...(pergunta.mensagens || []), { autor: 'humano', tipo: 'andamento', nome, texto: conteudo, em: agora(), anexos: [] }];
+  const { data, error } = await cliente().from('ia_perguntas').update({
+    mensagens, status: 'EM_ANDAMENTO', atendido_por: nome, em_analise_desde: agora(), atualizado_em: agora(),
+  }).eq('id', pergunta.id).select('*').single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
+export async function avaliarResposta({ pergunta, util }) {
+  const { data, error } = await cliente().from('ia_perguntas').update({ util, atualizado_em: agora() }).eq('id', pergunta.id).select('*').single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
+export async function encerrarPergunta({ pergunta }) {
+  const { data, error } = await cliente().from('ia_perguntas').update({ status: 'ENCERRADA', encerrado_em: agora(), atualizado_em: agora() }).eq('id', pergunta.id).select('*').single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
+export async function reenviarParaIa({ pergunta }) {
+  const { data, error } = await cliente().from('ia_perguntas').update({ status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora() }).eq('id', pergunta.id).select('*').single();
+  if (error) throw erroAmigavel(error);
+  // Reenvio sem mensagem nova tambem avisa (erro aqui = migration 20261202_004 ainda nao aplicada; nao impede o reenvio).
+  await cliente().from('ia_perguntas').update({ aviso_claude_msgs: 0 }).eq('id', pergunta.id);
+  acionarAgenteNuvem(data);
+  return data;
+}
+
+// Consumo das IAs no mes (YYYY-MM): tokens gravados por pergunta, agrupados por atendente/modelo e por usuario.
+// Os tokens acumulam na pergunta (reaberturas somam); o mes e o da ultima resposta.
+export async function consumoIaMes(mes) {
+  const [ano, m] = String(mes).split('-').map(Number);
+  const inicio = new Date(Date.UTC(ano, m - 1, 1, 3)).toISOString(); // 00h de Brasilia
+  const fim = new Date(Date.UTC(ano, m, 1, 3)).toISOString();
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('numero,atendente,modelo,tokens,usuario_nome,categoria,respondido_em,atualizado_em')
+    .not('respondido_em', 'is', null).gte('respondido_em', inicio).lt('respondido_em', fim).limit(5000);
+  if (error) throw erroAmigavel(error);
+  const porAtendente = new Map();
+  const porUsuario = new Map();
+  (data || []).forEach((p) => {
+    const atendente = p.atendente || 'CLAUDE';
+    const tokens = Number(p.tokens || 0);
+    const a = porAtendente.get(atendente) || { atendente, modelos: new Set(), perguntas: 0, tokens: 0 };
+    a.perguntas += 1; a.tokens += tokens; if (p.modelo && p.modelo !== 'claude') a.modelos.add(p.modelo);
+    porAtendente.set(atendente, a);
+    const nome = p.usuario_nome || '-';
+    const u = porUsuario.get(nome) || { usuario: nome, perguntas: 0, tokens: 0, porAtendente: {} };
+    u.perguntas += 1; u.tokens += tokens; u.porAtendente[atendente] = (u.porAtendente[atendente] || 0) + tokens;
+    porUsuario.set(nome, u);
+  });
+  return {
+    perguntas: (data || []).length,
+    atendentes: [...porAtendente.values()].map((a) => ({ ...a, modelos: [...a.modelos] })).sort((x, y) => y.tokens - x.tokens),
+    usuarios: [...porUsuario.values()].sort((x, y) => y.tokens - x.tokens || y.perguntas - x.perguntas),
+  };
+}
+
+// Ultima resposta dada por uma IA (Claude pelo script ou o agente automatico).
+export async function ultimaRodadaIa() {
+  const { data, error } = await cliente().from('ia_perguntas').select('respondido_em,atendido_por')
+    .ilike('atendido_por', 'IA%').not('respondido_em', 'is', null).order('respondido_em', { ascending: false }).limit(1).maybeSingle();
+  if (error) return null;
+  return data;
+}
+
+export async function processarAgora() {
+  const resp = await fetch('/api/ia-perguntas?agora=1');
+  const corpo = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(corpo?.erro || `Falha HTTP ${resp.status}.`);
+  return corpo;
+}

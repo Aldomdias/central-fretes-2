@@ -89,6 +89,25 @@ function isTransportadoraCnpjColumnMissing(error) {
     || (message.includes("'cnpj'") && message.includes('schema cache'));
 }
 
+// Flags do cadastro (canal invertido, opera lotacao, antecipacao) para a lista leve.
+// Sem isso o checkbox aparecia desmarcado depois de salvo. Coluna ausente (migration
+// nao aplicada) so deixa aquele flag desligado, sem derrubar a lista.
+async function carregarFlagsTransportadorasCompat(supabase) {
+  const colunas = ['aceita_canal_invertido', 'opera_lotacao', 'faz_antecipacao'];
+  const porId = new Map();
+  const juntar = (rows = []) => rows.forEach((r) => porId.set(String(r.id), { ...(porId.get(String(r.id)) || {}), ...r }));
+  const todas = await supabase.from('transportadoras').select(`id, ${colunas.join(', ')}`).range(0, 9999);
+  if (!todas.error) {
+    juntar(todas.data);
+    return porId;
+  }
+  await Promise.all(colunas.map(async (coluna) => {
+    const r = await supabase.from('transportadoras').select(`id, ${coluna}`).range(0, 9999);
+    if (!r.error) juntar(r.data);
+  }));
+  return porId;
+}
+
 async function carregarTransportadorasResumoCompat(supabase) {
   const atual = await supabase
     .from('transportadoras')
@@ -103,6 +122,31 @@ async function carregarTransportadorasResumoCompat(supabase) {
     .from('transportadoras')
     .select('id, nome, status')
     .order('nome', { ascending: true });
+}
+
+// Cadastro mínimo para identificar a MESMA transportadora por trás de nomes
+// diferentes no CT-e (razão social x nome fantasia): nome oficial + todas as
+// raízes de CNPJ conhecidas (cadastro, origens e CNPJs adicionais).
+export async function carregarCadastroCnpjTransportadorasDb() {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = ensureClient();
+  const [transp, origens, adicionais] = await Promise.all([
+    carregarTransportadorasResumoCompat(supabase),
+    supabase.from('origens').select('transportadora_id, cnpj, cnpj_raiz'),
+    supabase.from('transportadora_cnpjs').select('transportadora_id, cnpj_raiz').eq('ativo', true),
+  ]);
+  if (transp.error) throw transp.error;
+  const raizesPorId = new Map();
+  const add = (id, valor) => {
+    const raiz = onlyDigitsDb(valor).slice(0, 8);
+    if (!id || raiz.length !== 8) return;
+    if (!raizesPorId.has(id)) raizesPorId.set(id, new Set());
+    raizesPorId.get(id).add(raiz);
+  };
+  (transp.data || []).forEach((t) => add(t.id, t.cnpj_raiz || t.cnpj));
+  if (!origens.error) (origens.data || []).forEach((o) => add(o.transportadora_id, o.cnpj_raiz || o.cnpj));
+  if (!adicionais.error) (adicionais.data || []).forEach((a) => add(a.transportadora_id, a.cnpj_raiz));
+  return (transp.data || []).map((t) => ({ id: t.id, nome: t.nome, raizes: Array.from(raizesPorId.get(t.id) || []) }));
 }
 
 function pickFirstDb(...values) {
@@ -218,6 +262,8 @@ async function fetchAllRows(supabase, table, orderBy = null, ascending = true, o
 // pode incluir uma linha por tabela alternativa cadastrada (ver
 // 20260922_002_generalidades_taxas_grupo_alternativo.sql). Aceita também uma
 // única linha "solta" (ou null) pra não quebrar chamadas antigas.
+const MARCADOR_SOMENTE_VIGENCIA = '__somente_vigencia__';
+
 function mapGeneralidadeRow(generalidade) {
   return {
     incideIcms: Boolean(generalidade?.incide_icms),
@@ -238,13 +284,34 @@ function mapGeneralidadeRow(generalidade) {
   };
 }
 
+function mapHubOrigemRow(origem = {}) {
+  return {
+    hub: Boolean(origem?.hub),
+    hubCidadesEmissao: Array.isArray(origem?.hub_cidades_emissao) ? origem.hub_cidades_emissao.filter(Boolean) : [],
+    hubVigenciaInicio: origem?.hub_vigencia_inicio || '',
+    hubCustoTransferenciaPct: Number(origem?.hub_custo_transferencia_pct) || 0,
+  };
+}
+
 function normalizeOrigemFromDb(origem, generalidadesRows, rotas, cotacoes, taxasEspeciais) {
   const listaGeneralidades = Array.isArray(generalidadesRows)
     ? generalidadesRows
     : (generalidadesRows ? [generalidadesRows] : []);
   const generalidadePrincipal = listaGeneralidades.find((item) => !item?.grupo_tabela_alternativa) || null;
+  // Vigência da tabela alternativa (reajuste com data de início). Vive na linha
+  // de `generalidades` do grupo; quando a linha só existe pra guardar a vigência
+  // (marcador em observacoes) ela NÃO conta como generalidade própria do grupo.
+  const vigenciasAlternativas = {};
+  listaGeneralidades.forEach((item) => {
+    if (!item?.grupo_tabela_alternativa) return;
+    if (!item.vigencia_inicio && !item.vigencia_fim) return;
+    vigenciasAlternativas[String(item.grupo_tabela_alternativa)] = {
+      inicio: item.vigencia_inicio || '',
+      fim: item.vigencia_fim || '',
+    };
+  });
   const generalidadesAlternativas = listaGeneralidades
-    .filter((item) => item?.grupo_tabela_alternativa)
+    .filter((item) => item?.grupo_tabela_alternativa && item.observacoes !== MARCADOR_SOMENTE_VIGENCIA)
     .map((item) => ({
       grupoTabelaAlternativa: String(item.grupo_tabela_alternativa),
       ...mapGeneralidadeRow(item),
@@ -260,11 +327,16 @@ function normalizeOrigemFromDb(origem, generalidadesRows, rotas, cotacoes, taxas
     validado: Boolean(origem.validado),
     validado_em: origem.validado_em || null,
     validado_por: origem.validado_por || null,
+    // Tabela HUB (ver 20261030_002_origens_tabela_hub.sql). Ausente = migration
+    // ainda não aplicada: origem comum.
+    ...mapHubOrigemRow(origem),
     generalidades: mapGeneralidadeRow(generalidadePrincipal),
     // Generalidades das tabelas alternativas desta origem (uma entrada por
     // grupo cadastrado). Vazio = nenhuma alternativa tem generalidade
     // própria; o motor de Auditoria cai de volta na principal acima.
     generalidadesAlternativas,
+    // { [grupo]: { inicio, fim } } — janela de vigência por tabela alternativa.
+    vigenciasAlternativas,
     // Indicador leve (mesmo campo que carregarResumoBaseDb calcula por
     // query) pra listas mostrarem o badge sem precisar varrer rotas de novo.
     temTabelaAlternativa: Boolean(
@@ -772,6 +844,7 @@ export async function carregarBaseCompletaDb(onProgress = null) {
     cnpjRaiz: transportadora.cnpj_raiz || '',
     tde: transportadora.tde ?? 0,
     tdeCnpjs: Array.isArray(transportadora.tde_cnpjs) ? transportadora.tde_cnpjs : [],
+    aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
     origens: origensByTransportadora.get(String(transportadora.id)) || [],
   }));
   return _cacheBaseCompleta;
@@ -1115,12 +1188,31 @@ export async function carregarBaseFiltradaPorOrigemEDestinosDb(filtroCidades = [
       cnpjRaiz: transportadora.cnpj_raiz || '',
       tde: transportadora.tde ?? 0,
       tdeCnpjs: Array.isArray(transportadora.tde_cnpjs) ? transportadora.tde_cnpjs : [],
+      aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
       origens: origensByTransportadora.get(String(transportadora.id)) || [],
     }))
     .filter((t) => t.origens.length);
 }
 
-export async function carregarBaseFiltradaPorCidadesOrigemDb(filtroCidades = [], onProgress = null) {
+// Nomes das transportadoras com origem ativa nas cidades informadas (leve: só origens + nomes).
+export async function listarTransportadorasPorCidadesOrigemDb(filtroCidades = []) {
+  if (!isSupabaseConfigured() || !filtroCidades.length) return [];
+  const supabase = ensureClient();
+  const nomesNorm = filtroCidades.map((nome) => normalizarCidadeFiltroDb(nome));
+  const { data: origens, error } = await supabase.from('origens').select('transportadora_id,cidade,status');
+  if (error) throw error;
+  const ids = [...new Set((origens || [])
+    .filter((o) => statusOrigemAtivoDb(o.status) && nomesNorm.some((nome) => normalizarCidadeFiltroDb(o.cidade).includes(nome)))
+    .map((o) => o.transportadora_id))];
+  if (!ids.length) return [];
+  const { data: transps, error: erroT } = await supabase.from('transportadoras').select('id,nome').in('id', ids);
+  if (erroT) throw erroT;
+  return [...new Set((transps || []).map((t) => t.nome).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
+// opcoes.soTransportadoras (opcional): lista de nomes; carrega só as origens dessas
+// transportadoras (ex.: refazer a tabela padrão de uma transportadora só).
+export async function carregarBaseFiltradaPorCidadesOrigemDb(filtroCidades = [], onProgress = null, opcoes = {}) {
   if (!isSupabaseConfigured() || !filtroCidades.length) return [];
   const supabase = ensureClient();
 
@@ -1132,18 +1224,33 @@ export async function carregarBaseFiltradaPorCidadesOrigemDb(filtroCidades = [],
   const nomesNorm = filtroCidades.map((nome) => normalizarCidadeFiltroDb(nome));
   const { data: todasOrigens, error: erroOrigens } = await supabase.from('origens').select('*');
   if (erroOrigens) throw erroOrigens;
-  const origens = (todasOrigens || []).filter((o) => {
+  let origens = (todasOrigens || []).filter((o) => {
     if (!statusOrigemAtivoDb(o.status)) return false;
     const cidadeNorm = normalizarCidadeFiltroDb(o.cidade);
     return nomesNorm.some((nome) => cidadeNorm.includes(nome));
   });
   if (!origens.length) return [];
 
+  const soTransportadoras = (opcoes?.soTransportadoras || []).map((n) => normalizarCidadeFiltroDb(n)).filter(Boolean);
+  if (soTransportadoras.length) {
+    const idsCd = [...new Set(origens.map((o) => o.transportadora_id))];
+    const { data: transpCd, error: erroTranspCd } = await supabase.from('transportadoras').select('id,nome').in('id', idsCd);
+    if (erroTranspCd) throw erroTranspCd;
+    const idsAlvo = new Set((transpCd || []).filter((t) => soTransportadoras.includes(normalizarCidadeFiltroDb(t.nome))).map((t) => String(t.id)));
+    origens = origens.filter((o) => idsAlvo.has(String(o.transportadora_id)));
+    if (!origens.length) return [];
+  }
+
   onProgress?.({ etapa: 'carregando_tabelas_completas_fallback', carregados: origens.length, total: null });
 
   const origemIds = origens.map((o) => o.id);
   const transportadoraIds = [...new Set(origens.map((o) => o.transportadora_id))];
 
+  const porTabela = { rotas: 0, cotacoes: 0 };
+  const reportar = () => onProgress?.({
+    etapa: 'carregando_tabelas_completas_fallback', carregados: origens.length + porTabela.rotas + porTabela.cotacoes,
+    rotas: porTabela.rotas, cotacoes: porTabela.cotacoes, total: null,
+  });
   const [transportadoras, generalidades, rotas, cotacoes, taxas] = await Promise.all([
     (async () => {
       const { data, error } = await supabase.from('transportadoras').select('*').in('id', transportadoraIds);
@@ -1151,8 +1258,8 @@ export async function carregarBaseFiltradaPorCidadesOrigemDb(filtroCidades = [],
       return data || [];
     })(),
     fetchAllRowsFiltradoPorOrigens(supabase, 'generalidades', origemIds, 'origem_id'),
-    fetchAllRowsFiltradoPorOrigens(supabase, 'rotas', origemIds),
-    fetchAllRowsFiltradoPorOrigens(supabase, 'cotacoes', origemIds),
+    fetchAllRowsFiltradoPorOrigens(supabase, 'rotas', origemIds, null, (e) => { porTabela.rotas = e?.carregados || 0; reportar(); }),
+    fetchAllRowsFiltradoPorOrigens(supabase, 'cotacoes', origemIds, null, (e) => { porTabela.cotacoes = e?.carregados || 0; reportar(); }),
     fetchAllRowsFiltradoPorOrigens(supabase, 'taxas_especiais', origemIds),
   ]);
 
@@ -1214,6 +1321,7 @@ export async function carregarBaseFiltradaPorCidadesOrigemDb(filtroCidades = [],
     cnpjRaiz: transportadora.cnpj_raiz || '',
     tde: transportadora.tde ?? 0,
     tdeCnpjs: Array.isArray(transportadora.tde_cnpjs) ? transportadora.tde_cnpjs : [],
+    aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
     origens: origensByTransportadora.get(String(transportadora.id)) || [],
   }));
 }
@@ -1322,11 +1430,37 @@ export async function carregarBaseFiltradaPorDestinosDb(destinosIbge = [], filtr
     cnpjRaiz: transportadora.cnpj_raiz || '',
     tde: transportadora.tde ?? 0,
     tdeCnpjs: Array.isArray(transportadora.tde_cnpjs) ? transportadora.tde_cnpjs : [],
+    aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
     origens: origensByTransportadora.get(String(transportadora.id)) || [],
   }));
 }
 
-export async function carregarBaseTransportadorasDb(nomes = [], { cnpjs = [] } = {}) {
+async function fetchRotasPorOrigensEDestinosDb(supabase, origemIds = [], ibgesDestino = []) {
+  const ids = Array.from(new Set((origemIds || []).filter(Boolean)));
+  if (!ids.length) return [];
+  const rows = [];
+  const vistos = new Set();
+  const anexar = (lista) => (lista || []).forEach((row) => {
+    const chave = row?.id == null ? null : String(row.id);
+    if (chave !== null) { if (vistos.has(chave)) return; vistos.add(chave); }
+    rows.push(row);
+  });
+  for (let oi = 0; oi < ids.length; oi += 100) {
+    const origemChunk = ids.slice(oi, oi + 100);
+    for (let di = 0; di < ibgesDestino.length; di += 150) {
+      const destinoChunk = ibgesDestino.slice(di, di + 150);
+      anexar(await paginarEmParaleloDb(() => supabase.from('rotas').select('*')
+        .in('origem_id', origemChunk).in('ibge_destino', destinoChunk)
+        .order('origem_id', { ascending: true }).order('id', { ascending: true })));
+    }
+    anexar(await paginarEmParaleloDb(() => supabase.from('rotas').select('*')
+      .in('origem_id', origemChunk).is('ibge_destino', null)
+      .order('origem_id', { ascending: true }).order('id', { ascending: true })));
+  }
+  return rows;
+}
+
+export async function carregarBaseTransportadorasDb(nomes = [], { cnpjs = [], ibgesDestino = null } = {}) {
   const nomesLimpos = Array.from(new Set(
     (nomes || []).map((nome) => String(nome || '').trim()).filter(Boolean)
   ));
@@ -1346,9 +1480,26 @@ export async function carregarBaseTransportadorasDb(nomes = [], { cnpjs = [] } =
   const supabase = ensureClient();
   const todasTransportadoras = await fetchAllRows(supabase, 'transportadoras', 'nome', true);
   const alvoNorm = nomesLimpos.map((nome) => normalizeTransportadoraBuscaDb(nome));
+  // O CNPJ pode estar cadastrado so nas origens (filial), nao na transportadora.
+  const idsPorCnpjOrigem = new Set();
+  if (raizesAlvo.size) {
+    const { data: origensPorCnpj } = await supabase
+      .from('origens')
+      .select('transportadora_id')
+      .in('cnpj_raiz', Array.from(raizesAlvo));
+    (origensPorCnpj || []).forEach((item) => item.transportadora_id && idsPorCnpjOrigem.add(item.transportadora_id));
+    // CNPJs adicionais cadastrados na transportadora (vinculo por raiz).
+    const { data: adicionaisPorCnpj } = await supabase
+      .from('transportadora_cnpjs')
+      .select('transportadora_id')
+      .eq('ativo', true)
+      .in('cnpj_raiz', Array.from(raizesAlvo));
+    (adicionaisPorCnpj || []).forEach((item) => item.transportadora_id && idsPorCnpjOrigem.add(item.transportadora_id));
+  }
   const transportadoras = (todasTransportadoras || []).filter((transportadora) => {
     const raiz = onlyDigitsDb(transportadora.cnpj_raiz || transportadora.cnpj).slice(0, 8);
     if (raiz && raizesAlvo.has(raiz)) return true;
+    if (idsPorCnpjOrigem.has(transportadora.id)) return true;
     const nomeNorm = normalizeTransportadoraBuscaDb(transportadora.nome || '');
     if (!nomeNorm) return false;
     // "F P TRANSPORTES" x "FP TRANSPORTES": compara tambem sem espacos.
@@ -1381,9 +1532,13 @@ export async function carregarBaseTransportadorasDb(nomes = [], { cnpjs = [] } =
     }));
   }
 
+  // ibgesDestino (calculo de CT-es): traz de cada origem so as rotas cujo destino interessa (+ as sem IBGE, que
+  // sao resolvidas por CEP). Transportadora grande (FL Brasil: 47 origens, ~530 mil rotas) travava o processo
+  // inteiro ao montar a malha toda para calcular um punhado de CT-es.
+  const destinosFiltro = Array.from(new Set((ibgesDestino || []).map((v) => onlyDigitsDb(v)).filter((v) => v.length === 7)));
   const [generalidades, rotasRaw, cotacoes, taxas] = await Promise.all([
     fetchRowsByOrigemIds(supabase, 'generalidades', origemIds),
-    fetchRowsByOrigemIds(supabase, 'rotas', origemIds),
+    destinosFiltro.length ? fetchRotasPorOrigensEDestinosDb(supabase, origemIds, destinosFiltro) : fetchRowsByOrigemIds(supabase, 'rotas', origemIds),
     fetchRowsByOrigemIds(supabase, 'cotacoes', origemIds),
     fetchRowsByOrigemIds(supabase, 'taxas_especiais', origemIds),
   ]);
@@ -1428,6 +1583,7 @@ export async function carregarResumoBaseDb() {
     cotacoesAlternativasResponse,
     taxasAlternativasResponse,
     generalidadesAlternativasResponse,
+    flagsPorTransportadora,
   ] = await Promise.all([
     carregarTransportadorasResumoCompat(supabase),
     supabase.from('origens').select('id, transportadora_id, cidade, codigo_centro, cnpj, cnpj_raiz, canal, status, validado, validado_em, validado_por').order('cidade', { ascending: true }),
@@ -1444,6 +1600,7 @@ export async function carregarResumoBaseDb() {
     supabase.from('cotacoes').select('origem_id').not('grupo_tabela_alternativa', 'is', null),
     supabase.from('taxas_especiais').select('origem_id').not('grupo_tabela_alternativa', 'is', null),
     supabase.from('generalidades').select('origem_id').neq('grupo_tabela_alternativa', ''),
+    carregarFlagsTransportadorasCompat(supabase).catch(() => new Map()),
   ]);
 
   if (transportadorasResponse.error) throw transportadorasResponse.error;
@@ -1492,6 +1649,9 @@ export async function carregarResumoBaseDb() {
     status: transportadora.status || 'Ativa',
     cnpj: transportadora.cnpj || '',
     cnpjRaiz: transportadora.cnpj_raiz || '',
+    aceitaCanalInvertido: flagsPorTransportadora.get(String(transportadora.id))?.aceita_canal_invertido === true,
+    operaLotacao: flagsPorTransportadora.get(String(transportadora.id))?.opera_lotacao === true,
+    fazAntecipacao: flagsPorTransportadora.get(String(transportadora.id))?.faz_antecipacao === true,
     // A view de cobertura agrega rotas e cotacoes e pode ser cara. Ela fica na
     // conferencia explicita; a lista inicial usa um marcador leve.
     resumoCobertura: {
@@ -1560,6 +1720,13 @@ async function resolverOrigemIdParaGravacao(origemId, contexto = {}) {
     && String(origem.canal || 'ATACADO').trim().toUpperCase() === canalEsperado
   );
 
+  // Origem criada na tela e ainda não gravada no banco (ex.: recriada após
+  // exclusão): o chamador grava a origem completa e tenta de novo.
+  if (!candidatas.length) {
+    const erro = new Error(`A origem ${contexto.cidade || idInformado} ainda não existe no Supabase.`);
+    erro.code = 'ORIGEM_NAO_PERSISTIDA';
+    throw erro;
+  }
   if (candidatas.length !== 1 || !UUID_REGEX.test(String(candidatas[0]?.id || ''))) {
     throw new Error(
       `A origem ${contexto.cidade || idInformado} está com um identificador antigo e não pôde ser reconciliada no Supabase. Recarregue a página e tente novamente.`
@@ -1615,6 +1782,112 @@ export async function salvarGeneralidadesOrigemDb(origemId, generalidades = {}, 
   return { atualizadas: 1, origemId: origemIdPersistencia };
 }
 
+// Flag "aceita canal invertido" da transportadora (direto no Supabase). Na
+// Auditoria, CT-e que diverge pelo canal dele é recalculado pelo outro canal
+// (B2C <-> ATACADO) e aceito se o valor pago fechar.
+export async function salvarAceitaCanalInvertidoDb(transportadoraId, aceita) {
+  if (!isSupabaseConfigured()) throw new Error('Supabase não configurado.');
+  if (!UUID_REGEX.test(String(transportadoraId || ''))) throw new Error('Grave a transportadora no Supabase antes de configurar o canal invertido.');
+  const { error } = await ensureClient().from('transportadoras')
+    .update({ aceita_canal_invertido: Boolean(aceita) })
+    .eq('id', transportadoraId);
+  if (error) {
+    if (/aceita_canal_invertido/i.test(error.message || '')) {
+      throw new Error('Rode a migration 20261113_003_transportadoras_aceita_canal_invertido.sql no Supabase antes de usar este flag.');
+    }
+    throw new Error(`Erro ao salvar canal invertido: ${error.message}`);
+  }
+  invalidarCacheBaseCompletaDb();
+  return { ok: true };
+}
+
+// Flag "opera lotação" da transportadora (direto no Supabase). Na Auditoria, o CT-e dela é conferido
+// pela tabela de lotação, pela DIST da TransGP ou pela viagem do fluxo, mesmo sem tabela vigente.
+export async function salvarOperaLotacaoDb(transportadoraId, opera) {
+  if (!isSupabaseConfigured()) throw new Error('Supabase não configurado.');
+  if (!UUID_REGEX.test(String(transportadoraId || ''))) throw new Error('Grave a transportadora no Supabase antes de marcar como lotação.');
+  const { error } = await ensureClient().from('transportadoras')
+    .update({ opera_lotacao: Boolean(opera) })
+    .eq('id', transportadoraId);
+  if (error) {
+    if (/opera_lotacao/i.test(error.message || '')) {
+      throw new Error('Rode a migration 20261124_001_transportadoras_opera_lotacao.sql no Supabase antes de usar este flag.');
+    }
+    throw new Error(`Erro ao salvar flag de lotação: ${error.message}`);
+  }
+  invalidarCacheBaseCompletaDb();
+  return { ok: true };
+}
+
+// Flag "faz antecipação" da transportadora: no Diagnóstico de faturas aparece o card das
+// faturas aptas à antecipação (R$ 100 ou mais, 7 dias ou mais da emissão e 6 dias ou mais até o vencimento).
+export async function salvarFazAntecipacaoDb(transportadoraId, faz) {
+  if (!isSupabaseConfigured()) throw new Error('Supabase não configurado.');
+  if (!UUID_REGEX.test(String(transportadoraId || ''))) throw new Error('Grave a transportadora no Supabase antes de configurar a antecipação.');
+  const { error } = await ensureClient().from('transportadoras')
+    .update({ faz_antecipacao: Boolean(faz) })
+    .eq('id', transportadoraId);
+  if (error) {
+    if (/faz_antecipacao/i.test(error.message || '')) {
+      throw new Error('Rode a migration 20261116_001_transportadoras_faz_antecipacao.sql no Supabase antes de usar este flag.');
+    }
+    throw new Error(`Erro ao salvar antecipação: ${error.message}`);
+  }
+  invalidarCacheBaseCompletaDb();
+  return { ok: true };
+}
+
+// Grava só a configuração de Tabela HUB da origem (direto no Supabase, sem
+// passar pelo "Salvar alterações" da transportadora).
+export async function salvarHubOrigemDb(origemId, { hub = false, hubCidadesEmissao = [], hubVigenciaInicio = '', hubCustoTransferenciaPct = 0 } = {}) {
+  if (!isSupabaseConfigured()) throw new Error('Supabase não configurado.');
+  if (!UUID_REGEX.test(String(origemId || ''))) throw new Error('Grave a origem no Supabase antes de configurar a Tabela HUB.');
+  const cidades = Array.from(new Set((hubCidadesEmissao || []).map((item) => String(item || '').trim()).filter(Boolean)));
+  const { error } = await ensureClient().from('origens').update({
+    hub: Boolean(hub),
+    hub_cidades_emissao: cidades,
+    hub_vigencia_inicio: hubVigenciaInicio || null,
+    hub_custo_transferencia_pct: Number(hubCustoTransferenciaPct) || 0,
+  }).eq('id', origemId);
+  if (error) {
+    if (/hub/i.test(error.message || '')) {
+      throw new Error('Rode a migration 20261030_002_origens_tabela_hub.sql no Supabase antes de usar a Tabela HUB.');
+    }
+    throw new Error(`Erro ao salvar Tabela HUB: ${error.message}`);
+  }
+  invalidarCacheBaseCompletaDb();
+  return { ok: true };
+}
+
+// Origens marcadas como HUB, com os IBGEs de origem das rotas delas. Leve (só
+// as origens HUB): a Auditoria usa antes de carregar a base pra incluir as
+// rotas do HUB na busca por par origem-destino. Sem a migration aplicada,
+// devolve lista vazia.
+export async function carregarOrigensHubDb() {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = ensureClient();
+  const { data, error } = await supabase
+    .from('origens')
+    .select('id, transportadora_id, cidade, canal, hub, hub_cidades_emissao, hub_vigencia_inicio')
+    .eq('hub', true);
+  if (error || !data?.length) return [];
+  const saida = [];
+  for (const origem of data) {
+    // eslint-disable-next-line no-await-in-loop
+    const { data: rotas } = await supabase.from('rotas').select('ibge_origem').eq('origem_id', origem.id).limit(5000);
+    saida.push({
+      id: origem.id,
+      transportadoraId: origem.transportadora_id,
+      cidade: origem.cidade || '',
+      canal: origem.canal || '',
+      hubCidadesEmissao: Array.isArray(origem.hub_cidades_emissao) ? origem.hub_cidades_emissao : [],
+      hubVigenciaInicio: origem.hub_vigencia_inicio || '',
+      ibgesOrigem: Array.from(new Set((rotas || []).map((r) => onlyDigitsDb(r.ibge_origem).slice(0, 7)).filter((v) => v.length === 7))),
+    });
+  }
+  return saida;
+}
+
 // Remove a generalidade de uma tabela alternativa específica (sem afetar a
 // principal nem outras alternativas da mesma origem). Usado ao excluir uma
 // tabela alternativa inteira (ver store.excluirGrupoTabelaAlternativa).
@@ -1629,6 +1902,303 @@ export async function excluirGeneralidadesAlternativaDb(origemId, grupoTabelaAlt
   if (error) throw error;
   invalidarCacheBaseCompletaDb();
   return { ok: true };
+}
+
+// Grava a janela de vigência de uma tabela alternativa (ex.: reajuste que entra
+// em 01/10). Fica nas colunas vigencia_inicio/vigencia_fim da linha de
+// `generalidades` do grupo (ver 20261001_001_generalidades_vigencia_alternativa.sql).
+// Se o grupo ainda não tem linha de generalidades, cria uma só pra guardar a
+// vigência (marcador em observacoes, que a leitura ignora como generalidade).
+export async function salvarVigenciaTabelaAlternativaDb(origemId, grupoTabelaAlternativa, vigencia = {}, {
+  transportadoraId = '',
+  transportadoraNome = '',
+  cidade = '',
+  canal = '',
+} = {}) {
+  if (!isSupabaseConfigured()) throw new Error('Supabase não configurado.');
+  if (!origemId || !grupoTabelaAlternativa) throw new Error('Origem e tabela alternativa são obrigatórias para gravar a vigência.');
+  const origemIdPersistencia = await resolverOrigemIdParaGravacao(origemId, {
+    transportadoraId, transportadoraNome, cidade, canal,
+  });
+  const supabase = ensureClient();
+  const inicio = vigencia.inicio || null;
+  const fim = vigencia.fim || null;
+
+  const { data: existente, error: erroBusca } = await supabase
+    .from('generalidades')
+    .select('origem_id, observacoes')
+    .eq('origem_id', origemIdPersistencia)
+    .eq('grupo_tabela_alternativa', grupoTabelaAlternativa)
+    .limit(1);
+  if (erroBusca) throw erroBusca;
+  const linha = (existente || [])[0] || null;
+
+  if (linha) {
+    if (!inicio && !fim && linha.observacoes === MARCADOR_SOMENTE_VIGENCIA) {
+      const { error } = await supabase
+        .from('generalidades')
+        .delete()
+        .eq('origem_id', origemIdPersistencia)
+        .eq('grupo_tabela_alternativa', grupoTabelaAlternativa);
+      if (error) throw error;
+    } else {
+      const { error } = await supabase
+        .from('generalidades')
+        .update({ vigencia_inicio: inicio, vigencia_fim: fim })
+        .eq('origem_id', origemIdPersistencia)
+        .eq('grupo_tabela_alternativa', grupoTabelaAlternativa);
+      if (error) throw error;
+    }
+  } else if (inicio || fim) {
+    await upsertRows(supabase, 'generalidades', [{
+      origem_id: origemIdPersistencia,
+      grupo_tabela_alternativa: grupoTabelaAlternativa,
+      incide_icms: false,
+      tipo_calculo: 'PERCENTUAL',
+      observacoes: MARCADOR_SOMENTE_VIGENCIA,
+      vigencia_inicio: inicio,
+      vigencia_fim: fim,
+    }], 'origem_id,grupo_tabela_alternativa');
+  }
+  invalidarCacheBaseCompletaDb();
+  return { ok: true, origemId: origemIdPersistencia };
+}
+
+// Nome de transportadora comparável: sem acento, sem caixa e só letras/dígitos
+// ("TRANSEXPRESS", "Trans Express" e "Transexpress" viram a mesma chave).
+export function normalizarNomeTransportadoraDb(nome) {
+  return String(nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+// Publicação de negociação: acha a transportadora JÁ cadastrada na base oficial.
+// Antes a busca era por nome exato (com caixa) e, quando não batia, a publicação
+// criava uma transportadora nova em vez de entrar na existente. Ordem:
+// 1) nome exato; 2) nome normalizado; 3) raiz do CNPJ das origens.
+export async function localizarTransportadoraOficialDb(nomeTransportadora, cnpj = '') {
+  if (!isSupabaseConfigured()) return null;
+  const supabase = ensureClient();
+  const nome = String(nomeTransportadora || '').trim();
+  if (nome) {
+    const exatas = await fetchTransportadorasByNome(supabase, [nome]);
+    if (exatas.length) return exatas[0];
+  }
+  const chave = normalizarNomeTransportadoraDb(nome);
+  if (chave) {
+    const { data, error } = await supabase.from('transportadoras').select('id, nome').range(0, 9999);
+    if (error) throw error;
+    const iguais = (data || []).filter((t) => normalizarNomeTransportadoraDb(t.nome) === chave);
+    if (iguais.length === 1) return iguais[0];
+  }
+  const raiz = onlyDigitsDb(cnpj).slice(0, 8);
+  if (raiz.length === 8) {
+    const { data, error } = await supabase
+      .from('origens')
+      .select('transportadora_id')
+      .eq('cnpj_raiz', raiz)
+      .limit(200);
+    if (error) throw error;
+    const ids = Array.from(new Set((data || []).map((o) => o.transportadora_id).filter(Boolean)));
+    if (ids.length === 1) {
+      const { data: t, error: erroT } = await supabase.from('transportadoras').select('id, nome').eq('id', ids[0]).maybeSingle();
+      if (erroT) throw erroT;
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
+// Origens cadastradas de uma transportadora oficial (para o gestor escolher
+// onde a tabela aprovada vai entrar). Traz as abas alternativas existentes.
+export async function listarOrigensOficiaisTransportadoraDb(transportadoraId) {
+  if (!isSupabaseConfigured() || !transportadoraId) return [];
+  const supabase = ensureClient();
+  const { data, error } = await supabase
+    .from('origens')
+    .select('id, cidade, canal, status')
+    .eq('transportadora_id', transportadoraId)
+    .order('cidade', { ascending: true });
+  if (error) throw error;
+  const origens = data || [];
+  if (!origens.length) return [];
+  const gruposPorOrigem = new Map();
+  for (const lote of chunksDb(origens.map((o) => o.id), 50)) {
+    // eslint-disable-next-line no-await-in-loop
+    const { data: gens, error: erroGen } = await supabase
+      .from('generalidades')
+      .select('origem_id, grupo_tabela_alternativa, vigencia_inicio, vigencia_fim')
+      .in('origem_id', lote)
+      .neq('grupo_tabela_alternativa', '');
+    if (erroGen) throw erroGen;
+    (gens || []).forEach((g) => {
+      if (!gruposPorOrigem.has(g.origem_id)) gruposPorOrigem.set(g.origem_id, []);
+      gruposPorOrigem.get(g.origem_id).push({ grupo: g.grupo_tabela_alternativa, inicio: g.vigencia_inicio || '', fim: g.vigencia_fim || '' });
+    });
+  }
+  return origens.map((o) => ({ ...o, abas: gruposPorOrigem.get(o.id) || [] }));
+}
+
+// Reajuste/publicação aprovados em Negociações: localiza, na base oficial, as
+// origens da transportadora que já existem. Casa por cidade (sem acento) +
+// canal; se o canal diferir mas só houver uma origem na cidade, usa ela; se a
+// negociação não trouxe cidade (só IBGE), casa pelo IBGE de origem das rotas
+// já cadastradas. Devolve [{ id, cidade, canal, chave, indice }] onde `indice`
+// é a posição da origem informada (pra o chamador casar mesmo sem cidade).
+export async function localizarOrigensOficiaisDb(nomeTransportadora, origens = [], opcoes = {}) {
+  if (!isSupabaseConfigured() || !origens.length) return [];
+  const supabase = ensureClient();
+  const alvo = opcoes.transportadoraId
+    ? { id: opcoes.transportadoraId }
+    : await localizarTransportadoraOficialDb(nomeTransportadora, opcoes.cnpj);
+  if (!alvo) return [];
+  const { data, error } = await supabase
+    .from('origens')
+    .select('id, cidade, canal')
+    .eq('transportadora_id', alvo.id);
+  if (error) throw error;
+  const existentes = data || [];
+  if (!existentes.length) return [];
+  // Sem acento: "Goiania" e "Goiânia" são a mesma origem (a publicação já falhou
+  // em casar por causa disso e criou uma origem duplicada).
+  const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+  const canalDe = (v) => String(v || 'ATACADO').trim().toUpperCase();
+
+  const casaPorCidade = (origem) => {
+    if (!norm(origem.cidade)) return null;
+    const daCidade = existentes.filter((o) => norm(o.cidade) === norm(origem.cidade));
+    return daCidade.find((o) => canalDe(o.canal) === canalDe(origem.canal)) || (daCidade.length === 1 ? daCidade[0] : null);
+  };
+
+  // IBGE de origem → origens oficiais, lido das rotas já cadastradas. Só para
+  // as origens que não casaram pela cidade: a busca roda uma consulta de rotas
+  // por origem oficial e, em transportadora com dezenas de filiais (FL BRASIL),
+  // estourava o tempo do banco e travava a tela de publicação.
+  const ibgesBuscados = Array.from(new Set(origens
+    .filter((o) => !casaPorCidade(o))
+    .map((o) => onlyDigitsDb(o.ibgeOrigem).slice(0, 7))
+    .filter((v) => v.length === 7)));
+  const origensPorIbge = new Map();
+  if (ibgesBuscados.length) {
+    for (const origem of existentes) {
+      // eslint-disable-next-line no-await-in-loop
+      const { data: rotas, error: erroRotas } = await supabase
+        .from('rotas')
+        .select('ibge_origem')
+        .eq('origem_id', origem.id)
+        .in('ibge_origem', ibgesBuscados)
+        .limit(1);
+      if (erroRotas) throw erroRotas;
+      const ibge = rotas?.[0]?.ibge_origem;
+      if (ibge) {
+        if (!origensPorIbge.has(ibge)) origensPorIbge.set(ibge, []);
+        origensPorIbge.get(ibge).push(origem);
+      }
+    }
+  }
+
+  const encontrados = [];
+  origens.forEach((origem, indice) => {
+    const canal = canalDe(origem.canal);
+    let escolhida = casaPorCidade(origem);
+    if (!escolhida) {
+      const doIbge = origensPorIbge.get(onlyDigitsDb(origem.ibgeOrigem).slice(0, 7)) || [];
+      escolhida = doIbge.find((o) => canalDe(o.canal) === canal) || (doIbge.length === 1 ? doIbge[0] : null);
+    }
+    if (escolhida) encontrados.push({ ...escolhida, chave: `${norm(origem.cidade)}__${canal}`, indice });
+  });
+  return encontrados;
+}
+
+// Converte uma origem criada por engano (publicação de reajuste que não casou
+// com a origem existente) em tabela alternativa com vigência da origem certa:
+// move rotas, cotações, taxas e a generalidade da origem de partida para a de
+// destino sob o grupo "Reajuste dd/mm/aaaa", grava a vigência, encerra a
+// vigência de reajustes anteriores e remove a origem de partida (se possível).
+export async function converterOrigemEmReajusteDb(origemPartidaId, origemDestinoId, inicioIso) {
+  if (!isSupabaseConfigured()) throw new Error('Supabase não configurado.');
+  if (!origemPartidaId || !origemDestinoId || String(origemPartidaId) === String(origemDestinoId)) {
+    throw new Error('Escolha uma origem de destino diferente da origem de partida.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(inicioIso || ''))) throw new Error('Informe a data de início da vigência.');
+  const supabase = ensureClient();
+  const [ano, mes, dia] = inicioIso.split('-');
+  const grupo = `Reajuste ${dia}/${mes}/${ano}`;
+
+  await limparGrupoTabelaAlternativaOrigensDb([origemDestinoId], grupo);
+
+  for (const tabela of ['rotas', 'cotacoes', 'taxas_especiais']) {
+    // eslint-disable-next-line no-await-in-loop
+    const { error } = await supabase
+      .from(tabela)
+      .update({ origem_id: origemDestinoId, grupo_tabela_alternativa: grupo })
+      .eq('origem_id', origemPartidaId)
+      .is('grupo_tabela_alternativa', null);
+    if (error) throw new Error(`Erro ao mover ${tabela}: ${error.message}`);
+  }
+  const { error: erroGeneralidades } = await supabase
+    .from('generalidades')
+    .update({ origem_id: origemDestinoId, grupo_tabela_alternativa: grupo })
+    .eq('origem_id', origemPartidaId)
+    .eq('grupo_tabela_alternativa', '');
+  if (erroGeneralidades) throw new Error(`Erro ao mover generalidades: ${erroGeneralidades.message}`);
+
+  await salvarVigenciaTabelaAlternativaDb(origemDestinoId, grupo, { inicio: inicioIso, fim: '' });
+  await encerrarVigenciasAnterioresDb([origemDestinoId], grupo, inicioIso);
+
+  const { error: erroRemocao } = await supabase.from('origens').delete().eq('id', origemPartidaId);
+  invalidarCacheBaseCompletaDb();
+  return { ok: true, grupo, origemRemovida: !erroRemocao };
+}
+
+// Remove as linhas de um grupo (rotas/cotações/taxas/generalidades) das origens
+// informadas, pra republicar o mesmo reajuste sem duplicar.
+export async function limparGrupoTabelaAlternativaOrigensDb(origemIds = [], grupo) {
+  if (!isSupabaseConfigured() || !grupo || !origemIds.length) return;
+  const supabase = ensureClient();
+  for (const tabela of ['rotas', 'cotacoes', 'taxas_especiais', 'generalidades']) {
+    for (const lote of chunksDb(origemIds, 50)) {
+      // eslint-disable-next-line no-await-in-loop
+      const { error } = await supabase
+        .from(tabela)
+        .delete()
+        .in('origem_id', lote)
+        .eq('grupo_tabela_alternativa', grupo);
+      if (error) throw error;
+    }
+  }
+}
+
+// Ao entrar um reajuste com vigência, fecha a vigência das outras tabelas
+// alternativas em aberto da origem no dia anterior ao início da nova. A tabela
+// principal não tem janela: ela vale até o início do reajuste por consequência.
+export async function encerrarVigenciasAnterioresDb(origemIds = [], grupoNovo, inicioIso) {
+  if (!isSupabaseConfigured() || !origemIds.length || !inicioIso) return 0;
+  const supabase = ensureClient();
+  const dia = new Date(`${inicioIso}T00:00:00Z`);
+  dia.setUTCDate(dia.getUTCDate() - 1);
+  const fimAnterior = dia.toISOString().slice(0, 10);
+  const { data, error } = await supabase
+    .from('generalidades')
+    .select('origem_id, grupo_tabela_alternativa, vigencia_inicio, vigencia_fim')
+    .in('origem_id', origemIds)
+    .neq('grupo_tabela_alternativa', '')
+    .neq('grupo_tabela_alternativa', grupoNovo)
+    .not('vigencia_inicio', 'is', null);
+  if (error) throw error;
+  let atualizadas = 0;
+  for (const linha of data || []) {
+    if (linha.vigencia_inicio >= inicioIso) continue;
+    if (linha.vigencia_fim && linha.vigencia_fim < inicioIso) continue;
+    // eslint-disable-next-line no-await-in-loop
+    const { error: erroUpdate } = await supabase
+      .from('generalidades')
+      .update({ vigencia_fim: fimAnterior })
+      .eq('origem_id', linha.origem_id)
+      .eq('grupo_tabela_alternativa', linha.grupo_tabela_alternativa);
+    if (erroUpdate) throw erroUpdate;
+    atualizadas += 1;
+  }
+  invalidarCacheBaseCompletaDb();
+  return atualizadas;
 }
 
 // `secao` aceita uma string ('rotas') ou um array (['rotas', 'cotacoes']) para
@@ -1684,8 +2254,14 @@ export async function salvarSecaoDb(transportadoras, secao, chave = SNAPSHOT_CHA
     origensExistentes
   ));
 
-  await upsertRows(supabase, 'transportadoras', transportadorasRows, 'id');
-  await upsertRows(supabase, 'origens', origensRows, 'id');
+  // Publicação de reajuste como tabela alternativa com vigência: grava só as
+  // linhas do grupo, preservando a generalidade principal já cadastrada.
+  if (options.somenteAlternativas === true) {
+    generalidadesRows = generalidadesRows.filter((row) => row.grupo_tabela_alternativa);
+  } else {
+    await upsertRows(supabase, 'transportadoras', transportadorasRows, 'id');
+    await upsertRows(supabase, 'origens', origensRows, 'id');
+  }
 
   if (secoes.includes('generalidades')) {
     await upsertRows(supabase, 'generalidades', generalidadesRows, 'origem_id,grupo_tabela_alternativa');
@@ -1814,7 +2390,57 @@ async function paginarEmParaleloDb(montarQuery, { pageSize = PAGE_SIZE, concorre
 // chave única (uma linha por origem), então ordenar só por ele é determinístico.
 const TABELAS_SEM_ID_DB = new Set(['generalidades']);
 
+// ---- Cache OPCIONAL das linhas por origem (usado so pelo Robo Auditor) --------------------------------
+// Cada bloco de CT-es recarregava cotacoes/taxas/generalidades das mesmas origens (a transportadora e a
+// mesma). Enquanto houver um "escopo" aberto (entrarCacheCalculo), as linhas por origem ficam em memoria
+// por ttl; sem escopo o comportamento e exatamente o de antes (nada em cache). Sempre fechar com
+// sairCacheCalculo (try/finally) para nao deixar dado velho valendo em outras telas.
+let cacheCalculoProfundidade = 0;
+let cacheCalculoTtlMs = 0;
+const cacheLinhasPorOrigem = new Map();
+
+export function entrarCacheCalculo(ttlMs = 180000) {
+  cacheCalculoProfundidade += 1;
+  cacheCalculoTtlMs = Math.max(cacheCalculoTtlMs, Number(ttlMs) || 0);
+}
+
+export function sairCacheCalculo() {
+  cacheCalculoProfundidade = Math.max(0, cacheCalculoProfundidade - 1);
+  if (!cacheCalculoProfundidade) {
+    cacheCalculoTtlMs = 0;
+    cacheLinhasPorOrigem.clear();
+  }
+}
+
 async function fetchRowsByOrigemIds(supabase, table, origemIds = []) {
+  if (!cacheCalculoTtlMs) return fetchRowsByOrigemIdsDireto(supabase, table, origemIds);
+  const ids = Array.from(new Set((origemIds || []).filter(Boolean)));
+  if (!ids.length) return [];
+  const agora = Date.now();
+  const chaveDe = (id) => `${table}|${id}`;
+  const faltando = ids.filter((id) => {
+    const entrada = cacheLinhasPorOrigem.get(chaveDe(id));
+    return !entrada || agora - entrada.ts > cacheCalculoTtlMs;
+  });
+  if (faltando.length) {
+    const novas = await fetchRowsByOrigemIdsDireto(supabase, table, faltando);
+    const porOrigem = new Map();
+    novas.forEach((linha) => {
+      const k = String(linha.origem_id);
+      if (!porOrigem.has(k)) porOrigem.set(k, []);
+      porOrigem.get(k).push(linha);
+    });
+    faltando.forEach((id) => cacheLinhasPorOrigem.set(chaveDe(id), { ts: agora, rows: porOrigem.get(String(id)) || [] }));
+  }
+  // Mesma ordem da consulta original: por origem_id crescente (e, dentro dela, a ordem ja vinda do banco).
+  const todosNumericos = ids.every((id) => /^\d+$/.test(String(id)));
+  const ordenados = [...ids].sort((a, b) => (todosNumericos ? Number(a) - Number(b) : String(a).localeCompare(String(b))));
+  const saida = [];
+  ordenados.forEach((id) => { cacheLinhasPorOrigem.get(chaveDe(id))?.rows.forEach((linha) => saida.push(linha)); });
+  return saida;
+}
+
+async function fetchRowsByOrigemIdsDireto(supabase, table, origemIds = []) {
   const ids = Array.from(new Set((origemIds || []).filter(Boolean)));
   if (!ids.length) return [];
 
@@ -1842,6 +2468,9 @@ async function fetchCotacoesByOrigemIdsAndRotas(supabase, origemIds = [], rotaNo
   const ids = Array.from(new Set((origemIds || []).filter(Boolean)));
   const rotas = Array.from(new Set((rotaNomes || []).map((item) => String(item || '').trim()).filter(Boolean)));
   if (!ids.length) return [];
+  // Com o cache do robo ligado: todas as cotacoes das origens (o mesmo conjunto que a conferencia "robusta" abaixo
+  // devolveria), lidas uma vez e reaproveitadas pelos blocos seguintes.
+  if (cacheCalculoTtlMs) return fetchRowsByOrigemIds(supabase, 'cotacoes', ids);
   if (!rotas.length || rotas.length > 400) return fetchRowsByOrigemIds(supabase, 'cotacoes', ids);
 
   const rows = [];
@@ -1913,7 +2542,7 @@ async function fetchTransportadorasByIds(supabase, ids = []) {
     const chunk = uniqueIds.slice(index, index + chunkSize);
     const { data, error } = await supabase
       .from('transportadoras')
-      .select('id, nome, status, cnpj, cnpj_raiz, tde, tde_cnpjs')
+      .select('*')
       .in('id', chunk);
 
     if (error) throw error;
@@ -2307,6 +2936,7 @@ function transportadorasFromDbRows({ transportadoras = [], origens = [], general
     cnpjRaiz: transportadora.cnpj_raiz || '',
     tde: transportadora.tde ?? 0,
     tdeCnpjs: Array.isArray(transportadora.tde_cnpjs) ? transportadora.tde_cnpjs : [],
+    aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
     detalheCarregado: true,
     origens: origensByTransportadora.get(String(transportadora.id)) || [],
   })).filter((item) => item.origens.length);
@@ -2417,6 +3047,128 @@ export async function buscarBaseSimulacaoPorRotasDb({ routeKeys = [], canal = ''
 }
 
 
+// Carga RÁPIDA ao abrir uma transportadora: origens + generalidades (leves) e
+// só a CONTAGEM de rotas/fretes/taxas por origem. As linhas em si (milhares em
+// transportadoras como a Atual Carga) ficam no banco e são lidas por página em
+// listarLinhasOrigemPaginadoDb, só quando o usuário abre/pesquisa a tabela.
+export async function carregarResumoDetalheTransportadoraDb(transportadoraId) {
+  if (!isSupabaseConfigured() || !transportadoraId) return null;
+  const supabase = ensureClient();
+
+  const { data: origens, error: origensError } = await supabase
+    .from('origens')
+    .select('*')
+    .eq('transportadora_id', transportadoraId)
+    .order('cidade', { ascending: true });
+  if (origensError) throw origensError;
+
+  const origemIds = (origens || []).map((item) => item.id);
+  const generalidades = await fetchRowsByOrigemIds(supabase, 'generalidades', origemIds);
+
+  // Rótulos das tabelas alternativas por origem (pra montar as abas sem baixar as linhas).
+  const gruposPorOrigem = new Map();
+  for (const tabela of ['rotas', 'cotacoes', 'taxas_especiais']) {
+    for (let i = 0; i < origemIds.length; i += 100) {
+      const lote = origemIds.slice(i, i + 100);
+      // eslint-disable-next-line no-await-in-loop
+      const linhas = await paginarEmParaleloDb(() => supabase
+        .from(tabela)
+        .select('id, origem_id, grupo_tabela_alternativa')
+        .in('origem_id', lote)
+        .not('grupo_tabela_alternativa', 'is', null)
+        .order('id', { ascending: true }));
+      linhas.forEach((linha) => {
+        const chave = String(linha.origem_id);
+        const set = gruposPorOrigem.get(chave) || new Set();
+        set.add(String(linha.grupo_tabela_alternativa));
+        gruposPorOrigem.set(chave, set);
+      });
+    }
+  }
+
+  const contar = async (tabela, origemId) => {
+    const { count, error } = await supabase
+      .from(tabela)
+      .select('id', { count: 'exact', head: true })
+      .eq('origem_id', origemId);
+    if (error) throw error;
+    return count || 0;
+  };
+
+  const generalidadesPorOrigem = groupByOrigemId(generalidades);
+  const resultado = new Array((origens || []).length);
+  const CONCORRENCIA = 6;
+  let proximo = 0;
+  const trabalhador = async () => {
+    while (proximo < resultado.length) {
+      const indice = proximo;
+      proximo += 1;
+      const origem = origens[indice];
+      // eslint-disable-next-line no-await-in-loop
+      const [totalRotas, totalCotacoes, totalTaxas] = await Promise.all([
+        contar('rotas', origem.id),
+        contar('cotacoes', origem.id),
+        contar('taxas_especiais', origem.id),
+      ]);
+      const mapeada = normalizeOrigemFromDb(origem, generalidadesPorOrigem.get(String(origem.id)), [], [], []);
+      const gruposAlternativos = Array.from(gruposPorOrigem.get(String(origem.id)) || []);
+      resultado[indice] = {
+        ...mapeada,
+        totalRotas,
+        totalCotacoes,
+        totalTaxas,
+        gruposAlternativos,
+        temTabelaAlternativa: mapeada.temTabelaAlternativa || gruposAlternativos.length > 0,
+        resumoCarregado: true,
+      };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCORRENCIA, resultado.length) }, trabalhador));
+  return resultado;
+}
+
+const SECOES_PAGINADAS_DB = {
+  rotas: { tabela: 'rotas', colunasBusca: ['nome_rota', 'ibge_destino', 'ibge_origem'] },
+  cotacoes: { tabela: 'cotacoes', colunasBusca: ['rota'] },
+  taxas: { tabela: 'taxas_especiais', colunasBusca: ['ibge_destino'] },
+};
+
+// Lê uma página de rotas/cotações/taxas de UMA origem direto do banco, com
+// busca opcional no servidor. Devolve as linhas já no formato da tela.
+export async function listarLinhasOrigemPaginadoDb({
+  origemId, secao, grupo = null, busca = '', pagina = 1, tamanho = 100,
+} = {}) {
+  const config = SECOES_PAGINADAS_DB[secao];
+  if (!config || !origemId) return { linhas: [], total: 0 };
+  if (!isSupabaseConfigured()) return { linhas: [], total: 0 };
+  const supabase = ensureClient();
+
+  let query = supabase.from(config.tabela).select('*', { count: 'exact' }).eq('origem_id', origemId);
+  query = grupo ? query.eq('grupo_tabela_alternativa', grupo) : query.is('grupo_tabela_alternativa', null);
+
+  const termo = String(busca || '').trim().replace(/[,()%*\\]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (termo) {
+    query = query.or(config.colunasBusca.map((coluna) => `${coluna}.ilike.%${termo}%`).join(','));
+  }
+
+  const inicio = Math.max(0, (pagina - 1) * tamanho);
+  const { data, error, count } = await query
+    .order('id', { ascending: true })
+    .range(inicio, inicio + tamanho - 1);
+  if (error) throw error;
+
+  const origemBase = { id: origemId, canal: 'ATACADO' };
+  const mapeada = normalizeOrigemFromDb(
+    origemBase,
+    [],
+    secao === 'rotas' ? data || [] : [],
+    secao === 'cotacoes' ? data || [] : [],
+    secao === 'taxas' ? data || [] : []
+  );
+  const campo = secao === 'taxas' ? 'taxasEspeciais' : secao;
+  return { linhas: mapeada[campo] || [], total: count || 0 };
+}
+
 export async function carregarTransportadoraCompletaDb(transportadoraId, transportadoraNome = '') {
   if (!isSupabaseConfigured()) {
     const raw = localStorage.getItem(FALLBACK_KEY);
@@ -2437,7 +3189,7 @@ export async function carregarTransportadoraCompletaDb(transportadoraId, transpo
   if (transportadoraId) {
     const response = await supabase
       .from('transportadoras')
-      .select('id, nome, status, cnpj, cnpj_raiz, tde, tde_cnpjs')
+      .select('*')
       .eq('id', transportadoraId)
       .maybeSingle();
 
@@ -2448,7 +3200,7 @@ export async function carregarTransportadoraCompletaDb(transportadoraId, transpo
   if (!transportadora && transportadoraNome) {
     const response = await supabase
       .from('transportadoras')
-      .select('id, nome, status, cnpj, cnpj_raiz, tde, tde_cnpjs')
+      .select('*')
       .ilike('nome', transportadoraNome)
       .maybeSingle();
 
@@ -2458,7 +3210,7 @@ export async function carregarTransportadoraCompletaDb(transportadoraId, transpo
     if (!transportadora && !transportadoraError) {
       const fallback = await supabase
         .from('transportadoras')
-        .select('id, nome, status, cnpj, cnpj_raiz, tde, tde_cnpjs')
+        .select('*')
         .ilike('nome', `%${transportadoraNome}%`)
         .limit(2);
 
@@ -2502,8 +3254,33 @@ export async function carregarTransportadoraCompletaDb(transportadoraId, transpo
     id: transportadora.id,
     nome: transportadora.nome || '',
     status: transportadora.status || 'Ativa',
+    aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
     detalheCarregado: true,
     origens: [],
+  };
+}
+
+// Carrega só uma origem com rotas, cotações e taxas, para editar sem baixar a
+// transportadora inteira (Atual Cargas passa de 300 mil rotas somando origens).
+export async function carregarOrigemCompletaDb(origemId) {
+  if (!isSupabaseConfigured()) return null;
+  if (!UUID_REGEX.test(String(origemId || '').trim())) return null;
+  const supabase = ensureClient();
+  const { data: origem, error } = await supabase.from('origens').select('*').eq('id', origemId).maybeSingle();
+  if (error) throw error;
+  if (!origem) return null;
+
+  const ids = [origem.id];
+  const [generalidades, rotas, cotacoes, taxas] = await Promise.all([
+    fetchRowsByOrigemIdsDireto(supabase, 'generalidades', ids),
+    fetchRowsByOrigemIdsDireto(supabase, 'rotas', ids),
+    fetchRowsByOrigemIdsDireto(supabase, 'cotacoes', ids),
+    fetchRowsByOrigemIdsDireto(supabase, 'taxas_especiais', ids),
+  ]);
+  const rotasNormalizadas = await enriquecerRotasComIbgeDestinoPorCepDb(rotas);
+  return {
+    ...normalizeOrigemFromDb(origem, generalidades, rotasNormalizadas, cotacoes, taxas),
+    detalheCarregado: true,
   };
 }
 
@@ -2714,6 +3491,14 @@ function normalizeMunicipioIbgeRow(row = {}) {
     'sg_uf',
   ]).toUpperCase().slice(0, 2);
 
+  const mesorregiao = pickIbgeValue(row, [
+    'mesorregiao',
+    'nome_mesorregiao',
+    'mesorregiao_nome',
+    'meso_regiao',
+    'nm_mesorregiao',
+  ]);
+
   // Fallback para bases IBGE com nomes de colunas diferentes.
   Object.entries(row || {}).forEach(([key, value]) => {
     const chave = String(key || '').toLowerCase();
@@ -2734,7 +3519,7 @@ function normalizeMunicipioIbgeRow(row = {}) {
   });
 
   if (!ibge || !cidade) return null;
-  return { ibge, cidade, uf };
+  return { ibge, cidade, uf, mesorregiao };
 }
 
 async function resolverIbgePorCepDbComCache(cep, cache) {

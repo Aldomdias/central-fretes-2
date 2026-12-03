@@ -1,5 +1,7 @@
 import { excelDateToISO } from './auditoriaFretesImport.js';
 import { obterRaizCnpj, raizCnpjValida } from './cnpj.js';
+import { transportadoraTemRaiz } from './vinculoCnpjTransportadora.js';
+import { compararFaturaPagamento, compararReferenciasFatura } from './portalFinanceiroDomain.js';
 
 export const FATURA_STATUS = [
   'RECEBIDA',
@@ -448,8 +450,11 @@ export function pareceRelatorioPagamentosSap(headers = []) {
 // pagamento efetivo (banco/boleto).
 const PREFIXO_PARTIDA_PAGAMENTO = '200';
 
+// Referencia do SAP lida como numero de planilha vem "548.0": o numero da fatura e "548".
+export const normalizarReferenciaSap = (valor) => String(valor ?? '').trim().replace(/^(\d+)\.0+$/, '$1');
+
 export function mapearPagamentoSap(row = {}) {
-  const referencia = String(row['Referência'] ?? row['Referencia'] ?? '').trim();
+  const referencia = normalizarReferenciaSap(row['Referência'] ?? row['Referencia']);
   const montante = Number(row['Montante (ME)'] ?? row['Montante'] ?? 0);
   const statusComp = String(row['Status comp.'] ?? '').trim();
   // Uma fatura pode passar por varios lancamentos intermediarios ("190..."
@@ -486,7 +491,12 @@ export function mapearPagamentoSap(row = {}) {
     // mostra ha quanto tempo a fatura esta parada no financeiro esperando pagamento.
     data_lancamento: excelDateToISO(row['Dt.lançamento'] ?? row['Dt.lçto.cont.']),
     compensado,
+    // "Atribuição" do SAP (ex.: "Boleto", "Cessão" = antecipacao). Gravada na fatura, nao em financeiro_pagamentos.
+    atribuicao: String(row['Atribuição'] ?? row['Atribuicao'] ?? '').trim() || null,
     origem: 'SAP_EXPORTACAO',
+    empresa: String(row['Empresa'] ?? row['Sociedade'] ?? '').trim(),
+    moeda: String(row['Moeda'] ?? row['Moeda do documento'] ?? 'BRL').trim() || 'BRL',
+    vencimento: excelDateToISO(row['Vencimento'] ?? row['Data base'] ?? row['Data de vencimento']),
   };
 }
 
@@ -497,18 +507,49 @@ export function mapearPagamentoSap(row = {}) {
 // legitimamente diferir); ele so define o resultado (PAGO/DIVERGENTE) depois
 // que a fatura ja foi identificada com seguranca. Linhas com numero batendo
 // mas CNPJ divergente ficam como CNPJ_DIVERGENTE em vez de casar errado.
-export function conciliarPagamentosSap(faturas = [], linhasSap = []) {
+export function conciliarPagamentosSap(faturas = [], linhasSap = [], raizesAdicionaisPorTransportadora = new Map()) {
   const normalizar = (valor) => String(valor || '').trim().toUpperCase();
   const porNumero = new Map();
+  // Referencia manual (fatura.referencia_sap): numero com que a fatura foi lancada no SAP quando ficou
+  // diferente do numero da fatura (ex.: 1225 lancada como 12225). Tem prioridade sobre o numero.
+  const porReferenciaManual = new Map();
   for (const fatura of faturas) {
     const numero = normalizar(fatura.numero_fatura);
-    if (!numero) continue;
-    porNumero.set(numero, [...(porNumero.get(numero) || []), fatura]);
+    if (numero) porNumero.set(numero, [...(porNumero.get(numero) || []), fatura]);
+    const manual = normalizar(normalizarReferenciaSap(fatura.referencia_sap));
+    if (manual) porReferenciaManual.set(manual, [...(porReferenciaManual.get(manual) || []), fatura]);
   }
 
-  return linhasSap
-    .map(mapearPagamentoSap)
-    .filter((item) => item.numero_fatura)
+  const nomeBase = (txt) => String(txt || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, ' ').replace(/\b(LTDA|ME|EPP|EIRELI|SA|S A)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  // Orgaos de imposto (retencao) nao sao pagamento de frete.
+  const ehOrgaoImposto = (nome) => /\b(RECEITA|FAZENDA|SECRETARIA|PREFEITURA|INSS|TRIBUT)/.test(nomeBase(nome));
+
+  // Indice raiz de CNPJ -> faturas (raiz propria + raizes do grupo da transportadora): a busca flexivel por referencia
+  // so compara a linha do SAP com as faturas daquela transportadora, em vez de varrer todas a cada linha
+  // (relatorio com dezenas de milhares de linhas x milhares de faturas travava a aba).
+  const faturasPorRaiz = new Map();
+  faturas.forEach((fatura) => {
+    const raizes = new Set([
+      obterRaizCnpj(fatura.cnpj_transportadora),
+      ...(raizesAdicionaisPorTransportadora.get(normalizar(fatura.transportadora)) || []),
+      ...(raizesAdicionaisPorTransportadora.get(obterRaizCnpj(fatura.cnpj_transportadora)) || []),
+    ]);
+    raizes.forEach((raiz) => {
+      if (!raizCnpjValida(raiz)) return;
+      if (!faturasPorRaiz.has(raiz)) faturasPorRaiz.set(raiz, []);
+      faturasPorRaiz.get(raiz).push(fatura);
+    });
+  });
+
+  const mapeadas = linhasSap.map(mapearPagamentoSap).filter((item) => item.numero_fatura);
+  // A "Atribuição" pode vir so na linha espelho (descartada abaixo): passa para as linhas do mesmo lancamento contabil.
+  const atribuicaoPorLancamento = new Map();
+  mapeadas.forEach((item) => { if (item.atribuicao && item.lancamento_contabil) atribuicaoPorLancamento.set(item.lancamento_contabil, item.atribuicao); });
+
+  return mapeadas
+    .map((item) => (item.atribuicao || !atribuicaoPorLancamento.has(item.lancamento_contabil)
+      ? item : { ...item, atribuicao: atribuicaoPorLancamento.get(item.lancamento_contabil) }))
     // A linha autorreferenciada (compensação = o proprio lancamento) e' so o
     // espelho contabil da partida dobrada - sempre existe em par com outra
     // linha da mesma fatura e nao traz informacao nova, entao e' descartada.
@@ -517,50 +558,116 @@ export function conciliarPagamentosSap(faturas = [], linhasSap = []) {
     // da auditoria e foi lancada no financeiro, aguardando o pagamento final.
     .filter((item) => !item.autoReferenciada)
     .map(({ autoReferenciada, ...pagamento }) => pagamento)
-    .map((pagamento) => {
+    .flatMap((pagamento) => {
       const numero = normalizar(pagamento.numero_fatura);
-      const candidatas = porNumero.get(numero) || [];
-      if (!candidatas.length) return { ...pagamento, resultado: 'NAO_LOCALIZADO' };
+      const manuais = porReferenciaManual.get(numero) || [];
+      const exatas = [...new Set([...manuais, ...(porNumero.get(numero) || [])])];
+      const raizLinha = obterRaizCnpj(pagamento.cnpj);
+      const candidatas = exatas.length ? exatas : (raizCnpjValida(raizLinha) ? faturasPorRaiz.get(raizLinha) || [] : [])
+        .filter((fatura) => compararReferenciasFatura(fatura.numero_fatura, pagamento.numero_fatura).corresponde);
+      if (!candidatas.length) return [{ ...pagamento, resultado: 'NAO_LOCALIZADO' }];
 
       const raizPagamento = obterRaizCnpj(pagamento.cnpj);
       const cnpjValido = raizCnpjValida(raizPagamento);
+      if (!cnpjValido && ehOrgaoImposto(pagamento.transportadora)) return [{ ...pagamento, resultado: 'NAO_LOCALIZADO' }];
       const candidatasPorCnpj = cnpjValido
-        ? candidatas.filter((fatura) => obterRaizCnpj(fatura.cnpj_transportadora) === raizPagamento)
+        ? candidatas.filter((fatura) => {
+          return transportadoraTemRaiz({
+            cnpj: fatura.cnpj_transportadora,
+            // Pelo nome do cadastro e tambem pela raiz do CNPJ da fatura (grupo da transportadora):
+            // o nome da fatura nem sempre e' igual ao do cadastro.
+            raizesAdicionais: [
+              ...(raizesAdicionaisPorTransportadora.get(normalizar(fatura.transportadora)) || []),
+              ...(raizesAdicionaisPorTransportadora.get(obterRaizCnpj(fatura.cnpj_transportadora)) || []),
+            ],
+          }, raizPagamento);
+        })
         : [];
-      if (cnpjValido && !candidatasPorCnpj.length) {
-        return { ...pagamento, resultado: 'CNPJ_DIVERGENTE' };
+      // CNPJ e' obrigatorio: sem raiz valida na linha ou sem fatura com a mesma raiz, nada casa sozinho
+      // (nem por nome + valor); a linha vai pro painel de vinculo manual.
+      if (!cnpjValido || !candidatasPorCnpj.length) {
+        return [{ ...pagamento, resultado: 'CNPJ_DIVERGENTE' }];
       }
 
-      let alvo = candidatasPorCnpj.length ? candidatasPorCnpj : candidatas;
+      let alvo = candidatasPorCnpj;
+      // Fatura com referencia manual igual a da linha (mesmo grupo de CNPJ) ganha de outra com o mesmo numero.
+      const alvoManual = alvo.filter((fatura) => manuais.includes(fatura));
+      if (alvoManual.length) alvo = alvoManual;
+      if (!exatas.length) {
+        alvo = alvo.filter((fatura) => compararFaturaPagamento(fatura, {
+          ...pagamento,
+          referencia_fatura: pagamento.numero_fatura,
+          pagamento_confirmado: pagamento.compensado,
+          disponivel_para_vinculo: true,
+        }).corresponde);
+        if (!alvo.length) return [{ ...pagamento, resultado: 'DADOS_DIVERGENTES' }];
+      }
       const abertas = alvo.filter((fatura) => !ENCERRADOS.has(fatura.status));
       if (abertas.length) alvo = abertas;
 
-      if (!cnpjValido) {
-        // Sem CNPJ confiavel na linha do relatorio: so aceita se o nome do
-        // fornecedor bater com a transportadora, senao fica ambiguo.
-        const nomePagamento = normalizar(pagamento.transportadora);
-        const porNome = alvo.filter((fatura) => normalizar(fatura.transportadora) === nomePagamento);
-        if (porNome.length) alvo = porNome;
+      // Mesma fatura importada duas vezes (mesmo numero, raiz do CNPJ, valor, emissao e
+      // vencimento; serie e filial podem variar): nao ha ambiguidade real, o pagamento vale pras copias.
+      const assinatura = (f) => [f.valor_fatura, f.data_emissao, f.data_vencimento].join('|');
+      const duplicatasIdenticas = alvo.length > 1 && alvo.every((f) => assinatura(f) === assinatura(alvo[0]));
+      if (alvo.length > 1 && !duplicatasIdenticas) {
+        // Mesmo numero em filiais da mesma transportadora (mesma raiz): desempata pelo CNPJ completo da linha do SAP e,
+        // se ainda empatar, pelo valor. So casa sozinho se sobrar exatamente uma fatura.
+        const cnpjLinha = String(pagamento.cnpj || '').replace(/\D/g, '');
+        const mesmoCnpj = cnpjLinha.length === 14 ? alvo.filter((f) => String(f.cnpj_transportadora || '').replace(/\D/g, '') === cnpjLinha) : [];
+        const base = mesmoCnpj.length ? mesmoCnpj : alvo;
+        const valorLinha = Number(pagamento.valor_pago || 0);
+        const mesmoValor = base.filter((f) => Math.abs(Number(f.valor_fatura || 0) - valorLinha) <= 0.01);
+        if (mesmoCnpj.length === 1) alvo = mesmoCnpj;
+        else if (mesmoValor.length === 1) alvo = mesmoValor;
+        else return [{ ...pagamento, resultado: 'AMBIGUO' }];
       }
+      if (!alvo.length) return [{ ...pagamento, resultado: 'NAO_LOCALIZADO' }];
 
-      if (alvo.length > 1) return { ...pagamento, resultado: 'AMBIGUO' };
-      if (!alvo.length) return { ...pagamento, resultado: 'NAO_LOCALIZADO' };
-
-      const fatura = alvo[0];
+      return alvo.map((fatura) => {
+      const campos_vinculo = compararFaturaPagamento(fatura, {
+        ...pagamento,
+        referencia_fatura: pagamento.numero_fatura,
+        pagamento_confirmado: pagamento.compensado,
+        disponivel_para_vinculo: true,
+      }).campos;
       const pago = Number(pagamento.valor_pago || 0);
       const esperado = Number(fatura.valor_fatura || 0);
       const diferenca = Number((pago - esperado).toFixed(2));
       const { lancadaFinanceiro, ...resto } = pagamento;
-      const resultado = lancadaFinanceiro
+      // Partida lancada e reclassificacao interna sao a mesma situacao: lancada no financeiro, aguardando pagamento.
+      const resultado = (lancadaFinanceiro || !pagamento.compensado)
         ? 'LANCADA_FINANCEIRO'
-        : !pagamento.compensado
-          ? 'PARTIDA_LANCADA'
-          : (Math.abs(diferenca) <= 0.01 ? 'PAGO' : 'DIVERGENTE');
+        : (Math.abs(diferenca) <= 0.01 ? 'PAGO' : 'DIVERGENTE');
       // Reclassificacao interna: o valor comparado com a fatura nao e'
       // conclusivo (a fatura pode ter sido agrupada com outras nesse
       // documento), entao nao expomos diferenca nem contamos como pago.
-      return { ...resto, fatura_id: fatura.id, resultado, diferenca: lancadaFinanceiro ? 0 : diferenca };
+      return { ...resto, fatura_id: fatura.id, resultado, campos_vinculo, diferenca: resultado === 'LANCADA_FINANCEIRO' ? 0 : diferenca };
+      });
     });
+}
+
+// Pagamento a partir de uma linha do SAP que o auditor vinculou a mao a uma
+// fatura: mesma regra de resultado da conciliacao automatica.
+export function montarPagamentoVinculado(linha = {}, fatura = {}) {
+  const pago = Number(linha.valor_pago || 0);
+  const diferenca = Number((pago - Number(fatura.valor_fatura || 0)).toFixed(2));
+  const resultado = (linha.lancada_financeiro || !linha.compensado)
+    ? 'LANCADA_FINANCEIRO'
+    : (Math.abs(diferenca) <= 0.01 ? 'PAGO' : 'DIVERGENTE');
+  return {
+    numero_fatura: fatura.numero_fatura,
+    fatura_id: fatura.id,
+    valor_pago: pago,
+    documento_compensacao: linha.documento_compensacao || null,
+    partida: linha.partida || null,
+    lancamento_contabil: linha.lancamento_contabil || null,
+    data_pagamento: linha.data_pagamento || null,
+    data_lancamento: linha.data_lancamento || null,
+    compensado: Boolean(linha.compensado),
+    origem: 'SAP_EXPORTACAO',
+    resultado,
+    diferenca: resultado === 'LANCADA_FINANCEIRO' ? 0 : diferenca,
+  };
 }
 
 export function conciliarPagamentos(faturas = [], pagamentos = []) {

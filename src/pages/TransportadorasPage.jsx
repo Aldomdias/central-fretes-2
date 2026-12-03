@@ -8,11 +8,28 @@ import { carregarVinculosTransportadoras, criarMapaVinculosTransportadoras, apli
 import { normalizarChave } from '../services/vinculosTransportadorasPuro';
 import { listarCarteirasAuditoria, salvarCarteiraAuditoria, propagarAuditorParaFaturas, analisarImpactoAuditor } from '../services/auditoriaFretesService';
 import { carregarSessao } from '../utils/authLocal';
+import { desativarAcessoPortal, gerarAcessoPortal, statusAcessoPortal, URL_ACESSO_PORTAL } from '../services/portalAntecipacaoService';
 import { listarHistoricoAlteracoesTransportadoras } from '../services/auditoriaTransportadorasService';
 import { cnpjPreenchidoValido, formatarCnpj, normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
-import { atualizarCnpjsOrigensDb } from '../services/freteDatabaseService';
+import { atualizarCnpjsOrigensDb, listarLinhasOrigemPaginadoDb } from '../services/freteDatabaseService';
 import { normalizarRegrasTde } from '../utils/tde.js';
 import { testarTransportadoraRapido } from '../utils/testeRapidoTransportadora.js';
+import { importarTabelaLotacao } from '../utils/lotacaoTables.js';
+import {
+  carregarTabelasLotacaoTransportadoraSupabase,
+  listarTabelasLotacaoTransportadorasSupabase,
+  lotacaoSupabaseConfigurado,
+  marcarTabelaLotacaoValidadaSupabase,
+  removerTabelaLotacaoSupabase,
+  salvarTabelaLotacaoSupabase,
+  vincularTabelaLotacaoTransportadoraSupabase,
+} from '../services/lotacaoSupabaseService.js';
+import {
+  adicionarCnpjTransportadora,
+  contarVinculosPorRaiz,
+  listarCnpjsAdicionaisTransportadora,
+  removerCnpjTransportadora,
+} from '../services/transportadoraCnpjsService.js';
 
 // Carrega vínculos (transportadora_vinculos) e carteiras de auditoria uma vez
 // e expõe lookups prontos, pra mostrar/editar isso sem sair da tela de Transportadoras.
@@ -469,8 +486,197 @@ function TdeSection({ transportadora, store }) {
   );
 }
 
-const TAXA_ESP_VAZIA = { ibgeDestino: '', tda: '', trt: '', suframa: '', outras: '', gris: '', grisMinimo: '', adVal: '', adValMinimo: '', taxasExtras: [] };
-const CORINGA_VAZIO = { nome: '', valor: '', pct: '', min: '', valorPorPeso: '', pesoBase: '' };
+function CanalInvertidoSection({ transportadora, store }) {
+  const [salvando, setSalvando] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const ativo = Boolean(transportadora.aceitaCanalInvertido);
+
+  async function alternar(event) {
+    const novo = event.target.checked;
+    setSalvando(true);
+    setFeedback(null);
+    const resposta = await store.salvarAceitaCanalInvertido?.(transportadora.id, novo);
+    setSalvando(false);
+    if (!resposta?.ok) {
+      setFeedback({ tipo: 'error', texto: resposta?.erro?.message || 'Erro ao salvar.' });
+      return;
+    }
+    setFeedback({ tipo: 'info', texto: novo
+      ? 'Ligado. Resimule o mês na Auditoria CT-e para os CT-es já processados.'
+      : 'Desligado. Resimule o mês na Auditoria CT-e para voltar a apontar a divergência.' });
+  }
+
+  return (
+    <div className="form-card" style={{ marginTop: 12, padding: 16, background: '#f8fafc', borderRadius: 8 }}>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: store.podeEditarTransportadoras ? 'pointer' : 'default' }}>
+        <input type="checkbox" checked={ativo} disabled={!store.podeEditarTransportadoras || salvando} onChange={alternar} />
+        <strong style={{ fontSize: '0.9rem' }}>Aceitar canal invertido na auditoria (B2C x ATACADO)</strong>
+        {salvando ? <span style={{ fontSize: 12, color: 'var(--muted)' }}>salvando...</span> : null}
+      </label>
+      <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>
+        Para transportadora que atende os dois canais e às vezes recebe o pedido com o canal trocado. Quando o CT-e
+        diverge (ou não calcula) pela tabela do canal dele, a Auditoria recalcula pelo <strong>outro canal</strong>; se o
+        valor pago fechar dentro da tolerância, o CT-e é aceito por esse cálculo (sem laudo) e fica anotado
+        "canal invertido". Se não fechar em nenhum dos dois, segue a divergência normal.
+      </p>
+      {feedback ? <div className={`mini-feedback ${feedback.tipo} top-space`} style={{ marginTop: 8 }}>{feedback.texto}</div> : null}
+    </div>
+  );
+}
+
+function OperaLotacaoSection({ transportadora, store }) {
+  const [salvando, setSalvando] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const ativo = Boolean(transportadora.operaLotacao);
+
+  async function alternar(event) {
+    const novo = event.target.checked;
+    setSalvando(true);
+    setFeedback(null);
+    const resposta = await store.salvarOperaLotacao?.(transportadora.id, novo);
+    setSalvando(false);
+    if (!resposta?.ok) {
+      setFeedback({ tipo: 'error', texto: resposta?.erro?.message || 'Erro ao salvar.' });
+      return;
+    }
+    setFeedback({ tipo: 'info', texto: novo
+      ? 'Ligado. Resimule o mês na Auditoria CT-e para os CT-es já processados.'
+      : 'Desligado. Resimule o mês na Auditoria CT-e.' });
+  }
+
+  return (
+    <div className="form-card" style={{ marginTop: 12, padding: 16, background: '#f8fafc', borderRadius: 8 }}>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: store.podeEditarTransportadoras ? 'pointer' : 'default' }}>
+        <input type="checkbox" checked={ativo} disabled={!store.podeEditarTransportadoras || salvando} onChange={alternar} />
+        <strong style={{ fontSize: '0.9rem' }}>Opera lotação (mesmo sem tabela vigente)</strong>
+        {salvando ? <span style={{ fontSize: 12, color: 'var(--muted)' }}>salvando...</span> : null}
+      </label>
+      <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>
+        Marque para transportadora de lotação que ainda não tem tabela subida. Na Auditoria CT-e, o CT-e dela busca
+        <strong> primeiro a DIST do fluxo</strong> com o mesmo número de CT-e; sem DIST, vai para a tabela de lotação
+        (quando houver) e depois para o fracionado. Vale também para CT-e que veio como B2C ou ATACADO. Sem DIST, o
+        CT-e B2C segue o cálculo normal.
+      </p>
+      {feedback ? <div className={`mini-feedback ${feedback.tipo} top-space`} style={{ marginTop: 8 }}>{feedback.texto}</div> : null}
+    </div>
+  );
+}
+
+function AntecipacaoSection({ transportadora, store }) {
+  const [salvando, setSalvando] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const ativo = Boolean(transportadora.fazAntecipacao);
+
+  async function alternar(event) {
+    const novo = event.target.checked;
+    setSalvando(true);
+    setFeedback(null);
+    const resposta = await store.salvarFazAntecipacao?.(transportadora.id, novo);
+    setSalvando(false);
+    if (!resposta?.ok) {
+      setFeedback({ tipo: 'error', texto: resposta?.erro?.message || 'Erro ao salvar.' });
+      return;
+    }
+    setFeedback({ tipo: 'info', texto: novo ? 'Ligado. O Diagnóstico mostra o card de antecipação ao escolher esta transportadora.' : 'Desligado.' });
+  }
+
+  return (
+    <div className="form-card" style={{ marginTop: 12, padding: 16, background: '#f8fafc', borderRadius: 8 }}>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: store.podeEditarTransportadoras ? 'pointer' : 'default' }}>
+        <input type="checkbox" checked={ativo} disabled={!store.podeEditarTransportadoras || salvando} onChange={alternar} />
+        <strong style={{ fontSize: '0.9rem' }}>Transportadora que faz antecipação de faturas</strong>
+        {salvando ? <span style={{ fontSize: 12, color: 'var(--muted)' }}>salvando...</span> : null}
+      </label>
+      <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>
+        No Diagnóstico de faturas, ao escolher esta transportadora aparece o card <strong>Aptas à antecipação</strong>:
+        faturas não pagas de R$ 100 ou mais, com 7 dias ou mais da emissão e 6 dias ou mais para o vencimento.
+      </p>
+      {feedback ? <div className={`mini-feedback ${feedback.tipo} top-space`} style={{ marginTop: 8 }}>{feedback.texto}</div> : null}
+      {ativo ? <PainelAntecipacaoLink transportadora={transportadora} podeEditar={store.podeEditarTransportadoras} /> : null}
+    </div>
+  );
+}
+
+// Acesso da transportadora ao Painel de antecipação: usuário (CNPJ principal) e senha gerada aqui, mostrada uma vez.
+// O portal é renderizado no servidor (api/portal-antecipacao); a transportadora nunca entra no app.
+function PainelAntecipacaoLink({ transportadora, podeEditar }) {
+  const [acesso, setAcesso] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [ocupado, setOcupado] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const [credencial, setCredencial] = useState(null);
+  const url = URL_ACESSO_PORTAL();
+
+  useEffect(() => {
+    let vivo = true;
+    setCarregando(true); setCredencial(null);
+    statusAcessoPortal(transportadora.id)
+      .then((a) => { if (vivo) setAcesso(a); })
+      .catch((e) => { if (vivo) setMsg({ tipo: 'error', texto: e.message }); })
+      .finally(() => { if (vivo) setCarregando(false); });
+    return () => { vivo = false; };
+  }, [transportadora.id]);
+
+  async function gerar() {
+    if (acesso?.ativo && !window.confirm('Gerar uma nova senha? A senha atual deixa de funcionar e quem estiver dentro do painel sai.')) return;
+    setOcupado(true); setMsg(null);
+    try {
+      const r = await gerarAcessoPortal(transportadora.id);
+      setAcesso(r.acesso);
+      setCredencial({ login: r.login, senha: r.senha });
+      setMsg({ tipo: 'info', texto: 'Acesso gerado. Copie e envie à transportadora: a senha só aparece agora.' });
+    } catch (e) { setMsg({ tipo: 'error', texto: e.message }); } finally { setOcupado(false); }
+  }
+
+  async function desativar() {
+    if (!window.confirm('Desativar o acesso? A transportadora não consegue mais entrar no painel.')) return;
+    setOcupado(true); setMsg(null);
+    try { setAcesso(await desativarAcessoPortal(transportadora.id)); setCredencial(null); setMsg({ tipo: 'info', texto: 'Acesso desativado.' }); } catch (e) { setMsg({ tipo: 'error', texto: e.message }); } finally { setOcupado(false); }
+  }
+
+  async function copiar() {
+    const texto = `Painel de antecipação — ${transportadora.nome}
+Endereço: ${url}
+Usuário: ${credencial.login}
+Senha: ${credencial.senha}`;
+    try { await navigator.clipboard.writeText(texto); setMsg({ tipo: 'info', texto: 'Endereço, usuário e senha copiados.' }); } catch { window.prompt('Copie:', texto); }
+  }
+
+  const ativo = Boolean(acesso?.ativo);
+  return (
+    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #e2e8f0' }}>
+      <strong style={{ fontSize: '0.85rem' }}>Acesso da transportadora ao Painel de antecipação</strong>
+      <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 8px' }}>
+        A transportadora entra em <strong>{url}</strong> com usuário (CNPJ principal) e senha. Ela vê só as faturas dela disponíveis para
+        antecipação, responde o laudo que for enviado e envia os XMLs/PDFs que faltam lançar.
+      </p>
+      {carregando ? <span style={{ fontSize: 12 }}>carregando...</span> : (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {podeEditar ? <button type="button" className="btn-primary" disabled={ocupado} onClick={gerar}>{ativo ? 'Gerar nova senha' : 'Gerar acesso (usuário e senha)'}</button> : null}
+          {ativo && podeEditar ? <button type="button" className="btn-secondary" disabled={ocupado} onClick={desativar}>Desativar acesso</button> : null}
+          {!ativo && !podeEditar ? <span style={{ fontSize: 12 }}>Sem acesso ativo.</span> : null}
+        </div>
+      )}
+      {credencial ? (
+        <div style={{ marginTop: 8, padding: 10, background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: 8, fontSize: 13 }}>
+          <div>Usuário: <strong style={{ fontFamily: 'monospace' }}>{credencial.login}</strong></div>
+          <div>Senha: <strong style={{ fontFamily: 'monospace' }}>{credencial.senha}</strong></div>
+          <div style={{ fontSize: 11, color: '#92400e', marginTop: 4 }}>A senha só aparece agora. Se perder, gere uma nova.</div>
+          <button type="button" className="btn-secondary" style={{ marginTop: 6 }} onClick={copiar}>Copiar endereço, usuário e senha</button>
+        </div>
+      ) : null}
+      {acesso ? (
+        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6 }}>
+          {ativo ? `Usuário ${acesso.login} · ativo` : `Usuário ${acesso.login} · desativado`}
+          {acesso.senha_gerada_em ? ` · senha gerada ${new Date(acesso.senha_gerada_em).toLocaleString('pt-BR')}${acesso.senha_gerada_por ? ` por ${acesso.senha_gerada_por}` : ''}` : ''}
+          {` · ${acesso.acessos || 0} entrada(s)`}{acesso.ultimo_login_em ? `, última ${new Date(acesso.ultimo_login_em).toLocaleString('pt-BR')}` : ''}
+          {acesso.bloqueado_ate && new Date(acesso.bloqueado_ate) > new Date() ? ' · bloqueado por senha errada (15 min)' : ''}
+        </div>
+      ) : null}
+      {msg ? <div className={`mini-feedback ${msg.tipo} top-space`} style={{ marginTop: 6 }}>{msg.texto}</div> : null}
+    </div>
+  );
+}
 
 function formatCoringasTaxa(taxasExtras = []) {
   if (!Array.isArray(taxasExtras) || !taxasExtras.length) return '-';
@@ -480,6 +686,10 @@ function formatCoringasTaxa(taxasExtras = []) {
     if (Number(te.min) > 0) partes.push(`min. ${Number(te.min).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`);
     if (Number(te.valor) > 0) partes.push(`fixo ${Number(te.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`);
     if (Number(te.valorPorPeso || te.valor_por_peso) > 0) partes.push(`${Number(te.valorPorPeso || te.valor_por_peso).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}/${Number(te.pesoBase || te.peso_base) || '?'} kg`);
+    if (Number(te.valorKg || te.valor_kg) > 0) {
+      const franquia = Number(te.franquiaKg || te.franquia_kg) || 0;
+      partes.push(`${Number(te.valorKg || te.valor_kg).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}/kg${franquia > 0 ? ` acima de ${franquia.toLocaleString('pt-BR')} kg` : ''}`);
+    }
     return partes.join(' · ');
   }).join(' | ');
 }
@@ -527,8 +737,8 @@ function TaxasEspeciaisTab({ origem, transportadora, store, grupoTabelaAlternati
   function salvar() {
     if (!form.ibgeDestino) return;
     const taxasExtras = (form.taxasExtras || [])
-      .map((te) => ({ nome: String(te.nome || '').trim(), valor: Number(te.valor) || 0, pct: Number(te.pct) || 0, min: Number(te.min) || 0, valorPorPeso: Number(te.valorPorPeso) || 0, pesoBase: Number(te.pesoBase) || 0 }))
-      .filter((te) => te.pct > 0 || te.valor > 0 || te.valorPorPeso > 0);
+      .map((te) => ({ nome: String(te.nome || '').trim(), valor: Number(te.valor) || 0, pct: Number(te.pct) || 0, min: Number(te.min) || 0, valorPorPeso: Number(te.valorPorPeso) || 0, pesoBase: Number(te.pesoBase) || 0, valorKg: Number(te.valorKg) || 0, franquiaKg: Number(te.franquiaKg) || 0 }))
+      .filter((te) => te.pct > 0 || te.valor > 0 || te.valorPorPeso > 0 || te.valorKg > 0);
     const row = { ...form, taxasExtras, id: editando?.id ?? ('te-' + Date.now()), grupoTabelaAlternativa };
     store.salvarLinha(transportadora.id, origem.id, 'taxasEspeciais', row);
     setForm(TAXA_ESP_VAZIA); setEditando(null);
@@ -536,7 +746,7 @@ function TaxasEspeciaisTab({ origem, transportadora, store, grupoTabelaAlternati
 
   function editar(row) {
     setEditando(row);
-    setForm({ ...row, taxasExtras: (row.taxasExtras || []).map((te) => ({ nome: te.nome || '', valor: te.valor || '', pct: te.pct || '', min: te.min || '', valorPorPeso: te.valorPorPeso || te.valor_por_peso || '', pesoBase: te.pesoBase || te.peso_base || '' })) });
+    setForm({ ...row, taxasExtras: (row.taxasExtras || []).map((te) => ({ nome: te.nome || '', valor: te.valor || '', pct: te.pct || '', min: te.min || '', valorPorPeso: te.valorPorPeso || te.valor_por_peso || '', pesoBase: te.pesoBase || te.peso_base || '', valorKg: te.valorKg || te.valor_kg || '', franquiaKg: te.franquiaKg || te.franquia_kg || '' })) });
   }
 
   async function importarArquivo(event) {
@@ -635,17 +845,19 @@ function TaxasEspeciaisTab({ origem, transportadora, store, grupoTabelaAlternati
         <div style={{ marginTop: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
             <strong style={{ fontSize: '0.85rem' }}>Taxas coringa</strong>
-            <small style={{ color: '#94a3b8' }}>% NF com mínimo, ou valor R$ fixo</small>
+            <small style={{ color: '#94a3b8' }}>% NF com mínimo, R$ fixo, R$ por fração, ou R$/kg com franquia (até a franquia cobra o mínimo; acima, o maior entre mínimo e peso x R$/kg)</small>
             <button type="button" className="btn-secondary" style={{ marginLeft: 'auto', fontSize: '0.78rem', padding: '2px 10px' }} onClick={addCoringa}>+ Adicionar coringa</button>
           </div>
           {(form.taxasExtras || []).map((te, idx) => (
-            <div key={idx} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 6, alignItems: 'end' }}>
+            <div key={idx} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 6, alignItems: 'end' }}>
               <div className="field" style={{ margin: 0 }}><label>Nome</label><input value={te.nome} onChange={(e) => updCoringa(idx, 'nome', e.target.value)} placeholder="Ex: EMEX" /></div>
               <div className="field" style={{ margin: 0 }}><label>% NF</label><input type="number" step="0.0001" value={te.pct} onChange={(e) => updCoringa(idx, 'pct', e.target.value)} /></div>
               <div className="field" style={{ margin: 0 }}><label>Mín (R$)</label><input type="number" step="0.01" value={te.min} onChange={(e) => updCoringa(idx, 'min', e.target.value)} /></div>
               <div className="field" style={{ margin: 0 }}><label>R$ fixo</label><input type="number" step="0.01" value={te.valor} onChange={(e) => updCoringa(idx, 'valor', e.target.value)} /></div>
               <div className="field" style={{ margin: 0 }}><label>R$ por peso</label><input type="number" step="0.01" value={te.valorPorPeso} onChange={(e) => updCoringa(idx, 'valorPorPeso', e.target.value)} placeholder="Ex: 8,50" /></div>
               <div className="field" style={{ margin: 0 }}><label>Base kg</label><input type="number" step="0.001" value={te.pesoBase} onChange={(e) => updCoringa(idx, 'pesoBase', e.target.value)} placeholder="100" /></div>
+              <div className="field" style={{ margin: 0 }}><label>R$/kg</label><input type="number" step="0.0001" value={te.valorKg} onChange={(e) => updCoringa(idx, 'valorKg', e.target.value)} placeholder="Ex: 0,20" /></div>
+              <div className="field" style={{ margin: 0 }}><label>Franquia kg</label><input type="number" step="0.001" value={te.franquiaKg} onChange={(e) => updCoringa(idx, 'franquiaKg', e.target.value)} placeholder="100" /></div>
               <button type="button" style={{ background: 'none', border: '1px solid #ef4444', color: '#ef4444', borderRadius: 4, padding: '0 8px', cursor: 'pointer', height: 30, alignSelf: 'end' }} onClick={() => remCoringa(idx)}>✕</button>
             </div>
           ))}
@@ -691,7 +903,15 @@ function OrigemModal({ open, initialValue, onSave, onClose }) {
 
 function LinhaModal({ open, title, fields, initialValue, onSave, onClose }) {
   const [form, setForm] = useState(initialValue || {});
-  React.useEffect(() => setForm(initialValue || {}), [initialValue, open]);
+  // Reinicia o formulario so ao abrir / trocar a linha editada. Antes dependia de
+  // initialValue (objeto novo a cada render do pai), entao qualquer re-render
+  // (sincronizacao, store) apagava o que o usuario estava digitando.
+  const initialRef = React.useRef(initialValue);
+  initialRef.current = initialValue;
+  const idInicial = initialValue?.id ?? null;
+  React.useEffect(() => {
+    if (open) setForm(initialRef.current || {});
+  }, [open, idInicial]);
   return (
     <Modal open={open} title={title} onClose={onClose}>
       <div className="form-grid three">
@@ -1069,6 +1289,110 @@ function GeneralidadesTab({ transportadoraId, origem, store, grupoTabelaAlternat
   );
 }
 
+const LINHAS_POR_PAGINA = 100;
+
+// Modo rápido: lê rotas/fretes/taxas de UMA origem por página direto do banco,
+// com busca no servidor. Não baixa a tabela inteira; é só leitura. Para
+// editar/importar/reajustar o usuário carrega tudo (botão "Carregar tudo").
+function TabelaPaginadaServidor({ title, secao, origem, grupo, columns, total, onCarregarTudo }) {
+  const [busca, setBusca] = useState('');
+  const [buscaAplicada, setBuscaAplicada] = useState('');
+  const [pagina, setPagina] = useState(1);
+  const [estado, setEstado] = useState({ linhas: [], total: 0, carregando: true, erro: '' });
+  const execucaoRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => { setBuscaAplicada(busca.trim()); setPagina(1); }, 400);
+    return () => clearTimeout(timer);
+  }, [busca]);
+
+  useEffect(() => { setBusca(''); setBuscaAplicada(''); setPagina(1); }, [origem.id, grupo, secao]);
+
+  useEffect(() => {
+    const execucao = execucaoRef.current + 1;
+    execucaoRef.current = execucao;
+    setEstado((prev) => ({ ...prev, carregando: true, erro: '' }));
+    listarLinhasOrigemPaginadoDb({ origemId: origem.id, secao, grupo, busca: buscaAplicada, pagina, tamanho: LINHAS_POR_PAGINA })
+      .then((resposta) => {
+        if (execucaoRef.current !== execucao) return;
+        setEstado({ linhas: resposta.linhas, total: resposta.total, carregando: false, erro: '' });
+      })
+      .catch((error) => {
+        if (execucaoRef.current !== execucao) return;
+        setEstado({ linhas: [], total: 0, carregando: false, erro: error?.message || 'Não foi possível ler a tabela.' });
+      });
+  }, [origem.id, secao, grupo, buscaAplicada, pagina]);
+
+  const totalPaginas = Math.max(1, Math.ceil(estado.total / LINHAS_POR_PAGINA));
+  const inicio = (pagina - 1) * LINHAS_POR_PAGINA;
+
+  return (
+    <div className="tab-panel">
+      <div className="tab-panel-header spaced">
+        <p>
+          {buscaAplicada
+            ? `${estado.total.toLocaleString('pt-BR')} ${title.toLowerCase()}(s) encontrada(s) para "${buscaAplicada}"`
+            : `${((estado.carregando && !estado.linhas.length) ? total : estado.total).toLocaleString('pt-BR')} ${title.toLowerCase()}(s) cadastrada(s)`}
+        </p>
+        <div className="toolbar-wrap compact">
+          <button className="btn-secondary" onClick={onCarregarTudo} title="Baixa a tabela inteira para poder editar, importar, exportar e reajustar">Carregar tudo para editar</button>
+        </div>
+      </div>
+      <div className="hint-box">Modo rápido (somente leitura): mostrando {LINHAS_POR_PAGINA} por página direto do banco. Use a busca para achar uma rota específica.</div>
+      <input
+        type="text"
+        value={busca}
+        onChange={(e) => setBusca(e.target.value)}
+        placeholder={`Buscar ${title.toLowerCase()} (nome, cidade, IBGE...)`}
+        style={{ width: '100%', maxWidth: 420, marginBottom: 10 }}
+      />
+      {estado.erro ? <div className="mini-feedback error">{estado.erro}</div> : null}
+      <div className="table-card" style={{ opacity: estado.carregando ? 0.6 : 1 }}>
+        <table>
+          <thead><tr>{columns.map((c) => <th key={c.key}>{c.label}</th>)}</tr></thead>
+          <tbody>
+            {estado.linhas.length ? estado.linhas.map((row) => (
+              <tr key={row.id}>
+                {columns.map((c) => <td key={c.key}>{c.render ? c.render(row[c.key], row) : (row[c.key] ?? '—')}</td>)}
+              </tr>
+            )) : <tr><td colSpan={columns.length} className="empty-cell">{estado.carregando ? 'Carregando...' : (buscaAplicada ? 'Nenhum registro encontrado para a busca.' : 'Nenhum registro cadastrado.')}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {estado.total > LINHAS_POR_PAGINA ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '10px 0' }}>
+          <button className="btn-secondary" disabled={pagina <= 1 || estado.carregando} onClick={() => setPagina(1)}>«</button>
+          <button className="btn-secondary" disabled={pagina <= 1 || estado.carregando} onClick={() => setPagina(pagina - 1)}>Anterior</button>
+          <span className="status-pill">
+            {(inicio + 1).toLocaleString('pt-BR')}–{Math.min(inicio + LINHAS_POR_PAGINA, estado.total).toLocaleString('pt-BR')} de {estado.total.toLocaleString('pt-BR')} · página {pagina} de {totalPaginas}
+          </span>
+          <button className="btn-secondary" disabled={pagina >= totalPaginas || estado.carregando} onClick={() => setPagina(pagina + 1)}>Próxima</button>
+          <button className="btn-secondary" disabled={pagina >= totalPaginas || estado.carregando} onClick={() => setPagina(totalPaginas)}>»</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// Contagem de rotas/fretes de uma origem: usa as linhas em memória quando a
+// transportadora foi carregada por completo; senão, a contagem vinda do banco
+// no resumo rápido (as linhas só são lidas por página, sob demanda).
+function contagemOrigem(origem) {
+  const memoria = { rotas: (origem?.rotas || []).length, cotacoes: (origem?.cotacoes || []).length, taxas: (origem?.taxasEspeciais || []).length };
+  if (origem?.resumoCarregado && !memoria.rotas && !memoria.cotacoes) {
+    return { rotas: origem.totalRotas || 0, cotacoes: origem.totalCotacoes || 0, taxas: origem.totalTaxas || 0 };
+  }
+  return memoria;
+}
+
+// Cobertura simples a partir só das contagens (sem baixar as linhas).
+function analiseOrigemPorContagem(origem) {
+  const { rotas, cotacoes } = contagemOrigem(origem);
+  if (!rotas && !cotacoes) return { cobertura: 'Sem tabela', severidade: 'warn', rotasSemCotacao: [], cotacoesSemRota: [] };
+  if (!rotas || !cotacoes) return { cobertura: 'Parcial', severidade: 'warn', rotasSemCotacao: [], cotacoesSemRota: [] };
+  return { cobertura: 'Resumo', severidade: 'ok', rotasSemCotacao: [], cotacoesSemRota: [] };
+}
+
 function CrudTab({ title, secao, tipoImportacao, origem, transportadora, store, columns, fields, hint, grupoTabelaAlternativa = null }) {
   const podeEditar = store.podeEditarTransportadoras;
   const [modalOpen, setModalOpen] = useState(false);
@@ -1112,6 +1436,18 @@ function CrudTab({ title, secao, tipoImportacao, origem, transportadora, store, 
     return rows.filter((row) => columns.some((c) => normalizeText(row[c.key]).includes(termo)));
   }, [rows, filtroTexto, columns]);
 
+  // Tabelas grandes (milhares de rotas/fretes): renderiza só uma página por vez.
+  // Filtro, exportação e reajuste em massa continuam usando todas as linhas.
+  const [paginaLinhas, setPaginaLinhas] = useState(1);
+  const totalPaginasLinhas = Math.max(1, Math.ceil(rowsFiltradas.length / LINHAS_POR_PAGINA));
+  const paginaLinhasAtual = Math.min(paginaLinhas, totalPaginasLinhas);
+  const inicioLinhas = (paginaLinhasAtual - 1) * LINHAS_POR_PAGINA;
+  const rowsPagina = useMemo(
+    () => rowsFiltradas.slice(inicioLinhas, inicioLinhas + LINHAS_POR_PAGINA),
+    [rowsFiltradas, inicioLinhas]
+  );
+  React.useEffect(() => { setPaginaLinhas(1); }, [origem.id, grupoTabelaAlternativa, filtroTexto, secao]);
+
   const colunasReajustaveis = columns.filter((c) => c.key !== 'rota');
 
   const aplicarReajusteEmMassa = () => {
@@ -1150,7 +1486,11 @@ function CrudTab({ title, secao, tipoImportacao, origem, transportadora, store, 
       // principal). Editar uma linha existente preserva o grupo dela.
       grupoTabelaAlternativa: editing ? (editing.grupoTabelaAlternativa || null) : (grupoTabelaAlternativa || null),
     };
-    store.salvarLinha(transportadora.id, origem.id, secao, row);
+    const salvo = store.salvarLinha(transportadora.id, origem.id, secao, row);
+    if (salvo === false) {
+      setFeedback({ type: 'error', text: 'Não foi salvo: você não tem permissão para editar transportadoras (ou sua sessão expirou). Recarregue a página e tente de novo.' });
+      return;
+    }
     setModalOpen(false);
     setEditing(null);
   };
@@ -1258,7 +1598,7 @@ function CrudTab({ title, secao, tipoImportacao, origem, transportadora, store, 
         <table>
           <thead><tr>{columns.map((c) => <th key={c.key}>{c.label}</th>)}<th></th></tr></thead>
           <tbody>
-            {rowsFiltradas.length ? rowsFiltradas.map((row) => (
+            {rowsFiltradas.length ? rowsPagina.map((row) => (
               <tr key={row.id}>
                 {columns.map((c) => <td key={c.key}>{c.render ? c.render(row[c.key], row) : (row[c.key] ?? '—')}</td>)}
                 <td className="row-actions">
@@ -1270,6 +1610,17 @@ function CrudTab({ title, secao, tipoImportacao, origem, transportadora, store, 
           </tbody>
         </table>
       </div>
+      {rowsFiltradas.length > LINHAS_POR_PAGINA ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '10px 0' }}>
+          <button className="btn-secondary" disabled={paginaLinhasAtual <= 1} onClick={() => setPaginaLinhas(1)}>«</button>
+          <button className="btn-secondary" disabled={paginaLinhasAtual <= 1} onClick={() => setPaginaLinhas(paginaLinhasAtual - 1)}>Anterior</button>
+          <span className="status-pill">
+            {(inicioLinhas + 1).toLocaleString('pt-BR')}–{Math.min(inicioLinhas + LINHAS_POR_PAGINA, rowsFiltradas.length).toLocaleString('pt-BR')} de {rowsFiltradas.length.toLocaleString('pt-BR')} · página {paginaLinhasAtual} de {totalPaginasLinhas}
+          </span>
+          <button className="btn-secondary" disabled={paginaLinhasAtual >= totalPaginasLinhas} onClick={() => setPaginaLinhas(paginaLinhasAtual + 1)}>Próxima</button>
+          <button className="btn-secondary" disabled={paginaLinhasAtual >= totalPaginasLinhas} onClick={() => setPaginaLinhas(totalPaginasLinhas)}>»</button>
+        </div>
+      ) : null}
       <LinhaModal open={modalOpen} title={editing ? `Editar ${title}` : `Novo ${title}`} fields={fields} initialValue={editing || fields.reduce((acc, field) => ({ ...acc, [field.name]: field.defaultValue ?? '' }), {})} onSave={save} onClose={() => { setModalOpen(false); setEditing(null); }} />
     </div>
   );
@@ -1282,9 +1633,10 @@ function TransportadorasList({ items, onOpen, store }) {
   const [coberturaFiltro, setCoberturaFiltro] = useState('');
   const [validacaoFiltro, setValidacaoFiltro] = useState('');
   const [tabelaAlternativaFiltro, setTabelaAlternativaFiltro] = useState('');
+  const [auditorFiltro, setAuditorFiltro] = useState('');
   const [painelValidacaoOpen, setPainelValidacaoOpen] = useState(false);
   const [historicoOpen, setHistoricoOpen] = useState(false);
-  const { vinculosSet, auditoresMap, repropagarTodosAuditores } = useVinculosEAuditores();
+  const { vinculosSet, auditoresMap, auditorNomes, repropagarTodosAuditores } = useVinculosEAuditores();
   const [repropagando, setRepropagando] = useState(false);
   const [progressoRepropagacao, setProgressoRepropagacao] = useState(null);
   const [feedbackRepropagacao, setFeedbackRepropagacao] = useState('');
@@ -1332,9 +1684,24 @@ function TransportadorasList({ items, onOpen, store }) {
       const temTabelaAlt = transportadoraTemTabelaAlternativa(item);
       const tabelaAlternativaMatch = !tabelaAlternativaFiltro
         || (tabelaAlternativaFiltro === 'com' ? temTabelaAlt : !temTabelaAlt);
-      return nomeMatch && cidadeMatch && canalMatch && coberturaMatch && validacaoMatch && tabelaAlternativaMatch;
+      const auditorDoItem = auditoresMap ? (auditoresMap.get(normalizarChave(item.nome)) || '') : '';
+      const auditorMatch = !auditorFiltro
+        || (auditorFiltro === '__sem__' ? !auditorDoItem : auditorDoItem === auditorFiltro);
+      return nomeMatch && cidadeMatch && canalMatch && coberturaMatch && validacaoMatch && tabelaAlternativaMatch && auditorMatch;
     });
-  }, [items, busca, cidadeFiltro, canalFiltro, coberturaFiltro, validacaoFiltro, tabelaAlternativaFiltro]);
+  }, [items, busca, cidadeFiltro, canalFiltro, coberturaFiltro, validacaoFiltro, tabelaAlternativaFiltro, auditorFiltro, auditoresMap]);
+
+  // Quantas transportadoras (da lista carregada) cada auditor tem na carteira.
+  const contagemPorAuditor = useMemo(() => {
+    const mapa = new Map();
+    let semAuditor = 0;
+    items.forEach((item) => {
+      const auditor = auditoresMap ? auditoresMap.get(normalizarChave(item.nome)) : null;
+      if (auditor) mapa.set(auditor, (mapa.get(auditor) || 0) + 1);
+      else semAuditor += 1;
+    });
+    return { mapa, semAuditor };
+  }, [items, auditoresMap]);
 
   const totalOrigens = useMemo(() => items.reduce((acc, item) => acc + (item.origens || []).length, 0), [items]);
   const totalOrigensValidadas = useMemo(
@@ -1350,7 +1717,7 @@ function TransportadorasList({ items, onOpen, store }) {
 
   useEffect(() => {
     setPagina(1);
-  }, [busca, cidadeFiltro, canalFiltro, coberturaFiltro, validacaoFiltro, tabelaAlternativaFiltro]);
+  }, [busca, cidadeFiltro, canalFiltro, coberturaFiltro, validacaoFiltro, tabelaAlternativaFiltro, auditorFiltro]);
 
   const atualizarBaseOficial = async () => {
     if (!store?.atualizarResumo || atualizandoResumo) return false;
@@ -1368,9 +1735,9 @@ function TransportadorasList({ items, onOpen, store }) {
   }, [store]);
 
   useEffect(() => {
-    if (!idsVisiveis || !store?.carregarTransportadoraCompleta || store?.syncStatus?.rascunhoLocal) return undefined;
+    if (!idsVisiveis || !store?.carregarResumoTransportadora || store?.syncStatus?.rascunhoLocal) return undefined;
 
-    const pendentes = visiveis.filter((item) => !item.detalheCarregado);
+    const pendentes = visiveis.filter((item) => !item.detalheCarregado && !item.resumoDetalhado);
     if (!pendentes.length) return undefined;
 
     const runId = autoRefreshRunRef.current + 1;
@@ -1386,7 +1753,7 @@ function TransportadorasList({ items, onOpen, store }) {
         if (cancelado || autoRefreshRunRef.current !== runId) break;
         const lote = pendentes.slice(inicio, inicio + 3);
         // eslint-disable-next-line no-await-in-loop
-        await Promise.allSettled(lote.map((item) => store.carregarTransportadoraCompleta(item.id)));
+        await Promise.allSettled(lote.map((item) => store.carregarResumoTransportadora(item.id)));
       }
 
       if (!cancelado && autoRefreshRunRef.current === runId) setAutoAtualizando(false);
@@ -1411,6 +1778,8 @@ function TransportadorasList({ items, onOpen, store }) {
     setCanalFiltro('');
     setCoberturaFiltro('');
     setValidacaoFiltro('');
+    setTabelaAlternativaFiltro('');
+    setAuditorFiltro('');
   };
 
   const confirmarRemocaoTransportadora = async (item) => {
@@ -1456,13 +1825,13 @@ function TransportadorasList({ items, onOpen, store }) {
         <div className="filters-header">
           <div>
             <strong>Filtros</strong>
-            <p>Filtre por transportadora, cidade de origem, canal e status de cobertura.</p>
+            <p>Filtre por transportadora, cidade de origem, canal, status de cobertura e auditor.</p>
           </div>
           <div className="inline-meta">
             <span><strong>{filtrados.length}</strong> transportadora(s)</span>
             <span>Mostrando {visiveis.length ? inicioPagina + 1 : 0}-{Math.min(inicioPagina + PAGE_SIZE, filtrados.length)} de {filtrados.length}</span>
             <span><strong>{totalOrigensValidadas}</strong> de <strong>{totalOrigens}</strong> origem(ns) validada(s)</span>
-            {(busca || cidadeFiltro || canalFiltro || coberturaFiltro || validacaoFiltro) ? <button className="btn-link inline-btn" onClick={limparFiltros}>Limpar filtros</button> : null}
+            {(busca || cidadeFiltro || canalFiltro || coberturaFiltro || validacaoFiltro || tabelaAlternativaFiltro || auditorFiltro) ? <button className="btn-link inline-btn" onClick={limparFiltros}>Limpar filtros</button> : null}
           </div>
         </div>
         <div className="form-grid four filters-grid">
@@ -1518,6 +1887,16 @@ function TransportadorasList({ items, onOpen, store }) {
               <option value="sem">Só sem tabela alternativa</option>
             </select>
           </div>
+          <div className="field">
+            <label>Auditor</label>
+            <select value={auditorFiltro} onChange={(e) => setAuditorFiltro(e.target.value)} disabled={!auditoresMap} title="Mostra só as transportadoras da carteira do auditor escolhido">
+              <option value="">{auditoresMap ? 'Todos os auditores' : 'Carregando auditores...'}</option>
+              <option value="__sem__">Sem auditor ({contagemPorAuditor.semAuditor})</option>
+              {(auditorNomes || []).map((nome) => (
+                <option key={nome} value={nome}>{nome} ({contagemPorAuditor.mapa.get(nome) || 0})</option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
 
@@ -1534,7 +1913,7 @@ function TransportadorasList({ items, onOpen, store }) {
               : 'list-card';
           return (
             <div key={item.id} className={cardClass} onClick={() => onOpen(item.id)}>
-              <div className="list-card-left"><div className="list-icon">🏢</div><div><div className="list-title" style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>{item.nome}{(() => { const cs = [...new Set((item.origens||[]).flatMap(canaisOrigem))]; const temAtacado = cs.includes('ATACADO'); const temB2c = cs.includes('B2C'); return (<>{temAtacado&&<span style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background:'#dcfce7',color:'#166534'}}>ATACADO</span>}{temB2c&&<span style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background:'#dbeafe',color:'#1d4ed8'}}>B2C</span>}</>); })()}{transportadoraTemTabelaAlternativa(item) ? <span className="status-pill dark" title="Alguma origem desta transportadora tem tabela alternativa cadastrada" style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background:'#ede9fe',color:'#6d28d9'}}>🔀 Tabela alternativa</span> : null}</div><div className="list-subtitle">{item.origens.length} origem(ns) cadastrada(s)</div>{cidadesDaTransportadora.length ? <div className="list-meta-text">Cidades: {cidadesDaTransportadora.join(', ')}</div> : null}{carregandoItem ? <div className="list-meta-text" style={{ color: '#1d4ed8', fontWeight: 700 }}>⏳ Atualizando rotas, fretes, taxas e pendências...</div> : item.detalheCarregado && resumo.totalRotas !== undefined ? <div className="list-meta-text">{resumo.totalRotas} rota(s) · {resumo.totalCotacoes || 0} frete(s)</div> : <div className="list-meta-text" style={{ color: '#64748b' }}>Resumo rápido disponível · detalhes na fila de atualização</div>}{!carregandoItem && item.detalheCarregado && resumo.severidade !== 'ok' ? <div className="list-warning-text">{resumo.faltandoFrete ? `${resumo.faltandoFrete} rota(s) sem frete` : ''}{resumo.faltandoFrete && resumo.faltandoRota ? ' · ' : ''}{resumo.faltandoRota ? `${resumo.faltandoRota} frete(s) sem rota` : ''}{!resumo.faltandoFrete && !resumo.faltandoRota ? `${resumo.pendencias} origem(ns) com pendência` : ''}</div> : null}</div></div>
+              <div className="list-card-left"><div className="list-icon">🏢</div><div><div className="list-title" style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>{item.nome}{(() => { const cs = [...new Set((item.origens||[]).flatMap(canaisOrigem))]; const temAtacado = cs.includes('ATACADO'); const temB2c = cs.includes('B2C'); return (<>{temAtacado&&<span style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background:'#dcfce7',color:'#166534'}}>ATACADO</span>}{temB2c&&<span style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background:'#dbeafe',color:'#1d4ed8'}}>B2C</span>}</>); })()}{transportadoraTemTabelaAlternativa(item) ? <span className="status-pill dark" title="Alguma origem desta transportadora tem tabela alternativa cadastrada" style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background:'#ede9fe',color:'#6d28d9'}}>🔀 Tabela alternativa</span> : null}</div><div className="list-subtitle">{item.origens.length} origem(ns) cadastrada(s)</div>{cidadesDaTransportadora.length ? <div className="list-meta-text">Cidades: {cidadesDaTransportadora.join(', ')}</div> : null}{carregandoItem ? <div className="list-meta-text" style={{ color: '#1d4ed8', fontWeight: 700 }}>⏳ Atualizando rotas, fretes, taxas e pendências...</div> : item.detalheCarregado && resumo.totalRotas !== undefined ? <div className="list-meta-text">{resumo.totalRotas} rota(s) · {resumo.totalCotacoes || 0} frete(s)</div> : item.resumoDetalhado ? <div className="list-meta-text">{item.origens.reduce((acc, o) => acc + (o.totalRotas || 0), 0).toLocaleString('pt-BR')} rota(s) · {item.origens.reduce((acc, o) => acc + (o.totalCotacoes || 0), 0).toLocaleString('pt-BR')} frete(s)</div> : <div className="list-meta-text" style={{ color: '#64748b' }}>Carregando contagens...</div>}{!carregandoItem && item.detalheCarregado && resumo.severidade !== 'ok' ? <div className="list-warning-text">{resumo.faltandoFrete ? `${resumo.faltandoFrete} rota(s) sem frete` : ''}{resumo.faltandoFrete && resumo.faltandoRota ? ' · ' : ''}{resumo.faltandoRota ? `${resumo.faltandoRota} frete(s) sem rota` : ''}{!resumo.faltandoFrete && !resumo.faltandoRota ? `${resumo.pendencias} origem(ns) com pendência` : ''}</div> : null}</div></div>
               <div className="list-actions" onClick={(e) => e.stopPropagation()}>
                 {(() => {
                   const totalOrig = (item.origens || []).length;
@@ -1660,6 +2039,409 @@ function HistoricoAlteracoesModal({ open, onClose }) {
   );
 }
 
+function CnpjsAdicionaisTransportadoraSection({ transportadora, podeEditar }) {
+  const [itens, setItens] = useState([]);
+  const [contagens, setContagens] = useState({});
+  const [cnpj, setCnpj] = useState('');
+  const [descricao, setDescricao] = useState('');
+  const [carregando, setCarregando] = useState(false);
+  const [feedback, setFeedback] = useState('');
+
+  const carregar = async () => {
+    if (!transportadora?.id) return;
+    setCarregando(true);
+    try {
+      const lista = await listarCnpjsAdicionaisTransportadora(transportadora.id);
+      setItens(lista);
+      contarVinculosPorRaiz(lista.map((item) => item.cnpj_raiz)).then(setContagens).catch(() => setContagens({}));
+    } catch (error) {
+      setFeedback(error.message || 'Não foi possível carregar os CNPJs adicionais.');
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  useEffect(() => { carregar(); }, [transportadora?.id]);
+
+  const adicionar = async () => {
+    const normalizado = normalizarCnpj(cnpj);
+    if (!cnpjPreenchidoValido(normalizado)) return setFeedback('Informe um CNPJ válido.');
+    if (normalizado === normalizarCnpj(transportadora.cnpj)) return setFeedback('Este já é o CNPJ principal da transportadora.');
+    setCarregando(true);
+    setFeedback('');
+    try {
+      await adicionarCnpjTransportadora(transportadora.id, normalizado, descricao);
+      setCnpj('');
+      setDescricao('');
+      await carregar();
+      setFeedback('CNPJ adicional salvo. Novas conciliações do SAP e recálculos da auditoria de CT-es já considerarão este vínculo.');
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao adicionar CNPJ.');
+      setCarregando(false);
+    }
+  };
+
+  const remover = async (item) => {
+    if (!window.confirm(`Remover o CNPJ ${formatarCnpj(item.cnpj)} desta transportadora?`)) return;
+    setCarregando(true);
+    try {
+      await removerCnpjTransportadora(item.id);
+      await carregar();
+      setFeedback('CNPJ adicional removido.');
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao remover CNPJ.');
+      setCarregando(false);
+    }
+  };
+
+  return (
+    <div className="panel-card top-space">
+      <div className="panel-title">CNPJs adicionais para vínculo</div>
+      <p className="compact">Cadastre outros CNPJs desta transportadora. O CNPJ adicional vale para pagamentos (SAP) e para CT-es na auditoria. O vínculo é pela raiz do CNPJ (8 primeiros dígitos): filiais da mesma raiz entram automaticamente. Nunca há vínculo por aproximação de nome, e a mesma raiz não pode estar em duas transportadoras.</p>
+      <div className="summary-strip top-space-sm" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+        <div><span>CNPJ principal</span><strong>{formatarCnpj(transportadora.cnpj) || '-'}</strong></div>
+        <div><span>CNPJs adicionais</span><strong>{itens.length}</strong></div>
+      </div>
+      {itens.length ? <div className="list-stack top-space-sm">
+        {itens.map((item) => <div key={item.id} className="list-card" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
+          <div>
+            <strong>{formatarCnpj(item.cnpj)}</strong>{item.descricao ? <span className="list-subtitle" style={{ marginLeft: 8 }}>{item.descricao}</span> : null}
+            <div className="list-subtitle">Raiz {item.cnpj_raiz} · {contagens[item.cnpj_raiz] ? `${contagens[item.cnpj_raiz].ctes} CT-es · ${contagens[item.cnpj_raiz].pagamentos} pagamentos vinculados` : 'contando vínculos...'}</div>
+          </div>
+          {podeEditar ? <button type="button" className="btn-link" onClick={() => remover(item)} disabled={carregando}>Remover</button> : null}
+        </div>)}
+      </div> : <div className="footer-note top-space-sm">Nenhum CNPJ adicional cadastrado.</div>}
+      {podeEditar ? <div className="toolbar-wrap top-space-sm">
+        <input value={cnpj} onChange={(event) => setCnpj(formatarCnpj(event.target.value))} placeholder="00.000.000/0000-00" maxLength={18} />
+        <input value={descricao} onChange={(event) => setDescricao(event.target.value)} placeholder="Descrição opcional, ex.: filial SAP" />
+        <button type="button" className="btn-primary" onClick={adicionar} disabled={carregando || !cnpjPreenchidoValido(cnpj)}>{carregando ? 'Salvando...' : 'Adicionar CNPJ'}</button>
+      </div> : null}
+      {feedback ? <div className="mini-feedback info top-space-sm">{feedback}</div> : null}
+    </div>
+  );
+}
+
+function LotacaoTransportadoraSection({
+  transportadora,
+  podeEditar,
+  sessaoNome,
+  vinculos,
+  auditorAtual,
+  auditorNomes,
+  onSalvarAuditor,
+  onRecarregarVinculos,
+  onAdicionarVinculo,
+  onRemoverVinculo,
+}) {
+  const [tabela, setTabela] = useState(null);
+  const [arquivo, setArquivo] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [feedback, setFeedback] = useState('');
+  const [tabelasDisponiveis, setTabelasDisponiveis] = useState([]);
+  const [buscaTabela, setBuscaTabela] = useState('');
+  const [tabelaParaVincularId, setTabelaParaVincularId] = useState('');
+  const [secaoAberta, setSecaoAberta] = useState(false);
+  const [validacaoOpen, setValidacaoOpen] = useState(false);
+  const [tabelaAberta, setTabelaAberta] = useState(false);
+  const [buscaCombinacao, setBuscaCombinacao] = useState('');
+  const inputRef = useRef(null);
+  const configurado = lotacaoSupabaseConfigurado();
+  const origemValidacao = useMemo(() => (tabela ? {
+    cidade: 'Lotação',
+    canal: 'LOTAÇÃO',
+    modalidadeLotacao: true,
+    linhas: tabela.linhas || [],
+  } : null), [tabela]);
+
+  const carregar = async () => {
+    if (!configurado || !transportadora?.nome) {
+      setCarregando(false);
+      return;
+    }
+    setCarregando(true);
+    try {
+      const [resposta, disponiveis] = await Promise.all([
+        carregarTabelasLotacaoTransportadoraSupabase(transportadora.nome),
+        listarTabelasLotacaoTransportadorasSupabase(),
+      ]);
+      setTabela(resposta.tabelas?.[0] || null);
+      setTabelasDisponiveis(disponiveis || []);
+    } catch (error) {
+      setFeedback(error.message || 'Não foi possível consultar a tabela de lotação.');
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  useEffect(() => {
+    setTabela(null);
+    setArquivo(null);
+    setFeedback('');
+    setBuscaTabela('');
+    setTabelaParaVincularId('');
+    setSecaoAberta(false);
+    carregar();
+  }, [transportadora?.id, transportadora?.nome, configurado]);
+
+  const importar = async () => {
+    if (!arquivo || !configurado) return;
+    setCarregando(true);
+    setFeedback('Lendo e salvando as combinações de lotação...');
+    try {
+      const novaTabela = await importarTabelaLotacao(arquivo, {
+        tipo: 'TRANSPORTADORA',
+        nomePadrao: transportadora.nome,
+      });
+      await salvarTabelaLotacaoSupabase(novaTabela);
+      setArquivo(null);
+      if (inputRef.current) inputRef.current.value = '';
+      await carregar();
+      setFeedback(`Tabela de lotação salva com ${novaTabela.linhas.length.toLocaleString('pt-BR')} combinação(ões). Ela já está disponível em Tabelas Lotação.`);
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao importar a tabela de lotação.');
+      setCarregando(false);
+    }
+  };
+
+  const remover = async () => {
+    if (!tabela || !window.confirm(`Excluir a tabela de lotação de ${transportadora.nome}?`)) return;
+    setCarregando(true);
+    setFeedback('');
+    try {
+      await removerTabelaLotacaoSupabase(tabela.id);
+      setTabela(null);
+      setFeedback('Tabela de lotação removida.');
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao remover a tabela de lotação.');
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  const opcoesVinculo = tabelasDisponiveis.filter((item) => {
+    if (item.id === tabela?.id) return false;
+    const busca = buscaTabela.trim().toLocaleLowerCase('pt-BR');
+    return !busca || String(item.nome || '').toLocaleLowerCase('pt-BR').includes(busca);
+  });
+
+  const vincularExistente = async () => {
+    const escolhida = tabelasDisponiveis.find((item) => item.id === tabelaParaVincularId);
+    if (!escolhida) return;
+    const mensagem = tabela
+      ? `Substituir o vínculo atual pela tabela "${escolhida.nome}"? A tabela escolhida passará a usar o nome oficial "${transportadora.nome}".`
+      : `Vincular a tabela "${escolhida.nome}" a ${transportadora.nome}? Ela passará a usar o nome oficial da transportadora, sem alterar suas rotas e valores.`;
+    if (!window.confirm(mensagem)) return;
+
+    setCarregando(true);
+    setFeedback('Vinculando a tabela existente...');
+    try {
+      await vincularTabelaLotacaoTransportadoraSupabase(escolhida.id, transportadora.nome);
+      setTabelaParaVincularId('');
+      setBuscaTabela('');
+      await carregar();
+      setFeedback('Tabela existente vinculada com sucesso. Nenhuma rota precisou ser reimportada.');
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao vincular a tabela de lotação.');
+      setCarregando(false);
+    }
+  };
+
+  const alterarValidacao = async (validado) => {
+    if (!tabela) return;
+    setCarregando(true);
+    setFeedback('');
+    try {
+      await marcarTabelaLotacaoValidadaSupabase(tabela.id, validado, sessaoNome);
+      await carregar();
+      setValidacaoOpen(false);
+      setFeedback(validado ? 'Tabela de lotação validada com sucesso.' : 'Validação da tabela de lotação removida.');
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao alterar a validação da tabela de lotação.');
+      setCarregando(false);
+    }
+  };
+
+  const linhasVisiveis = useMemo(() => {
+    const busca = buscaCombinacao.trim().toLocaleLowerCase('pt-BR');
+    const linhas = Array.isArray(tabela?.linhas) ? tabela.linhas : [];
+    if (!busca) return linhas;
+    return linhas.filter((linha) => [
+      linha.origem,
+      linha.ufOrigem,
+      linha.destino,
+      linha.ufDestino,
+      linha.tipo,
+      linha.transportadora,
+    ].some((valor) => String(valor || '').toLocaleLowerCase('pt-BR').includes(busca)));
+  }, [tabela, buscaCombinacao]);
+
+  return (
+    <div className="panel-card top-space">
+      <div className="page-top between" style={{ alignItems: 'flex-start', gap: 16 }}>
+        <div>
+          <div className="panel-title" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            Lotação
+            {tabela ? <span className="status-pill" style={{ background: '#fef3c7', color: '#92400e' }}>Tabela ativa</span> : null}
+            {tabela ? <button
+              type="button"
+              className="btn-link inline-btn"
+              disabled={!podeEditar || carregando}
+              onClick={() => (tabela.validado ? alterarValidacao(false) : setValidacaoOpen(true))}
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: tabela.validado ? '#dcfce7' : '#f1f5f9',
+                color: tabela.validado ? '#166534' : '#64748b',
+              }}
+            >
+              {tabela.validado ? '✓ Validada' : 'Pendente de validação'}
+            </button> : null}
+          </div>
+          {secaoAberta && tabela?.validado && tabela.validadoEm ? <div className="footer-note">Validada por {tabela.validadoPor || 'Não identificado'} em {new Date(tabela.validadoEm).toLocaleDateString('pt-BR')}</div> : null}
+          {secaoAberta ? <p className="compact">
+            Lotação não exige uma origem fixa. O arquivo pode conter várias combinações de origem, destino e tipo de veículo.
+            Ao salvar aqui, a tela Tabelas Lotação passa a usar esta tabela automaticamente.
+          </p> : null}
+        </div>
+        <div className="toolbar-wrap" style={{ justifyContent: 'flex-end' }}>
+          {secaoAberta && tabela && podeEditar ? <button type="button" className="btn-link" onClick={remover} disabled={carregando}>Excluir tabela</button> : null}
+          <button type="button" className="btn-secondary" onClick={() => setSecaoAberta((aberta) => !aberta)} aria-expanded={secaoAberta}>
+            {secaoAberta ? 'Recolher lotação' : tabela ? 'Expandir lotação' : 'Cadastrar lotação'}
+          </button>
+        </div>
+      </div>
+
+      {secaoAberta ? <>
+      {carregando && !tabela ? <div className="footer-note">Carregando tabela de lotação...</div> : null}
+      {tabela ? (
+        <>
+          <div className="summary-strip top-space-sm">
+            <div><span>Combinações</span><strong>{Number(tabela.totalLinhas || tabela.linhas?.length || 0).toLocaleString('pt-BR')}</strong></div>
+            <div><span>Origens</span><strong>{Number(tabela.origens || 0).toLocaleString('pt-BR')}</strong></div>
+            <div><span>Destinos</span><strong>{Number(tabela.destinos || 0).toLocaleString('pt-BR')}</strong></div>
+            <div><span>Arquivo</span><strong>{tabela.fileName || '-'}</strong></div>
+          </div>
+          <div className="top-space-sm">
+            <button type="button" className="btn-secondary" onClick={() => setTabelaAberta((aberta) => !aberta)}>
+              {tabelaAberta ? 'Ocultar combinações' : `Ver tabela de lotação (${Number(tabela.linhas?.length || 0).toLocaleString('pt-BR')})`}
+            </button>
+          </div>
+          {tabelaAberta ? (
+            <div className="top-space-sm">
+              <input
+                className="search-input"
+                style={{ maxWidth: 420 }}
+                value={buscaCombinacao}
+                onChange={(event) => setBuscaCombinacao(event.target.value)}
+                placeholder="Buscar origem, destino ou tipo de veículo..."
+              />
+              <div className="sim-analise-tabela-wrap top-space-sm" style={{ maxHeight: 420, overflow: 'auto' }}>
+                <table className="sim-analise-tabela">
+                  <thead>
+                    <tr>
+                      <th>Origem</th>
+                      <th>UF</th>
+                      <th>Destino</th>
+                      <th>UF</th>
+                      <th>Tipo de veículo</th>
+                      <th>KM</th>
+                      <th>Prazo</th>
+                      <th>Pedágio</th>
+                      <th>Valor</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {linhasVisiveis.map((linha, index) => (
+                      <tr key={linha.id || `${linha.chave}-${index}`}>
+                        <td><strong>{linha.origem || '-'}</strong></td>
+                        <td>{linha.ufOrigem || '-'}</td>
+                        <td><strong>{linha.destino || '-'}</strong></td>
+                        <td>{linha.ufDestino || '-'}</td>
+                        <td>{linha.tipo || '-'}</td>
+                        <td>{linha.km ?? '-'}</td>
+                        <td>{linha.prazo || '-'}</td>
+                        <td>{linha.pedagio !== null && linha.pedagio !== undefined && Number.isFinite(Number(linha.pedagio)) ? Number(linha.pedagio).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '-'}</td>
+                        <td><strong>{linha.valor !== null && linha.valor !== undefined && Number.isFinite(Number(linha.valor)) ? Number(linha.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '-'}</strong></td>
+                      </tr>
+                    ))}
+                    {!linhasVisiveis.length ? <tr><td colSpan={9}>Nenhuma combinação encontrada.</td></tr> : null}
+                  </tbody>
+                </table>
+              </div>
+              <div className="footer-note">{linhasVisiveis.length.toLocaleString('pt-BR')} combinação(ões) exibida(s).</div>
+            </div>
+          ) : null}
+        </>
+      ) : !carregando ? <div className="footer-note">Nenhuma tabela de lotação vinculada a esta transportadora.</div> : null}
+
+      {podeEditar ? (
+        <div className="top-space-sm">
+          {!tabela ? <div className="hint-box">
+            <strong>Vincular cadastro existente</strong>
+            <div className="top-space-sm">
+              <input
+                className="search-input"
+                style={{ maxWidth: 420, width: '100%' }}
+                value={buscaTabela}
+                onChange={(event) => setBuscaTabela(event.target.value)}
+                placeholder={`Buscar entre ${tabelasDisponiveis.length} tabela(s) de lotação...`}
+              />
+              <div className="list-stack top-space-sm" style={{ maxHeight: 240, overflowY: 'auto' }}>
+                {opcoesVinculo.slice(0, 20).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={tabelaParaVincularId === item.id ? 'list-card selected' : 'list-card'}
+                    style={{ width: '100%', textAlign: 'left', cursor: 'pointer', padding: '10px 12px' }}
+                    onClick={() => setTabelaParaVincularId(item.id)}
+                  >
+                    <strong>{item.nome}</strong>
+                    <span className="list-subtitle" style={{ marginLeft: 8 }}>
+                      {Number(item.totalLinhas || 0).toLocaleString('pt-BR')} combinações
+                    </span>
+                  </button>
+                ))}
+                {!opcoesVinculo.length ? <div className="footer-note">Nenhuma tabela encontrada para essa busca.</div> : null}
+                {opcoesVinculo.length > 20 ? <div className="footer-note">Digite parte do nome para refinar os {opcoesVinculo.length} resultados.</div> : null}
+              </div>
+              <div className="toolbar-wrap top-space-sm">
+              <button type="button" className="btn-secondary" onClick={vincularExistente} disabled={!tabelaParaVincularId || carregando || !configurado}>
+                Vincular a esta transportadora
+              </button>
+              </div>
+            </div>
+          </div> : null}
+          <div className="toolbar-wrap top-space-sm">
+            <input ref={inputRef} type="file" accept=".xlsx,.xls,.xlsm" onChange={(event) => setArquivo(event.target.files?.[0] || null)} />
+            <button type="button" className="btn-primary" onClick={importar} disabled={!arquivo || carregando || !configurado}>
+              {carregando ? 'Processando...' : tabela ? 'Substituir tabela de lotação' : 'Cadastrar nova tabela de lotação'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {!configurado ? <div className="mini-feedback error top-space-sm">Supabase não está configurado neste ambiente.</div> : null}
+      {feedback ? <div className="mini-feedback info top-space-sm">{feedback}</div> : null}
+      </> : null}
+      <ConfirmarValidacaoModal
+        open={validacaoOpen}
+        transportadora={transportadora}
+        origem={origemValidacao}
+        vinculos={vinculos || []}
+        auditorAtual={auditorAtual}
+        auditorNomes={auditorNomes || []}
+        onSalvarAuditor={onSalvarAuditor}
+        onRecarregarVinculos={onRecarregarVinculos}
+        onAdicionarVinculo={onAdicionarVinculo}
+        onRemoverVinculo={onRemoverVinculo}
+        onConfirmar={() => alterarValidacao(true)}
+        onClose={() => setValidacaoOpen(false)}
+      />
+    </div>
+  );
+}
+
 function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
   const [busca, setBusca] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -1673,12 +2455,20 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
   const [feedbackChamado, setFeedbackChamado] = useState('');
   // null = fechado; objeto = origem escolhida para mover de transportadora
   const [origemTransferindo, setOrigemTransferindo] = useState(null);
+  const [unificarOpen, setUnificarOpen] = useState(false);
   const [salvandoOrigemId, setSalvandoOrigemId] = useState(null);
   const [testandoTabela, setTestandoTabela] = useState(false);
   const [resultadoTeste, setResultadoTeste] = useState(null);
   const { vinculosDaTransportadora, carteiraDaTransportadora, auditorNomes, salvarAuditor, analisarAntesDeSalvar, recarregarVinculos, adicionarVinculo, removerVinculo } = useVinculosEAuditores();
   const podeEditar = store.podeEditarTransportadoras;
   const tituloSemPermissao = 'Apenas Gestão ou Gestor de Auditoria de Fretes podem alterar transportadoras.';
+
+  // Ao abrir a transportadora: generalidades + contagens na hora (sem baixar
+  // milhares de rotas/fretes). As linhas são lidas por página, sob demanda.
+  useEffect(() => {
+    if (transportadora?.detalheCarregado || transportadora?.resumoDetalhado) return;
+    store.carregarResumoTransportadora?.(transportadora.id);
+  }, [transportadora?.id]);
 
   // Mesma pergunta de 2 etapas que existe no Centro de Gestores, agora tambem
   // aqui: sem isso, atribuir auditor pela tela de Transportadoras nunca
@@ -1701,6 +2491,12 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
   };
   const origensBase = Array.isArray(transportadora?.origens) ? transportadora.origens : [];
   const origens = origensBase.filter((origem) => String(origem?.cidade || '').toLowerCase().includes(busca.toLowerCase()));
+  const paresDuplicados = detectarOrigensDuplicadas(origensBase);
+  const papelDuplicada = (origem) => {
+    const par = paresDuplicados.find((item) => item.destino.id === origem.id || item.partida.id === origem.id);
+    if (!par) return null;
+    return par.destino.id === origem.id ? 'anterior' : 'nova';
+  };
   const saveOrigem = (form) => {
     const origem = { ...editing, ...form, id: editing?.id ?? nextId(origensBase) };
     store.salvarOrigem(transportadora.id, origem);
@@ -1766,7 +2562,7 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
   return (
     <div className="page-shell">
       <button className="back-link" onClick={onBack}>← Transportadoras</button>
-      <div className="page-top between"><div><h1 className="detail-title">{transportadora.nome}</h1><div className="inline-meta"><span className="status-pill dark">{transportadora.status}</span><span>{origensBase.length} origem(ns)</span>{store.syncStatus?.rascunhoLocal ? <span className="status-pill light">Rascunho local</span> : null}{!podeEditar ? <span className="status-pill light" title={tituloSemPermissao}>Somente leitura</span> : null}</div></div><div className="toolbar-wrap"><button className="btn-secondary" onClick={atualizarDadosTransportadora} disabled={store.syncStatus?.carregandoDetalheId === transportadora.id}>Atualizar dados</button><button className="btn-secondary" onClick={testarTabela} disabled={testandoTabela || !transportadora.detalheCarregado} title="Executa uma amostra rápida usando o mesmo motor de cálculo da auditoria">{testandoTabela ? 'Testando...' : '🧪 Testar tabela'}</button>{podeEditar ? <button className="btn-primary" onClick={salvarTransportadoraAtual} disabled={salvando || store.syncStatus?.carregandoDetalheId === transportadora.id}>{salvando ? 'Salvando...' : 'Salvar alterações'}</button> : null}<button className="btn-secondary" onClick={() => setInconsistenciasOpen(true)}>Ver inconsistências</button><button className="btn-secondary" onClick={() => gerarArquivosVerum(transportadora)}>Gerar arquivo Verum</button><button className="btn-secondary" onClick={() => setChamadoAmd({ origem: '', canal: '' })} title="Abrir chamado de ajuste de tabela na Central de Solicitações (AMD)">🎫 Abrir chamado AMD</button>{podeEditar ? <button className="btn-primary" onClick={() => { setEditing(null); setModalOpen(true); }}>＋ Nova Origem</button> : null}</div></div>
+      <div className="page-top between"><div><h1 className="detail-title">{transportadora.nome}</h1><div className="inline-meta"><span className="status-pill dark">{transportadora.status}</span><span>{origensBase.length} origem(ns)</span>{store.syncStatus?.rascunhoLocal ? <span className="status-pill light">Rascunho local</span> : null}{!podeEditar ? <span className="status-pill light" title={tituloSemPermissao}>Somente leitura</span> : null}</div></div><div className="toolbar-wrap"><button className="btn-secondary" onClick={atualizarDadosTransportadora} disabled={store.syncStatus?.carregandoDetalheId === transportadora.id}>Atualizar dados</button><button className="btn-secondary" onClick={testarTabela} disabled={testandoTabela || !transportadora.detalheCarregado} title="Executa uma amostra rápida usando o mesmo motor de cálculo da auditoria">{testandoTabela ? 'Testando...' : '🧪 Testar tabela'}</button>{podeEditar ? <button className="btn-primary" onClick={salvarTransportadoraAtual} disabled={salvando || store.syncStatus?.carregandoDetalheId === transportadora.id}>{salvando ? 'Salvando...' : 'Salvar alterações'}</button> : null}<button className="btn-secondary" disabled={!transportadora.detalheCarregado} title={transportadora.detalheCarregado ? undefined : 'Clique em Carregar tudo primeiro'} onClick={() => setInconsistenciasOpen(true)}>Ver inconsistências</button><button className="btn-secondary" disabled={!transportadora.detalheCarregado} title={transportadora.detalheCarregado ? undefined : 'Clique em Carregar tudo primeiro'} onClick={() => gerarArquivosVerum(transportadora)}>Gerar arquivo Verum</button><button className="btn-secondary" onClick={() => setChamadoAmd({ origem: '', canal: '' })} title="Abrir chamado de ajuste de tabela na Central de Solicitações (AMD)">🎫 Abrir chamado AMD</button>{podeEditar ? <button className="btn-primary" onClick={() => { setEditing(null); setModalOpen(true); }}>＋ Nova Origem</button> : null}</div></div>
       {resultadoTeste ? (
         <div className={`hint-box top-space ${resultadoTeste.status === 'bloqueada' ? 'alert-error' : resultadoTeste.status === 'alerta' ? 'alert-warn' : ''}`}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
@@ -1794,10 +2590,18 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
           <strong>Carregando detalhes da transportadora...</strong><br />
           Buscando rotas, cotações, taxas e generalidades direto do Supabase.
         </div>
-      ) : !transportadora.detalheCarregado ? (
+      ) : !transportadora.detalheCarregado && !transportadora.resumoDetalhado ? (
         <div className="hint-box top-space">
-          <strong>Resumo carregado.</strong><br />
-          Abrindo os detalhes desta transportadora para buscar fretes e cotações no Supabase.
+          <strong>Carregando resumo...</strong><br />
+          Buscando generalidades e a contagem de rotas e fretes de cada origem.
+        </div>
+      ) : !transportadora.detalheCarregado ? (
+        <div className="hint-box top-space" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+          <div>
+            <strong>Modo rápido.</strong> Generalidades e contagens já estão carregadas. As rotas e fretes são lidos por página direto do banco ao abrir a origem.
+            Para editar, importar, ver inconsistências, gerar Verum ou testar a tabela, carregue tudo.
+          </div>
+          <button className="btn-secondary" onClick={atualizarDadosTransportadora}>Carregar tudo</button>
         </div>
       ) : null}
       {feedbackSalvar ? <div className="mini-feedback info top-space">{feedbackSalvar}</div> : null}
@@ -1811,11 +2615,37 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
         </div>
       ) : null}
       <TdeSection transportadora={transportadora} store={store} />
+      <CanalInvertidoSection transportadora={transportadora} store={store} />
+      <OperaLotacaoSection transportadora={transportadora} store={store} />
+      <AntecipacaoSection transportadora={transportadora} store={store} />
+      <CnpjsAdicionaisTransportadoraSection transportadora={transportadora} podeEditar={podeEditar} />
+      <LotacaoTransportadoraSection
+        transportadora={transportadora}
+        podeEditar={podeEditar}
+        sessaoNome={sessao?.nome}
+        vinculos={vinculosDaTransportadora(transportadora.nome)}
+        auditorAtual={carteiraDaTransportadora(transportadora.nome)?.auditor_nome || null}
+        auditorNomes={auditorNomes}
+        onSalvarAuditor={(nome) => confirmarESalvarAuditor(transportadora.nome, nome)}
+        onRecarregarVinculos={recarregarVinculos}
+        onAdicionarVinculo={(nomeCte) => adicionarVinculo(nomeCte, transportadora.nome)}
+        onRemoverVinculo={removerVinculo}
+      />
+      {paresDuplicados.length ? (
+        <div className="hint-box alert-warn top-space" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+          <div>
+            <strong>⚠ {paresDuplicados.length} origem(ns) duplicada(s)</strong> (mesma cidade e canal, ex.: {paresDuplicados[0].destino.cidade} / {paresDuplicados[0].partida.cidade}).
+            Se for um reajuste publicado que não casou com a origem existente, unifique: a nova vira tabela alternativa com vigência.
+          </div>
+          {podeEditar ? <button className="btn-primary" onClick={() => setUnificarOpen(true)}>Unificar como reajuste</button> : null}
+        </div>
+      ) : null}
       <input className="search-input" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar cidade de origem..." />
       <div className="section-row"><div className="inline-meta"><span className="tag-yellow">ATACADO</span><span>{origensBase.length} origem(ns)</span></div></div>
       <div className="list-stack">
         {origens.map((origem) => {
-          const analise = analisarCoberturaOrigem(origem);
+          const analise = transportadora.detalheCarregado ? analisarCoberturaOrigem(origem) : analiseOrigemPorContagem(origem);
+          const contagem = contagemOrigem(origem);
           const cardClass = analise.severidade === 'error'
             ? 'list-card alert-error'
             : analise.severidade === 'warn'
@@ -1823,9 +2653,9 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
               : 'list-card';
           return (
             <div key={origem.id} className={cardClass} onClick={() => onOpenOrigin(origem.id)}>
-              <div className="list-card-left"><div className="list-icon">📍</div><div><div className="list-title" style={{display:'flex',alignItems:'center',gap:8}}>{origem.cidade}<span style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background: canaisOrigem(origem).includes('B2C') && canaisOrigem(origem).includes('ATACADO')?'#ede9fe':canaisOrigem(origem).includes('B2C')?'#dbeafe':'#dcfce7',color:canaisOrigem(origem).includes('B2C') && canaisOrigem(origem).includes('ATACADO')?'#6d28d9':canaisOrigem(origem).includes('B2C')?'#1d4ed8':'#166534'}}>{canalOrigemLabel(origem)}</span><BadgeTabelaAlternativa origem={origem} /></div><div className="list-subtitle">{(origem.rotas || []).length} rota(s) · {(origem.cotacoes || []).length} frete(s)</div>{analise.severidade !== 'ok' ? <div className="list-warning-text">{analise.rotasSemCotacao.length ? `${analise.rotasSemCotacao.length} rota(s) sem frete` : ''}{analise.rotasSemCotacao.length && analise.cotacoesSemRota.length ? ' · ' : ''}{analise.cotacoesSemRota.length ? `${analise.cotacoesSemRota.length} frete(s) sem rota` : ''}{!analise.rotasSemCotacao.length && !analise.cotacoesSemRota.length ? analise.cobertura : ''}</div> : null}</div></div>
+              <div className="list-card-left"><div className="list-icon">📍</div><div><div className="list-title" style={{display:'flex',alignItems:'center',gap:8}}>{origem.cidade}<span style={{fontSize:11,fontWeight:700,padding:'2px 8px',borderRadius:999,background: canaisOrigem(origem).includes('B2C') && canaisOrigem(origem).includes('ATACADO')?'#ede9fe':canaisOrigem(origem).includes('B2C')?'#dbeafe':'#dcfce7',color:canaisOrigem(origem).includes('B2C') && canaisOrigem(origem).includes('ATACADO')?'#6d28d9':canaisOrigem(origem).includes('B2C')?'#1d4ed8':'#166534'}}>{canalOrigemLabel(origem)}</span><BadgeTabelaAlternativa origem={origem} />{papelDuplicada(origem) ? <span className="status-pill" style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: '#fee2e2', color: '#991b1b' }} title="Origem duplicada (mesma cidade e canal)">{papelDuplicada(origem) === 'anterior' ? 'Duplicada · tabela anterior' : 'Duplicada · tabela nova'}</span> : null}</div><div className="list-subtitle">{origem.resumoCarregado || transportadora.detalheCarregado ? `${contagem.rotas.toLocaleString('pt-BR')} rota(s) · ${contagem.cotacoes.toLocaleString('pt-BR')} frete(s)` : 'Carregando contagem...'}</div>{analise.severidade !== 'ok' ? <div className="list-warning-text">{analise.rotasSemCotacao.length ? `${analise.rotasSemCotacao.length} rota(s) sem frete` : ''}{analise.rotasSemCotacao.length && analise.cotacoesSemRota.length ? ' · ' : ''}{analise.cotacoesSemRota.length ? `${analise.cotacoesSemRota.length} frete(s) sem rota` : ''}{!analise.rotasSemCotacao.length && !analise.cotacoesSemRota.length ? analise.cobertura : ''}</div> : null}</div></div>
               <div className="list-actions" onClick={(e) => e.stopPropagation()}>
-                <CoberturaBadge cobertura={transportadora.detalheCarregado ? analise.cobertura : 'Resumo'} severidade={transportadora.detalheCarregado ? analise.severidade : 'ok'} />
+                <CoberturaBadge cobertura={transportadora.detalheCarregado || origem.resumoCarregado ? analise.cobertura : 'Resumo'} severidade={transportadora.detalheCarregado || origem.resumoCarregado ? analise.severidade : 'ok'} />
                 <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
                   <button
                     type="button"
@@ -1922,6 +2752,14 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
         onConfirmar={(destinoId) => transferirOrigem(origemTransferindo, destinoId)}
         onClose={() => setOrigemTransferindo(null)}
       />
+      <UnificarOrigensModal
+        open={unificarOpen}
+        pares={paresDuplicados}
+        transportadora={transportadora}
+        store={store}
+        onClose={() => setUnificarOpen(false)}
+        onConcluido={() => setFeedbackSalvar('Origem unificada como reajuste com vigência.')}
+      />
       <OrigemModal open={modalOpen} initialValue={editing} onSave={saveOrigem} onClose={() => { setModalOpen(false); setEditing(null); }} />
       <InconsistenciasModal open={!!inconsistenciasOpen} title={typeof inconsistenciasOpen === 'number' ? 'Inconsistências da origem' : 'Inconsistências da transportadora'} transportadora={transportadora} origem={typeof inconsistenciasOpen === 'number' ? origensBase.find((item) => item.id === inconsistenciasOpen) : null} onClose={() => setInconsistenciasOpen(false)} />
       <ModalChamadoAmdTabela
@@ -1970,7 +2808,7 @@ function TransferirOrigemModal({ open, origem, transportadoraAtual, transportado
   return (
     <Modal open={open} title="Mover origem para outra transportadora" onClose={onClose}>
       <p style={{ color: 'var(--text-muted, #64748b)', marginTop: 0 }}>
-        <strong>{origem?.cidade}</strong> ({canalOrigemLabel(origem)}) · {(origem?.rotas || []).length} rota(s) · {(origem?.cotacoes || []).length} frete(s)
+        <strong>{origem?.cidade}</strong> ({canalOrigemLabel(origem)}) · {contagemOrigem(origem).rotas} rota(s) · {contagemOrigem(origem).cotacoes} frete(s)
         <br />Sai de <strong>{transportadoraAtual?.nome}</strong>. As rotas, fretes, taxas e generalidades vão junto.
       </p>
       <input
@@ -2013,6 +2851,32 @@ function ConfirmarValidacaoModal({ open, transportadora, origem, vinculos, audit
   useEffect(() => {
     if (!open || !origem) {
       setResultadoPreTeste(null);
+      return;
+    }
+    if (origem.modalidadeLotacao) {
+      const totalRotas = Array.isArray(origem.linhas) ? origem.linhas.length : 0;
+      setResultadoPreTeste({
+        status: totalRotas > 0 ? 'aprovada' : 'bloqueada',
+        erros: totalRotas > 0 ? [] : ['A tabela de lotação não possui combinações válidas.'],
+        alertas: [],
+        totais: { rotas: totalRotas, cotacoes: totalRotas },
+        simulacoes: { sucesso: totalRotas > 0 ? 1 : 0, executadas: totalRotas > 0 ? 1 : 0 },
+      });
+      return;
+    }
+    const linhasEmMemoria = (origem.rotas || []).length + (origem.cotacoes || []).length;
+    if (origem.resumoCarregado && !linhasEmMemoria) {
+      const totais = contagemOrigem(origem);
+      const erros = [];
+      if (!totais.rotas) erros.push(`${origem.cidade || 'Origem'}: nenhuma rota cadastrada.`);
+      if (!totais.cotacoes) erros.push(`${origem.cidade || 'Origem'}: nenhuma cotação cadastrada.`);
+      setResultadoPreTeste({
+        status: erros.length ? 'bloqueada' : 'alerta',
+        erros,
+        alertas: erros.length ? [] : ['Conferência feita pelo resumo salvo no banco. Para executar cenários de cálculo, carregue todos os detalhes da transportadora.'],
+        totais: { origens: 1, rotas: totais.rotas, cotacoes: totais.cotacoes, taxas: totais.taxas },
+        simulacoes: { sucesso: 0, executadas: 0, falhas: 0 },
+      });
       return;
     }
     setResultadoPreTeste(testarTransportadoraRapido({
@@ -2084,11 +2948,13 @@ function ConfirmarValidacaoModal({ open, transportadora, origem, vinculos, audit
   return (
     <Modal open={open} title={`Confirmar validação — ${origem?.cidade || ''}`} onClose={onClose}>
       <div className={`hint-box ${resultadoPreTeste?.status === 'bloqueada' ? 'alert-error' : resultadoPreTeste?.status === 'alerta' ? 'alert-warn' : ''}`}>
-        <strong>1. Pré-teste da tabela</strong>
+        <strong>1. {origem?.modalidadeLotacao ? 'Conferência da tabela de lotação' : 'Pré-teste da tabela'}</strong>
         {!resultadoPreTeste ? <p style={{ margin: '8px 0 0' }}>Preparando amostra...</p> : (
           <>
             <p style={{ margin: '8px 0 0' }}>
-              {resultadoPreTeste.status === 'aprovada' ? '✓ Aprovada' : resultadoPreTeste.status === 'alerta' ? '⚠ Aprovada com alertas' : '✕ Bloqueada'} · {resultadoPreTeste.simulacoes.sucesso} de {resultadoPreTeste.simulacoes.executadas} cenário(s) calculado(s) · {resultadoPreTeste.totais.rotas.toLocaleString('pt-BR')} rota(s) · {resultadoPreTeste.totais.cotacoes.toLocaleString('pt-BR')} cotação(ões)
+              {resultadoPreTeste.status === 'aprovada' ? '✓ Aprovada' : resultadoPreTeste.status === 'alerta' ? '⚠ Aprovada com alertas' : '✕ Bloqueada'} · {origem?.modalidadeLotacao
+                ? `${resultadoPreTeste.totais.rotas.toLocaleString('pt-BR')} combinação(ões) válida(s)`
+                : `${resultadoPreTeste.simulacoes.sucesso} de ${resultadoPreTeste.simulacoes.executadas} cenário(s) calculado(s) · ${resultadoPreTeste.totais.rotas.toLocaleString('pt-BR')} rota(s) · ${resultadoPreTeste.totais.cotacoes.toLocaleString('pt-BR')} cotação(ões)`}
             </p>
             {[...(resultadoPreTeste.erros || []), ...(resultadoPreTeste.alertas || [])].length ? (
               <ul style={{ margin: '8px 0 0', paddingLeft: 20 }}>
@@ -2308,6 +3174,77 @@ function CadastroOrigemTab({ transportadoraId, origem, store }) {
         {feedback ? <span style={{ color: '#166534', fontWeight: 600, fontSize: 13 }}>{feedback}</span> : null}
         <button className="btn-primary" onClick={salvar} disabled={!podeEditar || !String(form.cidade || '').trim() || !String(form.codigoCentro || '').trim() || !cnpjPreenchidoValido(form.cnpj)} title={!podeEditar ? 'Apenas Gestão ou Gestor de Auditoria de Fretes podem alterar transportadoras.' : undefined}>Salvar Cadastro</button>
       </div>
+      <TabelaHubOrigem transportadoraId={transportadoraId} origem={origem} store={store} podeEditar={podeEditar} />
+    </div>
+  );
+}
+
+// Tabela HUB: a carga sai deste CD (ex.: Itajaí), mas a transportadora emite
+// o CT-e em outra cidade (ex.: Itupeva) e cobra por esta tabela. A Auditoria
+// calcula esses CT-es por aqui; o % de transferência só entra nas simulações.
+function TabelaHubOrigem({ transportadoraId, origem, store, podeEditar }) {
+  const inicial = () => ({
+    hub: Boolean(origem.hub),
+    cidades: (origem.hubCidadesEmissao || []).join(', '),
+    vigencia: origem.hubVigenciaInicio || '',
+    transferencia: origem.hubCustoTransferenciaPct ? String(origem.hubCustoTransferenciaPct) : '',
+  });
+  const [hubForm, setHubForm] = useState(inicial);
+  const [hubFeedback, setHubFeedback] = useState({ tipo: '', texto: '' });
+  const [salvando, setSalvando] = useState(false);
+  React.useEffect(() => { setHubForm(inicial()); setHubFeedback({ tipo: '', texto: '' }); }, [origem]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const salvarHub = async () => {
+    // Cidades de emissão são opcionais: sem elas a HUB só leva o custo de
+    // transferência pras simulações (CT-e já vem emitido com a cidade do HUB).
+    const cidades = hubForm.cidades.split(/[,;\n]+/).map((item) => item.trim()).filter(Boolean);
+    setSalvando(true);
+    const resultado = await store.salvarHubOrigem(transportadoraId, origem.id, {
+      hub: hubForm.hub,
+      hubCidadesEmissao: cidades,
+      hubVigenciaInicio: hubForm.vigencia,
+      hubCustoTransferenciaPct: Number(String(hubForm.transferencia || '0').replace(',', '.')) || 0,
+    });
+    setSalvando(false);
+    setHubFeedback(resultado?.ok
+      ? { tipo: 'ok', texto: 'Tabela HUB salva no Supabase.' }
+      : { tipo: 'erro', texto: resultado?.erro?.message || 'Erro ao salvar Tabela HUB.' });
+  };
+
+  return (
+    <div className="top-space" style={{ borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
+      <div className="tab-panel-header">
+        <p><strong>Tabela HUB</strong> — a carga sai desta origem, mas a transportadora emite o CT-e em outra cidade e cobra por esta tabela.</p>
+      </div>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, marginBottom: 8 }}>
+        <input type="checkbox" checked={hubForm.hub} disabled={!podeEditar} onChange={(e) => { setHubForm((prev) => ({ ...prev, hub: e.target.checked })); setHubFeedback({ tipo: '', texto: '' }); }} />
+        Esta origem é uma Tabela HUB
+      </label>
+      {hubForm.hub ? (
+        <div className="form-grid three">
+          <div className="field">
+            <label>Cidades de emissão do CT-e (se emitir em outra cidade)</label>
+            <input value={hubForm.cidades} placeholder="Ex.: Itupeva (ou IBGE 3524006)" disabled={!podeEditar} onChange={(e) => { setHubForm((prev) => ({ ...prev, cidades: e.target.value })); setHubFeedback({ tipo: '', texto: '' }); }} />
+          </div>
+          <div className="field">
+            <label>Vale para CT-e emitido a partir de</label>
+            <input type="date" value={hubForm.vigencia} disabled={!podeEditar} onChange={(e) => { setHubForm((prev) => ({ ...prev, vigencia: e.target.value })); setHubFeedback({ tipo: '', texto: '' }); }} />
+          </div>
+          <div className="field">
+            <label>Custo de transferência (% NF)</label>
+            <input value={hubForm.transferencia} placeholder="Ex.: 1" disabled={!podeEditar} onChange={(e) => { setHubForm((prev) => ({ ...prev, transferencia: e.target.value })); setHubFeedback({ tipo: '', texto: '' }); }} />
+          </div>
+        </div>
+      ) : null}
+      {hubForm.hub ? (
+        <div className="mini-feedback info top-space">
+          Auditoria: CT-e emitido nas cidades informadas, no canal desta origem, é calculado por esta tabela (mesmo existindo origem local). Sem cidade informada, a Auditoria segue normal. O custo de transferência não entra na Auditoria, só nas simulações e comparativos.
+        </div>
+      ) : null}
+      <div className="actions-right top-space" style={{ alignItems: 'center', gap: 12 }}>
+        {hubFeedback.texto ? <span style={{ color: hubFeedback.tipo === 'erro' ? '#b91c1c' : '#166534', fontWeight: 600, fontSize: 13 }}>{hubFeedback.texto}</span> : null}
+        <button className="btn-secondary" onClick={salvarHub} disabled={!podeEditar || salvando}>{salvando ? 'Salvando...' : 'Salvar Tabela HUB'}</button>
+      </div>
     </div>
   );
 }
@@ -2315,9 +3252,133 @@ function CadastroOrigemTab({ transportadoraId, origem, store }) {
 // Rótulos de tabela alternativa cadastrados em rotas/cotações desta origem
 // (grupoTabelaAlternativa preenchido). Nulo/vazio = tabela principal, não
 // entra na lista — a lista é só das alternativas existentes.
+function cidadeSemAcento(valor) {
+  return String(valor || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+}
+
+// Origens da mesma transportadora com a mesma cidade (sem acento) e canal: típico
+// de reajuste publicado que não casou com a origem existente ("Goiania" x
+// "Goiânia"). Só pares: com 3+ a unificação é manual. Sugere como destino a
+// origem validada (a anterior) ou, na falta, a com mais fretes.
+function detectarOrigensDuplicadas(origens = []) {
+  const grupos = new Map();
+  origens.forEach((origem) => {
+    const chave = `${cidadeSemAcento(origem.cidade)}__${canalOrigemLabel(origem)}`;
+    if (!grupos.has(chave)) grupos.set(chave, []);
+    grupos.get(chave).push(origem);
+  });
+  const pares = [];
+  grupos.forEach((lista) => {
+    if (lista.length !== 2) return;
+    const [a, b] = lista;
+    const pontuacao = (o) => (o.validado ? 1000000 : 0) + (o.cotacoes || []).length;
+    const [destino, partida] = pontuacao(a) >= pontuacao(b) ? [a, b] : [b, a];
+    pares.push({ destino, partida });
+  });
+  return pares;
+}
+
+function UnificarOrigensModal({ open, pares, transportadora, store, onClose, onConcluido }) {
+  const [inicio, setInicio] = useState('');
+  const [processando, setProcessando] = useState('');
+  const [mensagens, setMensagens] = useState([]);
+
+  useEffect(() => {
+    if (open) { setInicio(''); setProcessando(''); setMensagens([]); }
+  }, [open]);
+
+  if (!open) return null;
+
+  const unificar = async (par) => {
+    if (!inicio) { setMensagens((m) => [...m, 'Informe a data de início da vigência do reajuste.']); return; }
+    const ok = window.confirm(
+      `Unificar "${par.partida.cidade}" em "${par.destino.cidade}"?\n\n`
+      + `• Tabela anterior (fica como principal): ${par.destino.cidade} · ${(par.destino.rotas || []).length} rota(s) · ${(par.destino.cotacoes || []).length} frete(s)\n`
+      + `• Tabela nova (vira "Reajuste ${inicio.split('-').reverse().join('/')}"): ${par.partida.cidade} · ${(par.partida.rotas || []).length} rota(s) · ${(par.partida.cotacoes || []).length} frete(s)\n\n`
+      + 'A origem duplicada é removida depois de mover os dados.'
+    );
+    if (!ok) return;
+    setProcessando(String(par.partida.id));
+    const resultado = await store.converterOrigemEmReajuste(transportadora.id, par.partida.id, par.destino.id, inicio);
+    setProcessando('');
+    setMensagens((m) => [...m, resultado?.ok
+      ? `${par.partida.cidade}: unificada como "${resultado.grupo}"${resultado.origemRemovida ? '' : ' (a origem duplicada não pôde ser removida: apague-a manualmente)'}.`
+      : `${par.partida.cidade}: ${resultado?.erro || 'não foi possível unificar.'}`]);
+    if (resultado?.ok) onConcluido?.();
+  };
+
+  return (
+    <Modal open={open} title="Unificar origens duplicadas (reajuste)" onClose={onClose}>
+      <p style={{ color: 'var(--text-muted, #64748b)', marginTop: 0 }}>
+        Origens com a mesma cidade e canal. A <strong>validada / com mais fretes</strong> é tratada como a tabela anterior (fica como principal) e a outra como a tabela nova do reajuste, que vira tabela alternativa com vigência. Confira os números antes de unificar.
+      </p>
+      <label style={{ display: 'block', marginBottom: 12 }}>Início da vigência do reajuste
+        <input type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} />
+      </label>
+      {pares.map((par) => (
+        <div key={par.partida.id} className="hint-box" style={{ marginBottom: 8, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ fontSize: 13 }}>
+            <div><strong>Anterior (principal):</strong> {par.destino.cidade} · {(par.destino.rotas || []).length} rota(s) · {(par.destino.cotacoes || []).length} frete(s) · {par.destino.validado ? '✓ validada' : 'pendente'}</div>
+            <div><strong>Nova (vira reajuste):</strong> {par.partida.cidade} · {(par.partida.rotas || []).length} rota(s) · {(par.partida.cotacoes || []).length} frete(s) · {par.partida.validado ? '✓ validada' : 'pendente'}</div>
+          </div>
+          <button className="btn-primary" disabled={Boolean(processando)} onClick={() => unificar(par)}>
+            {processando === String(par.partida.id) ? 'Unificando...' : 'Unificar'}
+          </button>
+        </div>
+      ))}
+      {!pares.length ? <div className="mini-feedback info">Nenhuma origem duplicada encontrada.</div> : null}
+      {mensagens.map((texto, indice) => <div key={indice} className="mini-feedback info top-space">{texto}</div>)}
+      <div className="actions-right gap-row top-space">
+        <button className="btn-secondary" onClick={onClose} disabled={Boolean(processando)}>Fechar</button>
+      </div>
+    </Modal>
+  );
+}
+
+function formatarDataVigencia(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
+}
+
+// Janela de vigência da tabela alternativa em edição. Preenchida = a tabela só
+// vale pra CT-es emitidos nessa janela (ex.: reajuste que entra em 01/10; a
+// principal segue valendo para os CT-es anteriores). Vazia = alternativa comum.
+function VigenciaTabelaAlternativa({ vigencia, onSalvar }) {
+  const [inicio, setInicio] = useState(vigencia?.inicio || '');
+  const [fim, setFim] = useState(vigencia?.fim || '');
+  const [salvando, setSalvando] = useState(false);
+  const [mensagem, setMensagem] = useState('');
+  const alterado = inicio !== (vigencia?.inicio || '') || fim !== (vigencia?.fim || '');
+
+  const salvar = async () => {
+    setSalvando(true);
+    setMensagem('');
+    const resultado = await onSalvar({ inicio, fim });
+    setSalvando(false);
+    setMensagem(resultado?.ok ? 'Vigência salva.' : (resultado?.erro?.message || 'Não foi possível salvar a vigência.'));
+  };
+
+  return (
+    <div style={{ width: '100%', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+      <strong style={{ fontSize: 12, color: '#64748b' }}>Vigência (reajuste):</strong>
+      <label style={{ fontSize: 12 }}>Início <input type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} /></label>
+      <label style={{ fontSize: 12 }}>Fim <input type="date" value={fim} onChange={(e) => setFim(e.target.value)} /></label>
+      <button className="btn-secondary" onClick={salvar} disabled={salvando || !alterado}>{salvando ? 'Salvando…' : 'Salvar vigência'}</button>
+      {mensagem ? <span style={{ fontSize: 12, color: '#64748b' }}>{mensagem}</span> : null}
+      <span style={{ width: '100%', fontSize: 12, color: '#64748b' }}>
+        Na Auditoria, CT-e emitido a partir do início usa esta tabela no lugar da principal; antes do início continua pela principal. Deixe em branco para uma alternativa comum (OTR, rodas).
+      </span>
+    </div>
+  );
+}
+
 function gruposAlternativosDaOrigem(origem) {
   const grupos = new Set();
   [...(origem?.rotas || []), ...(origem?.cotacoes || [])].forEach((item) => {
+    if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
+  });
+  (origem?.gruposAlternativos || []).forEach((grupo) => grupos.add(String(grupo)));
+  (origem?.generalidadesAlternativas || []).forEach((item) => {
     if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
   });
   return Array.from(grupos).sort((a, b) => a.localeCompare(b));
@@ -2336,6 +3397,7 @@ function contarTabelasAlternativasOrigem(origem) {
   (origem?.generalidadesAlternativas || []).forEach((item) => {
     if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
   });
+  (origem?.gruposAlternativos || []).forEach((grupo) => grupos.add(String(grupo)));
   return grupos.size;
 }
 
@@ -2352,6 +3414,20 @@ function transportadoraTemTabelaAlternativa(transportadora) {
 function BadgeTabelaAlternativa({ origem, style }) {
   if (!origemTemTabelaAlternativa(origem)) return null;
   const qtd = contarTabelasAlternativasOrigem(origem);
+  // Reajuste com vigência: mostra "desde dd/mm/aaaa" (a vigência mais recente).
+  const inicios = Object.values(origem?.vigenciasAlternativas || {}).map((v) => v?.inicio).filter(Boolean).sort();
+  if (inicios.length) {
+    const maisRecente = inicios[inicios.length - 1];
+    return (
+      <span
+        className="status-pill dark"
+        title={`Tabela de reajuste com vigência: CT-e emitido a partir de ${formatarDataVigencia(maisRecente)} usa a tabela alternativa; antes disso, a principal.`}
+        style={{ fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: '#fef3c7', color: '#92400e', ...style }}
+      >
+        🔀 Reajuste desde {formatarDataVigencia(maisRecente)}{qtd > 1 ? ` (+${qtd - 1} alt.)` : ''}
+      </span>
+    );
+  }
   return (
     <span
       className="status-pill dark"
@@ -2418,10 +3494,12 @@ function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
     { name: 'ibgeDestino', label: 'IBGE Destino' }, { name: 'tda', label: 'TDA (R$)' }, { name: 'trt', label: 'TRT (R$)' }, { name: 'suframa', label: 'SUFRAMA (R$)' }, { name: 'outras', label: 'Outras (R$)' }, { name: 'gris', label: 'GRIS (%)' }, { name: 'grisMinimo', label: 'GRIS Mínimo (R$)' }, { name: 'adVal', label: 'Ad Valorem (%)' }, { name: 'adValMinimo', label: 'Ad Valorem Mínimo (R$)' },
   ];
 
+  // Origem carregada sozinha (Carregar tudo) já libera a edição, sem baixar a transportadora inteira.
+  const origemCarregada = Boolean(transportadora.detalheCarregado || origem.detalheCarregado);
   return (
     <div className="page-shell">
       <button className="back-link" onClick={onBack}>← {transportadora.nome}</button>
-      <div className="page-top between align-start"><div><h1 className="detail-title">{origem.cidade} —</h1><div className="detail-subtitle">{transportadora.nome} · <strong>{canalOrigemLabel(origem)}</strong> · {origem.rotas.length} rota(s){gruposExistentes.length ? <> · <span className="status-pill dark" title="Tabelas alternativas cadastradas nesta origem">{gruposExistentes.length} tabela(s) alternativa(s)</span></> : null}</div></div><div className="toolbar-wrap"><button className="btn-secondary" onClick={() => setInconsistenciasOpen(true)}>Ver inconsistências</button><button className="btn-secondary" onClick={() => gerarArquivosVerum(transportadora, origem)}>Gerar arquivo Verum</button><button className="btn-secondary" onClick={() => setChamadoAmdOpen(true)} title="Abrir chamado de ajuste de tabela na Central de Solicitações (AMD)">🎫 Abrir chamado AMD</button><span className="status-pill dark">{origem.status}</span></div></div>
+      <div className="page-top between align-start"><div><h1 className="detail-title">{origem.cidade} —</h1><div className="detail-subtitle">{transportadora.nome} · <strong>{canalOrigemLabel(origem)}</strong> · {contagemOrigem(origem).rotas.toLocaleString('pt-BR')} rota(s) · {contagemOrigem(origem).cotacoes.toLocaleString('pt-BR')} frete(s){gruposExistentes.length ? <> · <span className="status-pill dark" title="Tabelas alternativas cadastradas nesta origem">{gruposExistentes.length} tabela(s) alternativa(s)</span></> : null}</div></div><div className="toolbar-wrap"><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => setInconsistenciasOpen(true)}>Ver inconsistências</button><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => gerarArquivosVerum(transportadora, origem)}>Gerar arquivo Verum</button><button className="btn-secondary" onClick={() => setChamadoAmdOpen(true)} title="Abrir chamado de ajuste de tabela na Central de Solicitações (AMD)">🎫 Abrir chamado AMD</button><span className="status-pill dark">{origem.status}</span></div></div>
       {feedbackChamado ? <div className="mini-feedback success top-space">{feedbackChamado}</div> : null}
       <div className="tabs-row"><TabButton active={aba === 'cadastro'} onClick={() => setAba('cadastro')}>Cadastro</TabButton><TabButton active={aba === 'canal'} onClick={() => setAba('canal')}>Canal</TabButton><TabButton active={aba === 'generalidades'} onClick={() => setAba('generalidades')}>Generalidades</TabButton><TabButton active={aba === 'rotas'} onClick={() => setAba('rotas')}>Rotas</TabButton><TabButton active={aba === 'cotacoes'} onClick={() => setAba('cotacoes')}>Cotações</TabButton><TabButton active={aba === 'taxas'} onClick={() => setAba('taxas')}>Taxas Especiais</TabButton></div>
       {(aba === 'rotas' || aba === 'cotacoes' || aba === 'generalidades' || aba === 'taxas') ? (
@@ -2429,7 +3507,9 @@ function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
           <strong style={{ fontSize: 12, color: '#64748b' }}>Tabela em edição:</strong>
           <button className={grupoAtivo === null ? 'tab-btn active' : 'tab-btn'} onClick={() => setGrupoAtivo(null)}>Tabela principal</button>
           {gruposExistentes.map((grupo) => (
-            <button key={grupo} className={grupoAtivo === grupo ? 'tab-btn active' : 'tab-btn'} onClick={() => setGrupoAtivo(grupo)}>{grupo}</button>
+            <button key={grupo} className={grupoAtivo === grupo ? 'tab-btn active' : 'tab-btn'} onClick={() => setGrupoAtivo(grupo)}>
+              {grupo}{origem.vigenciasAlternativas?.[grupo]?.inicio ? ` · desde ${formatarDataVigencia(origem.vigenciasAlternativas[grupo].inicio)}` : ''}
+            </button>
           ))}
           <input
             type="text"
@@ -2451,6 +3531,13 @@ function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
               Excluir esta tabela alternativa
             </button>
           ) : null}
+          {grupoAtivo ? (
+            <VigenciaTabelaAlternativa
+              key={`${origem.id}::${grupoAtivo}`}
+              vigencia={origem.vigenciasAlternativas?.[grupoAtivo]}
+              onSalvar={(vigencia) => store.salvarVigenciaTabelaAlternativa(transportadora.id, origem.id, grupoAtivo, vigencia)}
+            />
+          ) : null}
           <span style={{ width: '100%', fontSize: 12, color: '#64748b' }}>
             Rotas, cotações, generalidades e taxas especiais cadastradas aqui valem só pra esta origem e só pra esta tabela ({grupoAtivo || 'principal'}). Generalidades e taxas especiais sem cadastro próprio na tabela alternativa usam as da tabela principal. Sem nenhuma alternativa cadastrada, o comportamento é idêntico ao de sempre.
           </span>
@@ -2459,9 +3546,20 @@ function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
       {aba === 'cadastro' && <CadastroOrigemTab transportadoraId={transportadora.id} origem={origem} store={store} />}
       {aba === 'canal' && <CanalTab transportadoraId={transportadora.id} origem={origem} store={store} />}
       {aba === 'generalidades' && <GeneralidadesTab transportadoraId={transportadora.id} origem={origem} store={store} grupoTabelaAlternativa={grupoAtivo} />}
-      {aba === 'rotas' && <CrudTab title="Rota" secao="rotas" tipoImportacao="rotas" origem={origem} transportadora={transportadora} store={store} columns={rotasColumns} fields={rotasFields} grupoTabelaAlternativa={grupoAtivo} hint={<>Use <strong>Baixar Modelo</strong> para subir rotas no padrão do seu arquivo real. Também há <strong>Exportar</strong> e <strong>Excluir Tudo</strong>.</>} />}
-      {aba === 'cotacoes' && <CrudTab title="Cotação" secao="cotacoes" tipoImportacao="cotacoes" origem={origem} transportadora={transportadora} store={store} columns={cotacoesColumns} fields={cotacoesFields} grupoTabelaAlternativa={grupoAtivo} hint={<>Fretes/cotações aceitam importação no modelo com <strong>Rota do frete</strong>, pesos, excesso, taxa aplicada e percentual.</>} />}
-      {aba === 'taxas' && <TaxasEspeciaisTab origem={origem} transportadora={transportadora} store={store} grupoTabelaAlternativa={grupoAtivo} />}
+      {!origemCarregada && origem.resumoCarregado && (aba === 'rotas' || aba === 'cotacoes' || aba === 'taxas') && (
+        <TabelaPaginadaServidor
+          title={aba === 'rotas' ? 'Rota' : aba === 'cotacoes' ? 'Frete' : 'Taxa especial'}
+          secao={aba}
+          origem={origem}
+          grupo={grupoAtivo}
+          columns={aba === 'rotas' ? rotasColumns : aba === 'cotacoes' ? cotacoesColumns : taxasColumns}
+          total={aba === 'rotas' ? contagemOrigem(origem).rotas : aba === 'cotacoes' ? contagemOrigem(origem).cotacoes : contagemOrigem(origem).taxas}
+          onCarregarTudo={() => store.carregarOrigemCompleta?.(transportadora.id, origem.id)}
+        />
+      )}
+      {aba === 'rotas' && (origemCarregada || !origem.resumoCarregado) && <CrudTab title="Rota" secao="rotas" tipoImportacao="rotas" origem={origem} transportadora={transportadora} store={store} columns={rotasColumns} fields={rotasFields} grupoTabelaAlternativa={grupoAtivo} hint={<>Use <strong>Baixar Modelo</strong> para subir rotas no padrão do seu arquivo real. Também há <strong>Exportar</strong> e <strong>Excluir Tudo</strong>.</>} />}
+      {aba === 'cotacoes' && (origemCarregada || !origem.resumoCarregado) && <CrudTab title="Cotação" secao="cotacoes" tipoImportacao="cotacoes" origem={origem} transportadora={transportadora} store={store} columns={cotacoesColumns} fields={cotacoesFields} grupoTabelaAlternativa={grupoAtivo} hint={<>Fretes/cotações aceitam importação no modelo com <strong>Rota do frete</strong>, pesos, excesso, taxa aplicada e percentual.</>} />}
+      {aba === 'taxas' && (origemCarregada || !origem.resumoCarregado) && <TaxasEspeciaisTab origem={origem} transportadora={transportadora} store={store} grupoTabelaAlternativa={grupoAtivo} />}
       <InconsistenciasModal open={inconsistenciasOpen} title="Inconsistências da origem" transportadora={transportadora} origem={origem} onClose={() => setInconsistenciasOpen(false)} />
       <ModalChamadoAmdTabela
         open={chamadoAmdOpen}

@@ -12,8 +12,10 @@ function normalizarTaxasExtras(raw) {
       min: Number(te.min) || 0,
       valorPorPeso: Number(te.valorPorPeso ?? te.valor_por_peso) || 0,
       pesoBase: Number(te.pesoBase ?? te.peso_base ?? te.baseKg ?? te.base_kg) || 0,
+      valorKg: Number(te.valorKg ?? te.valor_kg) || 0,
+      franquiaKg: Number(te.franquiaKg ?? te.franquia_kg) || 0,
     }))
-    .filter((te) => te.pct > 0 || te.valor > 0 || te.valorPorPeso > 0);
+    .filter((te) => te.pct > 0 || te.valor > 0 || te.valorPorPeso > 0 || te.valorKg > 0);
 }
 
 function upper(value) {
@@ -204,7 +206,66 @@ export function labelTabelaNegociacaoSimulador(tabela = {}) {
   // Só marca o tipo quando não é o caso comum (negociação padrão) — o rótulo
   // ficava comprido demais repetindo "NEGOCIACAO" em toda tabela em rodada.
   const tag = tipo === 'REAJUSTE_TABELA_EXISTENTE' ? 'REAJUSTE ' : tipo === 'TABELA_LOTACAO' ? 'LOTACAO ' : '';
-  return `${nome}${origem ? ` — ${origem}` : ''} (${tag}R${rodada})`;
+  // Variante (ex.: "Agrícola", "Normal") entra no rótulo: o simulador localiza
+  // a negociação pelo rótulo, então duas tabelas da mesma transportadora+origem
+  // (principal + alternativa) precisam de rótulos distintos — senão ele pegava
+  // sempre a primeira encontrada.
+  const variante = texto(tabela.variante_tabela || tabela.varianteTabela);
+  const ehAlternativa = Boolean(texto(tabela.tabela_alternativa_de || tabela.tabelaAlternativaDe));
+  // Sem rótulo, mas com outra tabela igual na lista: marcarDesambiguacao…
+  // grava a data de criação em rotulo_desambiguacao para separar as duas.
+  const desambiguacao = texto(tabela.rotulo_desambiguacao);
+  const sufixoVariante = variante
+    ? ` · ${variante}`
+    : `${ehAlternativa ? ' · Alternativa' : ''}${desambiguacao ? ` · ${desambiguacao}` : ''}`;
+  return `${nome}${origem ? ` — ${origem}` : ''}${sufixoVariante} (${tag}R${rodada})`;
+}
+
+function rotuloCriacaoNegociacao(tabela = {}) {
+  const data = new Date(tabela.criado_em || tabela.criadoEm || '');
+  if (Number.isNaN(data.getTime())) return `id ${String(tabela.id || '').slice(0, 6)}`;
+  return `criada ${data.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
+}
+
+// Quando duas negociações geram o mesmo rótulo no simulador (mesma
+// transportadora+origem+rodada, sem variante definida), o simulador não sabe
+// qual escolher — ele localiza a tabela pelo rótulo. Marca essas tabelas com a
+// data de criação (rotulo_desambiguacao) para que cada uma tenha rótulo único.
+// Tabelas sem colisão ficam sem marca (rótulo inalterado).
+export function marcarDesambiguacaoNegociacoesSimulador(tabelas = []) {
+  const lista = Array.isArray(tabelas) ? tabelas : [];
+  const semMarca = (tabela) => labelTabelaNegociacaoSimulador({ ...tabela, rotulo_desambiguacao: '' });
+  const grupos = new Map();
+  lista.forEach((tabela) => {
+    if (!tabela) return;
+    const chave = semMarca(tabela);
+    grupos.set(chave, (grupos.get(chave) || 0) + 1);
+  });
+
+  const desejado = new Map();
+  lista.forEach((tabela) => {
+    if (!tabela || texto(tabela.variante_tabela || tabela.varianteTabela)) return;
+    if ((grupos.get(semMarca(tabela)) || 0) > 1) desejado.set(tabela, rotuloCriacaoNegociacao(tabela));
+  });
+  // Criadas no mesmo minuto: completa com o início do id.
+  const contagem = new Map();
+  desejado.forEach((rotulo, tabela) => {
+    const chave = `${semMarca(tabela)}|${rotulo}`;
+    contagem.set(chave, (contagem.get(chave) || 0) + 1);
+  });
+  desejado.forEach((rotulo, tabela) => {
+    if (contagem.get(`${semMarca(tabela)}|${rotulo}`) > 1) desejado.set(tabela, `${rotulo} · id ${String(tabela.id || '').slice(0, 6)}`);
+  });
+
+  let mudou = false;
+  const saida = lista.map((tabela) => {
+    if (!tabela) return tabela;
+    const alvo = desejado.get(tabela) || '';
+    if (texto(tabela.rotulo_desambiguacao) === alvo) return tabela;
+    mudou = true;
+    return { ...tabela, rotulo_desambiguacao: alvo };
+  });
+  return mudou ? saida : lista;
 }
 
 function montarGeneralidades(generalidades = {}) {
@@ -324,8 +385,9 @@ function normalizarOrigemItem(item = {}, tabela = {}) {
   const dados = parseDadosOriginais(item.dados_originais);
   const contexto = getContextoOrigemTabela(tabela);
   const cidade = contexto.cidadeOrigem || texto(item.cidade_origem || item.origem || dados.origem || dados.cidadeOrigem);
-  const uf = contexto.ufOrigem || upper(item.uf_origem || item.ufOrigem || dados.ufOrigem || dados.uf_origem);
   const ibge = contexto.ibgeOrigem || pareceIbge(item.ibge_origem || item.ibgeOrigem || dados.ibgeOrigem || dados.ibge_origem);
+  // Negociacao sem UF de origem cadastrada (ex.: Verum so traz IBGE): deduz a UF do IBGE.
+  const uf = contexto.ufOrigem || upper(item.uf_origem || item.ufOrigem || dados.ufOrigem || dados.uf_origem) || ufPorIbge(ibge);
 
   return {
     cidadeOrigem: cidade,
@@ -511,7 +573,9 @@ function adicionarRotaECotacao({ origensMap, tabela, item, rota, generalidades, 
   };
   const origem = adicionarOrigem(origensMap, tabela, origemInfo, generalidades, taxas);
 
-  const rotaKey = [rota.ibgeDestino, rota.nomeRota].join('|');
+  // A faixa de CEP entra na chave: o mesmo IBGE pode ter várias faixas de CEP
+  // (comum no B2C) e cada uma precisa virar uma linha própria na rota/Verum.
+  const rotaKey = [rota.ibgeDestino, rota.nomeRota, rota.cepInicial || '', rota.cepFinal || ''].join('|');
   if (!origem.__rotaKeysVistas.has(rotaKey)) {
     origem.__rotaKeysVistas.add(rotaKey);
     origem.rotas.push({

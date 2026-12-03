@@ -1,4 +1,5 @@
 ﻿import { getSupabaseClient, getSupabaseInfo, isSupabaseConfigured } from '../lib/supabaseClient';
+import { resolverAguardandoNovaFatura } from './baixaEntregaService';
 import { normalizarTexto, normalizarTipoTabela } from '../utils/lotacaoTables';
 import { filtrarCpComercialCte } from './cteBasePolicy';
 
@@ -251,7 +252,12 @@ function rotaParaDb(linha = {}, tabelaId) {
     diferenca_antt: linha.diferencaAntt ?? null,
     valor: linha.valor ?? null,
     valor_fonte: linha.valorFonte || '',
-    raw: linha.raw || {},
+    // eixos (5/6) e observacao ficam no raw: sem migration
+    raw: {
+      ...(linha.raw || {}),
+      ...(Number(linha.eixos) === 5 || Number(linha.eixos) === 6 ? { eixos: Number(linha.eixos) } : {}),
+      ...(linha.obs ? { obs: String(linha.obs).slice(0, 500) } : {}),
+    },
   };
 }
 
@@ -277,11 +283,14 @@ function dbParaRota(row = {}) {
     valor: row.valor === null || row.valor === undefined ? null : Number(row.valor),
     valorFonte: row.valor_fonte || '',
     chave: row.chave || '',
+    eixos: Number(row.raw?.eixos) === 6 ? 6 : Number(row.raw?.eixos) === 5 ? 5 : null,
+    obs: row.raw?.obs || '',
     raw: row.raw || {},
   };
 }
 
 function dbParaTabela(row = {}, linhas = []) {
+  const governanca = row.fontes_valor?.__governanca || {};
   return {
     id: row.id,
     nome: row.nome || '',
@@ -298,6 +307,9 @@ function dbParaTabela(row = {}, linhas = []) {
     abasImportadas: Array.isArray(row.abas_importadas) ? row.abas_importadas : [],
     abasIgnoradas: Array.isArray(row.abas_ignoradas) ? row.abas_ignoradas : [],
     fontesValor: row.fontes_valor || {},
+    validado: Boolean(governanca.validado),
+    validadoEm: governanca.validado_em || '',
+    validadoPor: governanca.validado_por || '',
     resumoFontesValor: row.resumo_fontes_valor || '',
     vigenciaInicio: row.vigencia_inicio || '',
     vigenciaFim: row.vigencia_fim || '',
@@ -342,7 +354,128 @@ export async function carregarTabelasLotacaoSupabase() {
     rotasPorTabela.set(row.tabela_id, atual);
   });
   const tabelas = tabelasDb.map((row) => dbParaTabela(row, rotasPorTabela.get(row.id) || []));
-  return { fonte: 'supabase', tabelas };
+  return { fonte: 'supabase', tabelas: await aplicarAnttDaRegra(tabelas) };
+}
+
+// A ANTT nao e mais importada: sai da regra cadastrada em Gestao de tabelas
+// lotacao (KM x CCD + CC). Qualquer ANTT antiga importada e ignorada.
+async function aplicarAnttDaRegra(tabelas) {
+  try {
+    const [{ carregarContextoAntt }, { substituirAnttPorRegra }] = await Promise.all([
+      import('./lotacaoCotacaoReferenciasService'),
+      import('../utils/lotacaoAnttRegra'),
+    ]);
+    return substituirAnttPorRegra(tabelas, await carregarContextoAntt());
+  } catch (error) {
+    console.warn('ANTT por regra indisponivel:', error);
+    return tabelas;
+  }
+}
+
+export async function marcarTabelaLotacaoValidadaSupabase(tabelaId, validado, usuarioNome = '') {
+  const supabase = ensureClient();
+  const { data, error: leituraError } = await supabase
+    .from('lotacao_tabelas')
+    .select('fontes_valor')
+    .eq('id', tabelaId)
+    .maybeSingle();
+  if (leituraError) throw new Error(detalheErroSupabase(leituraError));
+  if (!data) throw new Error('Tabela de lotação não encontrada.');
+
+  const fontesValor = data.fontes_valor && typeof data.fontes_valor === 'object' ? data.fontes_valor : {};
+  const governanca = validado
+    ? { validado: true, validado_em: new Date().toISOString(), validado_por: String(usuarioNome || 'Não identificado') }
+    : { validado: false, validado_em: null, validado_por: null };
+  const { error } = await supabase
+    .from('lotacao_tabelas')
+    .update({ fontes_valor: { ...fontesValor, __governanca: governanca }, updated_at: new Date().toISOString() })
+    .eq('id', tabelaId);
+  if (error) throw new Error(detalheErroSupabase(error));
+  return governanca;
+}
+
+// Consulta direcionada para a tela de Transportadoras. Mantemos Lotacao como
+// dona das rotas, mas permitimos que o cadastro da transportadora seja o ponto
+// de entrada da tabela, sem inventar uma origem para representar a lotacao.
+export async function carregarTabelasLotacaoTransportadoraSupabase(nomeTransportadora) {
+  const supabase = ensureClient();
+  const nomeNormalizado = normalizarTexto(nomeTransportadora || '');
+  if (!nomeNormalizado) return { fonte: 'supabase', tabelas: [] };
+
+  const tabelasDb = await fetchAllRows(
+    supabase,
+    'lotacao_tabelas',
+    'created_at',
+    false,
+    (query) => query.eq('tipo', 'TRANSPORTADORA').eq('nome_normalizado', nomeNormalizado)
+  );
+  if (!tabelasDb.length) return { fonte: 'supabase', tabelas: [] };
+
+  const tabelaIds = tabelasDb.map((item) => item.id);
+  const rotasDb = await fetchAllRows(
+    supabase,
+    'lotacao_rotas',
+    'created_at',
+    true,
+    (query) => query.in('tabela_id', tabelaIds)
+  );
+  const rotasPorTabela = new Map();
+  rotasDb.forEach((row) => {
+    const atual = rotasPorTabela.get(row.tabela_id) || [];
+    atual.push(dbParaRota(row));
+    rotasPorTabela.set(row.tabela_id, atual);
+  });
+
+  return {
+    fonte: 'supabase',
+    tabelas: tabelasDb.map((row) => dbParaTabela(row, rotasPorTabela.get(row.id) || [])),
+  };
+}
+
+export async function listarTabelasLotacaoTransportadorasSupabase() {
+  const supabase = ensureClient();
+  const tabelasDb = await fetchAllRows(
+    supabase,
+    'lotacao_tabelas',
+    'nome',
+    true,
+    (query) => query.eq('tipo', 'TRANSPORTADORA')
+  );
+  return tabelasDb.map((row) => dbParaTabela(row, []));
+}
+
+// O cadastro historico de lotacao identifica a transportadora pelo nome da
+// tabela. Vincular preserva o ID e todas as rotas; apenas adota o nome oficial
+// do cadastro de Transportadoras, tornando as duas telas uma unica fonte.
+export async function vincularTabelaLotacaoTransportadoraSupabase(tabelaId, nomeTransportadora) {
+  const supabase = ensureClient();
+  const nome = String(nomeTransportadora || '').trim();
+  const nomeNormalizado = normalizarTexto(nome);
+  if (!tabelaId || !nomeNormalizado) throw new Error('Selecione uma tabela e uma transportadora válidas.');
+
+  const tipoNomeKey = `TRANSPORTADORA|${nomeNormalizado}`;
+  const { data: conflito, error: conflitoError } = await supabase
+    .from('lotacao_tabelas')
+    .select('id,nome')
+    .eq('tipo_nome_key', tipoNomeKey)
+    .neq('id', tabelaId)
+    .maybeSingle();
+  if (conflitoError) throw new Error(detalheErroSupabase(conflitoError));
+  if (conflito?.id) {
+    throw new Error(`Já existe uma tabela de lotação vinculada a ${nome}: ${conflito.nome}.`);
+  }
+
+  const { error } = await supabase
+    .from('lotacao_tabelas')
+    .update({
+      nome,
+      nome_normalizado: nomeNormalizado,
+      tipo_nome_key: tipoNomeKey,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', tabelaId);
+  if (error) throw new Error(detalheErroSupabase(error));
+  return { ok: true, tabelaId, nome };
 }
 
 export async function salvarTabelaLotacaoSupabase(tabela) {
@@ -368,6 +501,52 @@ export async function salvarTabelaLotacaoSupabase(tabela) {
     if (error) throw new Error(detalheErroSupabase(error));
   }
   return { ok: true, modo: 'supabase', tabelaId: tabela.id, rotas: rotas.length };
+}
+
+// ---- Manutencao rota a rota (aba Gestao) ---------------------------------
+async function recontarTabelaLotacao(supabase, tabelaId) {
+  const { count, error } = await supabase.from('lotacao_rotas').select('id', { count: 'exact', head: true }).eq('tabela_id', tabelaId);
+  if (error) return;
+  await supabase.from('lotacao_tabelas').update({ total_linhas: count || 0, updated_at: new Date().toISOString() }).eq('id', tabelaId);
+}
+
+export async function atualizarRotaLotacaoSupabase(tabelaId, linha) {
+  const supabase = ensureClient();
+  const { id, tabela_id: _t, ...campos } = rotaParaDb(linha, tabelaId);
+  const { error } = await supabase.from('lotacao_rotas').update(campos).eq('id', id);
+  if (error) throw new Error(detalheErroSupabase(error));
+  await supabase.from('lotacao_tabelas').update({ updated_at: new Date().toISOString() }).eq('id', tabelaId);
+  return { ok: true };
+}
+
+export async function inserirRotasLotacaoSupabase(tabelaId, linhas = []) {
+  const supabase = ensureClient();
+  const rotas = linhas.map((linha) => rotaParaDb(linha, tabelaId));
+  for (let index = 0; index < rotas.length; index += INSERT_CHUNK_SIZE) {
+    const { error } = await supabase.from('lotacao_rotas').insert(rotas.slice(index, index + INSERT_CHUNK_SIZE));
+    if (error) throw new Error(detalheErroSupabase(error));
+  }
+  await recontarTabelaLotacao(supabase, tabelaId);
+  return { ok: true, rotas: rotas.length };
+}
+
+export async function removerRotaLotacaoSupabase(tabelaId, rotaId) {
+  const supabase = ensureClient();
+  const { error } = await supabase.from('lotacao_rotas').delete().eq('id', rotaId);
+  if (error) throw new Error(detalheErroSupabase(error));
+  await recontarTabelaLotacao(supabase, tabelaId);
+  return { ok: true };
+}
+
+export async function atualizarVigenciaTabelaLotacaoSupabase(tabelaId, { vigenciaInicio, vigenciaFim }) {
+  const supabase = ensureClient();
+  const { error } = await supabase.from('lotacao_tabelas').update({
+    vigencia_inicio: vigenciaInicio || null,
+    vigencia_fim: vigenciaFim || null,
+    updated_at: new Date().toISOString(),
+  }).eq('id', tabelaId);
+  if (error) throw new Error(detalheErroSupabase(error));
+  return { ok: true };
 }
 
 export async function removerTabelaLotacaoSupabase(tabelaId) {
@@ -1175,6 +1354,22 @@ export async function salvarLancamentoAuditoriaSupabase(lancamento) {
   return { ok: true };
 }
 
+export async function removerLancamentoAuditoriaSupabase(lancamentoId) {
+  if (!isSupabaseConfigured()) return { ok: false };
+  const supabase = ensureClient();
+  const { error } = await supabase.from('lotacao_lancamentos').delete().eq('id', String(lancamentoId));
+  if (error) throw new Error(detalheErroSupabase(error));
+  return { ok: true };
+}
+
+export async function removerSolicitacaoPagamentoSupabase(solicitacaoId) {
+  if (!isSupabaseConfigured()) return { ok: false };
+  const supabase = ensureClient();
+  const { error } = await supabase.from('lotacao_solicitacoes').delete().eq('id', String(solicitacaoId));
+  if (error) throw new Error(detalheErroSupabase(error));
+  return { ok: true };
+}
+
 // ============================================================
 // SOLICITAÃ‡Ã•ES DE PAGAMENTO â€” Supabase
 // ============================================================
@@ -1603,13 +1798,24 @@ export async function buscarFaturaExistenteSupabase({ numeroFatura, serieFatura,
 export async function carregarDetalhesFaturaSupabase(faturaId) {
   if (!isSupabaseConfigured()) return [];
   const supabase = ensureClient();
-  const { data, error } = await supabase
-    .from('fatura_detalhes')
-    .select('*')
-    .eq('fatura_id', faturaId)
-    .order('numero_cte');
-  if (error) throw new Error(detalheErroSupabase(error));
-  return data || [];
+  // O PostgREST devolve no maximo 1000 linhas por consulta: pagina ate acabar para
+  // a fatura inteira ser considerada (faturas grandes tem mais de 1000 CT-es).
+  // `id` desempata a ordenacao para a paginacao nao repetir/pular linhas.
+  const PAGINA = 1000;
+  const todos = [];
+  for (let inicio = 0; ; inicio += PAGINA) {
+    const { data, error } = await supabase
+      .from('fatura_detalhes')
+      .select('*')
+      .eq('fatura_id', faturaId)
+      .order('numero_cte')
+      .order('id')
+      .range(inicio, inicio + PAGINA - 1);
+    if (error) throw new Error(detalheErroSupabase(error));
+    todos.push(...(data || []));
+    if ((data || []).length < PAGINA) break;
+  }
+  return todos;
 }
 
 // ============================================================
@@ -1765,7 +1971,9 @@ export async function salvarDetalhesFaturaSupabase(detalhes) {
   const CHUNK = 200;
   for (let i = 0; i < detalhes.length; i += CHUNK) {
     let chunk = detalhes.slice(i, i + CHUNK);
-    for (let tentativa = 0; tentativa < 8; tentativa += 1) {
+    // A linha da tela pode trazer campos calculados que nao sao colunas (origem do valor, saldo...): remove um a um
+    // ate o banco aceitar. Com limite de 8 a correcao manual deixava de ser gravada (mais de 8 campos extras).
+    for (let tentativa = 0; tentativa < 40; tentativa += 1) {
       const { error } = await supabase.from('fatura_detalhes').upsert(chunk, { onConflict: 'id' });
       if (!error) break;
       const msg = String(error.message || '');
@@ -1776,9 +1984,12 @@ export async function salvarDetalhesFaturaSupabase(detalhes) {
         delete copy[coluna];
         return copy;
       });
-      if (tentativa === 7) throw new Error(detalheErroSupabase(error));
+      if (tentativa === 39) throw new Error(detalheErroSupabase(error));
     }
   }
+  // CT-e que voltou a ter fatura deixa de "aguardar nova fatura" (melhor esforco).
+  const chavesComFatura = detalhes.map((d) => String(d.chave_cte || '').replace(/\D/g, '')).filter(Boolean);
+  if (chavesComFatura.length) resolverAguardandoNovaFatura(chavesComFatura).catch(() => {});
   return { ok: true };
 }
 

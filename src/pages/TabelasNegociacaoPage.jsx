@@ -1,3 +1,4 @@
+import { LaudoGerencialReajuste } from '../components/laudos/LaudoGerencialReajuste';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
@@ -51,13 +52,16 @@ import {
   buscarCnpjTransportadoraCadastro,
   listarTransportadorasCadastro,
   buscarTabelasPrincipaisDisponiveis,
+  montarTransportadoraVerumDaNegociacao,
 } from '../services/tabelasNegociacaoService';
+import { gerarArquivosVerum } from '../utils/importacao';
 import { cnpjPreenchidoValido, formatarCnpj, normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
 import { LaudoNegociacaoTemplate, LaudoRodadasNegociacaoTemplate } from '../components/laudos';
 import LaudoTransportadoraConsolidadoTemplate from '../components/laudos/LaudoTransportadoraConsolidadoTemplate';
 import LaudoEmailAcoes from '../components/laudos/LaudoEmailAcoes';
+import CampoOrigemMunicipio from '../components/CampoOrigemMunicipio';
 import { laudoConsolidadoPorAudience, LAUDO_AUDIENCE, montarExcelAjusteRotaFaixaConsolidado } from '../utils/laudoTransportadoraConsolidado';
-import { montarLaudosNegociacao } from '../utils/laudosNegociacaoHtml';
+import { montarLaudosNegociacao, recuperarLaudoNegociacao } from '../utils/laudosNegociacaoHtml';
 import { montarLaudosRodadasNegociacao } from '../utils/laudosRodadasNegociacaoHtml';
 import {
   baixarLaudoRodadasEmail,
@@ -73,6 +77,7 @@ import {
 } from '../utils/laudoRodadasExport';
 import { carregarSessao } from '../utils/authLocal';
 import { podePublicarOficial, usuarioEhGestor, enriquecerTabelaGestao, getEstadoSimulacaoNegociacao } from '../utils/tabelasNegociacaoGestao';
+import PublicacaoOficialModal from '../components/tabelasNegociacao/PublicacaoOficialModal';
 import GestaoShell from '../components/tabelasNegociacao/GestaoShell';
 import NegociacaoDetalheCabecalho from '../components/tabelasNegociacao/NegociacaoDetalheCabecalho';
 import {
@@ -81,6 +86,7 @@ import {
   limparNegociacaoDaUrl,
   escreverEstadoUrlNegociacao,
 } from '../utils/negociacaoUrlState';
+import { cederThread, esperarLeve } from '../utils/cederThread';
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -162,6 +168,25 @@ function getTipoNegociacaoLabel(tipo) {
   var found = TIPOS_NEGOCIACAO.find(function(item) { return item.value === normalizado; });
   return found ? found.label : 'Nova tabela / Novo transportador';
 }
+// Texto curto do que a publicação fez: alternativa com vigência nas origens
+// que já existiam e/ou origens novas incluídas na transportadora.
+function resumoPublicacaoOficial(tabela) {
+  var promo = (tabela && (tabela.nova_tabela_aprovada_snapshot || (tabela.resumo_simulacao || {}).promocao_oficial)) || {};
+  var partes = [];
+  var reaj = promo.reajuste_vigencia;
+  if (reaj && reaj.origens) {
+    partes.push('Aba "' + reaj.grupo + '" criada em ' + reaj.origens + ' origem(ns) existente(s)'
+      + (reaj.cidades && reaj.cidades.length ? ' (' + reaj.cidades.join(', ') + ')' : '')
+      + (reaj.inicio ? ', vigente a partir de ' + String(reaj.inicio).split('-').reverse().join('/') : '') + '.');
+  }
+  if (promo.origens_novas && promo.origens_novas.length) {
+    partes.push('Origem(ns) nova(s) incluída(s) em ' + (promo.transportadora || 'transportadora') + ': ' + promo.origens_novas.join(', ') + '.');
+  }
+  if (promo.transportadora && promo.transportadora_existente === false) {
+    partes.push('Transportadora ' + promo.transportadora + ' não existia na base oficial e foi cadastrada.');
+  }
+  return partes.join(' ');
+}
 function isReajusteNegociacao(tabela) {
   return getTipoNegociacaoTabela(tabela) === 'REAJUSTE_TABELA_EXISTENTE';
 }
@@ -185,8 +210,8 @@ function getLaudosTabela(tabela) {
   var regenerarReajuste = getTipoNegociacaoTabela(tabela) === 'REAJUSTE_TABELA_EXISTENTE';
 
   return {
-    executivo: regenerarReajuste ? laudosGerados.executivo : (laudosSalvos.executivo || laudosGerados.executivo),
-    transportador: regenerarReajuste ? laudosGerados.transportador : (laudosSalvos.transportador || laudosGerados.transportador),
+    executivo: recuperarLaudoNegociacao(laudosSalvos.executivo, laudosGerados.executivo, regenerarReajuste),
+    transportador: recuperarLaudoNegociacao(laudosSalvos.transportador, laudosGerados.transportador, regenerarReajuste),
   };
 }
 function getDadosLaudoSalvo(laudo) {
@@ -233,6 +258,34 @@ function getSimulacoesRodadaAtualPorCanal(tabela) {
     porCanal.set(canal, registro);
   });
   return Array.from(porCanal.values());
+}
+// Abre, em outra aba, a simulação salva na negociação dentro do Simulador do
+// realizado (CT-es, rotas, memorial de cálculo e laudos).
+function abrirSimulacaoSalvaNoSimulador(tabela, registro) {
+  if (typeof window === 'undefined' || !tabela || !tabela.id) return;
+  var params = new URLSearchParams();
+  params.set('nf_page', 'simulador');
+  params.set('nf_sim_neg', tabela.id);
+  if (registro && registro.id) params.set('nf_sim_reg', registro.id);
+  window.open(window.location.pathname + '?' + params.toString(), '_blank');
+}
+function BotaoAbrirSimulacaoSalva(props) {
+  var registro = props.registro || null;
+  var completa = Boolean(registro && registro.resumo && registro.resumo.analise_completa_id);
+  return (
+    <button
+      className={props.compacto ? 'sim-tab' : 'primary'}
+      type="button"
+      title={completa
+        ? 'Abre a simulação completa no Simulador: CT-es, rotas, cálculo do frete e laudos.'
+        : 'Simulação salva antes da gravação completa: abre totais, rotas/UFs e amostra de CT-es. Salve de novo pelo Simulador para ter tudo.'}
+      onClick={function(event) { event.preventDefault(); event.stopPropagation(); abrirSimulacaoSalvaNoSimulador(props.tabela, registro); }}
+      style={props.compacto ? { marginTop: 6, fontSize: 11 } : undefined}
+    >
+      {props.compacto ? 'Abrir' : '🔎 Abrir simulação no Simulador'}
+      {!props.compacto && registro && !completa ? ' (visão parcial)' : ''}
+    </button>
+  );
 }
 function getIndicadoresTabela(tabela, simulacaoCanal) {
   var tabelaBase = simulacaoCanal ? {} : tabela;
@@ -295,6 +348,7 @@ function getIndicadoresTabela(tabela, simulacaoCanal) {
     rotasParciais: Number(ultimaSim.rotas_parciais || resumo.qtdRotasParciaisSelecionada || 0),
     freteCapturado: Number(ultimaSim.frete_capturado || resumo.freteCapturadoRealizado || 0),
     ctesCapturados: Number(ultimaSim.ctes_capturados || resumo.ctesCapturadosDeOutras || 0),
+    estadosComparacao: Array.isArray(resumo.resumoPorEstado) ? resumo.resumoPorEstado : [],
     estadosGanhadores: Array.isArray(resumo.estadosGanhadoresDestaque) ? resumo.estadosGanhadoresDestaque : [],
     transportadorasPerda: Array.isArray(resumo.transportadorasPerdaDestaque) ? resumo.transportadorasPerdaDestaque : [],
     rotasGanhasDestaque: Array.isArray(resumo.rotasGanhasDestaque) ? resumo.rotasGanhasDestaque : [],
@@ -342,6 +396,14 @@ function origemTabelaChipLabel(tabela) {
     return (cidade || 'Origem') + (uf ? '/' + uf : '');
   }
   return '';
+}
+
+// Identifica a tabela quando a mesma transportadora+origem tem mais de uma
+// (ex.: "Agrícola" x "Normal"). Retorna '' para tabela principal sem rótulo.
+function rotuloVarianteTabela(tabela) {
+  var variante = normalizarTexto(tabela && tabela.variante_tabela);
+  if (variante) return variante;
+  return normalizarTexto(tabela && tabela.tabela_alternativa_de) ? 'Alternativa' : '';
 }
 
 function negociacaoTemOrigemIdentificavel(tabela) {
@@ -462,7 +524,28 @@ const SUBTIPOS_CANTU = [
   { value: 'B2C_FAIXA_PESO', label: 'B2C — Faixa de Peso' },
   { value: 'B2C_PERCENTUAL', label: 'B2C — Percentual' },
 ];
-const TAXA_EXTRA_VAZIA = { nome: '', valor: '', pct: '', min: '', valorPorPeso: '', pesoBase: '' };
+function descreverCoringasTaxa(lista) {
+  var itens = Array.isArray(lista) ? lista : [];
+  if (!itens.length) return '-';
+  return itens.map(function(te) {
+    var partes = [];
+    var min = Number(te.min) || 0;
+    var valorKg = Number(te.valorKg ?? te.valor_kg) || 0;
+    var franquia = Number(te.franquiaKg ?? te.franquia_kg) || 0;
+    if (Number(te.pct) > 0) partes.push(Number(te.pct).toLocaleString('pt-BR') + '% NF' + (min > 0 ? ' (mín. ' + formatMoney(min) + ')' : ''));
+    if (Number(te.valor) > 0) partes.push(formatMoney(te.valor) + ' fixo');
+    if (Number(te.valorPorPeso) > 0) partes.push(formatMoney(te.valorPorPeso) + '/' + (Number(te.pesoBase) || 100) + ' kg');
+    if (valorKg > 0) {
+      var minKg = Number(te.pct) > 0 ? 0 : min;
+      partes.push(franquia > 0
+        ? 'até ' + franquia.toLocaleString('pt-BR') + ' kg: ' + formatMoney(minKg) + ' · acima: ' + formatMoney(valorKg) + '/kg (mín. ' + formatMoney(minKg) + ')'
+        : formatMoney(valorKg) + '/kg' + (minKg > 0 ? ' (mín. ' + formatMoney(minKg) + ')' : ''));
+    }
+    return (te.nome || 'Coringa') + ': ' + (partes.join(' + ') || '-');
+  }).join(' | ');
+}
+
+const TAXA_EXTRA_VAZIA = { nome: '', valor: '', pct: '', min: '', valorPorPeso: '', pesoBase: '', valorKg: '', franquiaKg: '' };
 const TAXA_VAZIA = {
   ibge_destino: '', uf_destino: '', cidade_destino: '',
   tda: '', trt: '', suframa: '', outras_taxas: '',
@@ -519,11 +602,7 @@ function exportarXlsx(linhas, nomeArquivo, aba) {
 
 function aguardarTela() {
   return new Promise(function(resolve) {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(function() { setTimeout(resolve, 0); });
-    } else {
-      setTimeout(resolve, 0);
-    }
+    cederThread().then(resolve);
   });
 }
 
@@ -571,6 +650,7 @@ function montarLinhasFormatadas({ resultado, transportadora, canal, inicioVigenc
       rota: item.cotacaoFinal || item.cotacao || (item.origem + ' - ' + item.ufDestino + ' - ' + item.cotacaoBase),
       origem: origemFallback || item.origem || '',
       ufOrigem: ufOrigemFallback || item.ufOrigem || '',
+      ufDestino: item.ufDestino || '',
       cotacaoBase: item.cotacaoBase || '', faixaPeso: item.faixaPeso || '',
       pesoMin: item.pesoInicial != null ? item.pesoInicial : '',
       pesoMax: item.pesoFinal != null ? item.pesoFinal : '',
@@ -794,13 +874,17 @@ function extrairCoringasDaLinha(row) {
     var mBasePeso = col.match(/^(.+)\s+(?:kg\/fracao|Base\s*kg|kg\s*base)$/i);
     var mP = col.match(/^(.+)\s+%\s*NF$/i);
     var mM = col.match(/^(.+)\s+(?:Min|Minimo)$/i);
+    var mRKg = col.match(/^(.+)\s+R\$\s+por\s+kg$/i);
+    var mFranquia = col.match(/^(.+)\s+Franquia\s*kg$/i);
+    if (mRKg) { var nk = mRKg[1].trim(); if (!coringas[nk]) coringas[nk] = { nome: nk }; coringas[nk].valorKg = numeroPlanilha(row[col]); }
+    if (mFranquia) { var nf = mFranquia[1].trim(); if (!coringas[nf]) coringas[nf] = { nome: nf }; coringas[nf].franquiaKg = numeroPlanilha(row[col]); }
     if (mR) { var n = mR[1].trim(); if (!coringas[n]) coringas[n] = { nome: n }; coringas[n].valor = numeroPlanilha(row[col]); }
     if (mRPeso) { var np = mRPeso[1].trim(); if (!coringas[np]) coringas[np] = { nome: np }; coringas[np].valorPorPeso = numeroPlanilha(row[col]); if (/100kg/i.test(col) && !coringas[np].pesoBase) coringas[np].pesoBase = 100; }
     if (mBasePeso) { var nb = mBasePeso[1].trim(); if (!coringas[nb]) coringas[nb] = { nome: nb }; coringas[nb].pesoBase = numeroPlanilha(row[col]); }
     if (mP) { var n2 = mP[1].trim(); if (!coringas[n2]) coringas[n2] = { nome: n2 }; coringas[n2].pct = numeroPlanilha(row[col]); }
     if (mM) { var n3 = mM[1].trim(); if (!coringas[n3]) coringas[n3] = { nome: n3 }; coringas[n3].min = numeroPlanilha(row[col]); }
   });
-  return Object.values(coringas).filter(function(te) { return (te.pct || 0) > 0 || (te.valor || 0) > 0 || (te.valorPorPeso || 0) > 0; });
+  return Object.values(coringas).filter(function(te) { return (te.pct || 0) > 0 || (te.valor || 0) > 0 || (te.valorPorPeso || 0) > 0 || (te.valorKg || 0) > 0; });
 }
 
 function agruparLinhasTaxaDestino(linhas) {
@@ -860,6 +944,8 @@ function exportarTaxasDestinoNegociacao(taxas, nomeTabela) {
       linha[n + ' kg/fracao'] = te ? (te.pesoBase || te.peso_base || '') : '';
       linha[n + ' % NF'] = te ? (te.pct || '') : '';
       linha[n + ' Min'] = te ? (te.min || '') : '';
+      linha[n + ' R$ por kg'] = te ? (te.valorKg || te.valor_kg || '') : '';
+      linha[n + ' Franquia kg'] = te ? (te.franquiaKg || te.franquia_kg || '') : '';
     });
 
     return linha;
@@ -895,6 +981,8 @@ function baixarModeloTaxasDestinoNegociacao() {
       'Taxa Extra R$': '',
       'Taxa Extra R$/fracao': '',
       'Taxa Extra kg/fracao': '',
+      'Taxa Extra R$ por kg': '',
+      'Taxa Extra Franquia kg': '',
       'Observacao': 'Primeira coringa desta linha',
     },
     {
@@ -916,6 +1004,8 @@ function baixarModeloTaxasDestinoNegociacao() {
       'Taxa Extra R$': '',
       'Taxa Extra R$/fracao': 8.5,
       'Taxa Extra kg/fracao': 100,
+      'Taxa Extra R$ por kg': '',
+      'Taxa Extra Franquia kg': '',
       'Observacao': 'Valor por fracao de peso no mesmo IBGE',
     },
     {
@@ -937,7 +1027,32 @@ function baixarModeloTaxasDestinoNegociacao() {
       'Taxa Extra R$': '',
       'Taxa Extra R$/fracao': '',
       'Taxa Extra kg/fracao': '',
+      'Taxa Extra R$ por kg': '',
+      'Taxa Extra Franquia kg': '',
       'Observacao': 'Sem coringa - campos vazios ignorados',
+    },
+    {
+      'IBGE Destino': '3131307',
+      'UF Destino': 'MG',
+      'Cidade Destino': 'IPATINGA',
+      'TDA (R$)': '',
+      'TRT (R$)': '',
+      'TDE (R$)': '',
+      'SUFRAMA (R$)': '',
+      'Outras (R$)': '',
+      'GRIS %': '',
+      'GRIS min (R$)': '',
+      'Ad Valorem %': '',
+      'Ad Val min (R$)': '',
+      'Taxa Coringa': 'Coleta/entrega com franquia',
+      'Taxa Extra %': '',
+      'Taxa Extra Min': 20,
+      'Taxa Extra R$': '',
+      'Taxa Extra R$/fracao': '',
+      'Taxa Extra kg/fracao': '',
+      'Taxa Extra R$ por kg': 0.2,
+      'Taxa Extra Franquia kg': 100,
+      'Observacao': 'Ate 100 kg cobra o Min; acima, o maior entre Min e peso x R$ por kg',
     },
   ];
   var ws = XLSX.utils.json_to_sheet(linhas);
@@ -987,6 +1102,10 @@ export default function TabelasNegociacaoPage() {
   const [tabelasPrincipaisDisponiveis, setTabelasPrincipaisDisponiveis] = useState([]);
   const [carregandoTabelasPrincipais, setCarregandoTabelasPrincipais] = useState(false);
   const [criandoSolicitacaoAmd, setCriandoSolicitacaoAmd] = useState(false);
+  // Identificação da tabela já existente (variante + principal), editável no
+  // painel de detalhe da negociação.
+  const [identificacaoTabela, setIdentificacaoTabela] = useState({ variante: '', principalId: '' });
+  const [salvandoIdentificacao, setSalvandoIdentificacao] = useState(false);
   const inputTaxasDestinoRef = useRef(null);
 
   const [tipoImportacao, setTipoImportacao] = useState('VERUM_ROTAS_FRETES');
@@ -1023,12 +1142,12 @@ export default function TabelasNegociacaoPage() {
   // Escolha da transportadora da base oficial que vai receber a tabela publicada.
   // Sem isso a publicacao sempre criava um cadastro novo com o nome da negociacao
   // (era assim que nascia "CARVALIMA B2C" separada de "CARVALIMA TRANSPORTES").
-  const [transportadorasOficiais, setTransportadorasOficiais] = useState([]);
   const [modalDestinoOficial, setModalDestinoOficial] = useState(null);
   const [modalNovaOrigem, setModalNovaOrigem] = useState(null);
   const [novaOrigem, setNovaOrigem] = useState(Object.assign({}, NOVA_ORIGEM_VAZIA));
   const [abrindoRodada, setAbrindoRodada] = useState(false);
   const [abrindoRevisao, setAbrindoRevisao] = useState(false);
+  const [gerandoVerum, setGerandoVerum] = useState(false);
   const [laudoSalvoAberto, setLaudoSalvoAberto] = useState(null);
   const [tipoLaudoRodadas, setTipoLaudoRodadas] = useState('transportador');
   const [canalLaudoRodadas, setCanalLaudoRodadas] = useState('');
@@ -1058,6 +1177,18 @@ export default function TabelasNegociacaoPage() {
     if (!formatado) return [];
     return montarItensVerum(formatado);
   }, [formatado]);
+  // Para a Revisão: quantas rotas (destinos) e quais UFs cada cotação cobre.
+  const resumoRotasPorCotacao = useMemo(function() {
+    var mapa = {};
+    ((formatado && formatado.rotas) || []).forEach(function(r) {
+      var chave = normalizarChaveImportacaoNegociacao(r.cotacaoFinal || r.nomeRota);
+      if (!mapa[chave]) mapa[chave] = { qtd: 0, ufsSet: {} };
+      mapa[chave].qtd += 1;
+      if (r.ufDestino) mapa[chave].ufsSet[r.ufDestino] = true;
+    });
+    Object.keys(mapa).forEach(function(k) { mapa[k].ufs = Object.keys(mapa[k].ufsSet).join(', ') || '-'; });
+    return mapa;
+  }, [formatado]);
   const resumoVerumParaSalvar = useMemo(function() {
     return itensVerumParaSalvar.reduce(function(acc, item) {
       if (getTipoItem(item) === 'ROTA') acc.rotas += 1;
@@ -1080,6 +1211,25 @@ export default function TabelasNegociacaoPage() {
         return origemA.localeCompare(origemB, 'pt-BR') || getRodadaAtualTabela(b) - getRodadaAtualTabela(a);
       });
   }, [tabelas, selecionada]);
+
+  // Candidatas a tabela principal da selecionada: mesma transportadora e mesma
+  // origem, que não sejam elas próprias alternativas.
+  const candidatasTabelaPrincipal = useMemo(function() {
+    if (!selecionada) return [];
+    var origemSel = normalizarTexto(origemTabelaChipLabel(selecionada)).toUpperCase();
+    return negociacoesMesmaTransportadora.filter(function(t) {
+      if (t.id === selecionada.id) return false;
+      if (normalizarTexto(t.tabela_alternativa_de)) return false;
+      return !origemSel || normalizarTexto(origemTabelaChipLabel(t)).toUpperCase() === origemSel;
+    });
+  }, [negociacoesMesmaTransportadora, selecionada]);
+
+  var selecionadaIdIdentificacao = selecionada ? selecionada.id : '';
+  var selecionadaVariante = selecionada ? (selecionada.variante_tabela || '') : '';
+  var selecionadaPrincipalId = selecionada ? (selecionada.tabela_alternativa_de || '') : '';
+  useEffect(function() {
+    setIdentificacaoTabela({ variante: selecionadaVariante, principalId: selecionadaPrincipalId });
+  }, [selecionadaIdIdentificacao, selecionadaVariante, selecionadaPrincipalId]);
 
   const resumo = useMemo(() => ({
     total: tabelas.length,
@@ -1187,6 +1337,8 @@ export default function TabelasNegociacaoPage() {
   }, [itensBase, filtroItens]);
 
   function itemSemDestino(item) {
+    // Cotação/faixa é só preço (o destino vem das rotas de mesmo nome): não é "sem destino".
+    if (getTipoItem(item) !== 'ROTA') return false;
     return !String(item.uf_destino || '').trim() && !String(item.ibge_destino || '').trim();
   }
 
@@ -1256,7 +1408,11 @@ export default function TabelasNegociacaoPage() {
       return ibge + (uf ? '/' + uf : '');
     }
 
-    return uf || '-';
+    if (uf) return uf;
+    // Cotação/faixa não tem destino próprio: mostra a UF do nome (ex.: "RS-INTERIOR | 0 a 30" -> RS)
+    var nomeUf = String(item.faixa_peso || '').toUpperCase().match(/^([A-Z]{2})\s*-/);
+    if (getTipoItem(item) !== 'ROTA' && nomeUf) return nomeUf[1] + ' (todas as rotas deste grupo)';
+    return '-';
   }
 
   function origemItem(item) {
@@ -1310,6 +1466,7 @@ export default function TabelasNegociacaoPage() {
       return;
     }
 
+    if (laudo.classList.contains('gerencial-reajuste')) laudo.querySelectorAll('details').forEach(function(node) { node.open = true; });
     var estilos = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
       .map(function(node) { return node.outerHTML; })
       .join('\n');
@@ -1525,6 +1682,11 @@ export default function TabelasNegociacaoPage() {
 
   useEffect(function() { carregar(); }, []); // eslint-disable-line
 
+  // Mensagens de erro/sucesso ficam no topo da página; leva a tela até elas.
+  useEffect(function() {
+    if ((erro || sucesso) && typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [erro, sucesso]);
+
   useEffect(function() {
     async function abrirNegociacaoDaUrl() {
       var estadoUrl = lerEstadoUrlNegociacao();
@@ -1675,7 +1837,7 @@ export default function TabelasNegociacaoPage() {
     if (abaNegoc === 'taxas') {
       carregarTaxasNegociacao(selecionada.id);
     }
-    if (abaNegoc === 'rodadas') {
+    if (abaNegoc === 'rodadas' || getResumoTabela(selecionada)._capa) {
       carregarResumoCompletoNegociacaoSelecionada(selecionada.id);
     }
   }, [abaNegoc, selecionada?.id]); // eslint-disable-line
@@ -1814,6 +1976,33 @@ export default function TabelasNegociacaoPage() {
     if (!atualizada?.id) return;
     setTabelas(function(p) { return p.map(function(i) { return i.id === atualizada.id ? Object.assign({}, i, atualizada) : i; }); });
     if (selecionada && selecionada.id === atualizada.id) setSelecionada(function(s) { return Object.assign({}, s, atualizada); });
+  }
+
+  async function salvarIdentificacaoTabelaSelecionada() {
+    if (!selecionada?.id) return;
+    var variante = normalizarTexto(identificacaoTabela.variante);
+    var principalId = normalizarTexto(identificacaoTabela.principalId);
+    if (principalId && principalId === selecionada.id) return setErro('A tabela não pode ser alternativa dela mesma.');
+    if (principalId && !variante) return setErro('Informe o rótulo da tabela alternativa (ex.: "Agrícola") para diferenciá-la da principal.');
+
+    setSalvandoIdentificacao(true); setErro(''); setSucesso('');
+    try {
+      var atualizada = await atualizarTabelaNegociacao(selecionada.id, {
+        variante_tabela: variante,
+        tabela_alternativa_de: principalId,
+      });
+      if (principalId && atualizada && !normalizarTexto(atualizada.tabela_alternativa_de)) {
+        throw new Error('A base ainda não tem as colunas de tabela alternativa (migration 20260909120000 pendente).');
+      }
+      atualizarTabelaNaLista(atualizada);
+      setSucesso(principalId
+        ? 'Tabela marcada como alternativa "' + variante + '". No Simulador Realizado ela aparece com esse rótulo.'
+        : 'Identificação salva' + (variante ? ': "' + variante + '"' : '') + ' (tabela principal).');
+    } catch (e) {
+      setErro(e.message || 'Erro ao salvar identificação da tabela.');
+    } finally {
+      setSalvandoIdentificacao(false);
+    }
   }
 
   async function buscarVinculoAmdSelecionada() {
@@ -2374,7 +2563,7 @@ export default function TabelasNegociacaoPage() {
       outras_taxas: taxa.outras_taxas || '', gris: taxa.gris || '',
       gris_minimo: taxa.gris_minimo || '', advalorem: taxa.advalorem || '',
       advalorem_minimo: taxa.advalorem_minimo || '', observacao: taxa.observacao || '',
-      taxas_extras: Array.isArray(taxa.taxas_extras) ? taxa.taxas_extras.map(function(te) { return { nome: te.nome || '', valor: te.valor || '', pct: te.pct || '', min: te.min || '', valorPorPeso: te.valorPorPeso || te.valor_por_peso || '', pesoBase: te.pesoBase || te.peso_base || '' }; }) : [],
+      taxas_extras: Array.isArray(taxa.taxas_extras) ? taxa.taxas_extras.map(function(te) { return { nome: te.nome || '', valor: te.valor || '', pct: te.pct || '', min: te.min || '', valorPorPeso: te.valorPorPeso || te.valor_por_peso || '', pesoBase: te.pesoBase || te.peso_base || '', valorKg: te.valorKg || te.valor_kg || '', franquiaKg: te.franquiaKg || te.franquia_kg || '' }; }) : [],
     });
     setAbaNegoc('taxas');
   }
@@ -2613,7 +2802,6 @@ export default function TabelasNegociacaoPage() {
       transportadora_oficial_nome: '',
       modo: podePublicarOficial(tabela) && usuarioEhGestor(sessao) ? 'publicar' : 'enviar',
     });
-    if (podePublicarOficial(tabela) && usuarioEhGestor(sessao)) carregarTransportadorasOficiais();
     if (!cnpjSalvo) {
       try {
         const cadastro = await buscarCnpjTransportadoraCadastro(tabela?.transportadora);
@@ -2626,29 +2814,18 @@ export default function TabelasNegociacaoPage() {
     }
   }
 
-  async function carregarTransportadorasOficiais() {
-    try {
-      const lista = await listarTransportadorasCadastro();
-      setTransportadorasOficiais(lista || []);
-      return lista || [];
-    } catch {
-      setTransportadorasOficiais([]);
-      return [];
-    }
-  }
-
-  // Abre o seletor e resolve com o nome escolhido (null = cancelou).
-  function escolherTransportadoraOficial(tabela) {
+  // Abre a tela de publicação e resolve com o destino escolhido
+  // ({ transportadora_oficial_nome, data_inicio_vigencia, modo_tabela,
+  // nome_aba, mapa_origens }) ou null se cancelar.
+  function escolherDestinoPublicacao(tabela, titulo) {
     return new Promise(function(resolve) {
-      carregarTransportadorasOficiais().then(function(opcoes) {
-        setModalDestinoOficial({ tabela: tabela, opcoes: opcoes, resolver: resolve });
-      });
+      setModalDestinoOficial({ tabela: tabela, titulo: titulo, resolver: resolve });
     });
   }
 
-  function fecharDestinoOficial(nomeEscolhido) {
+  function fecharDestinoOficial(resultado) {
     setModalDestinoOficial(function(atual) {
-      if (atual && typeof atual.resolver === 'function') atual.resolver(nomeEscolhido);
+      if (atual && typeof atual.resolver === 'function') atual.resolver(resultado);
       return null;
     });
   }
@@ -2657,6 +2834,9 @@ export default function TabelasNegociacaoPage() {
     if (!modalAprovacao) return;
     if (!aprovacao.justificativa_aprovacao.trim()) return setErro('Informe uma justificativa.');
     if (!cnpjPreenchidoValido(aprovacao.cnpj_transportadora)) return setErro('Informe o CNPJ completo da transportadora.');
+    if (aprovacao.modo === 'publicar' && !aprovacao.data_inicio_vigencia) {
+      return setErro('Informe a data de início da vigência: o reajuste entra a partir dela e a tabela anterior vale até o dia anterior.');
+    }
     const dadosAprovacao = Object.assign({}, aprovacao, {
       cnpj_transportadora: normalizarCnpj(aprovacao.cnpj_transportadora),
       cnpj_raiz_transportadora: obterRaizCnpj(aprovacao.cnpj_transportadora),
@@ -2665,11 +2845,13 @@ export default function TabelasNegociacaoPage() {
     try {
       var at;
       if (aprovacao.modo === 'publicar' && podePublicarOficial(modalAprovacao)) {
-        at = await publicarNegociacaoNaBaseOficial(modalAprovacao.id, Object.assign({}, dadosAprovacao, {
+        var destinoModal = await escolherDestinoPublicacao(modalAprovacao, 'Publicar ' + modalAprovacao.transportadora + ' na base oficial');
+        if (!destinoModal) { setSalvando(false); return; }
+        at = await publicarNegociacaoNaBaseOficial(modalAprovacao.id, Object.assign({}, dadosAprovacao, destinoModal, {
           usuario: sessao,
           observacao: aprovacao.observacao_aprovacao || aprovacao.justificativa_aprovacao,
         }));
-        setSucesso('Negociação publicada na base oficial.');
+        setSucesso('Negociação publicada na base oficial. ' + resumoPublicacaoOficial(at));
       } else if (aprovacao.modo === 'aprovar_gestor' && usuarioEhGestor(sessao)) {
         at = await aprovarGestorNegociacao(modalAprovacao.id, Object.assign({}, dadosAprovacao, {
           usuario: sessao,
@@ -2784,7 +2966,7 @@ export default function TabelasNegociacaoPage() {
         justificativa_aprovacao: obs || 'Aprovada pelo gestor',
       });
       setTabelas(function(p) { return p.map(function(i) { return i.id === at.id ? at : i; }); });
-      setSucesso('Aprovada pelo gestor.');
+      setSucesso('Aprovada pelo gestor, mas ainda NÃO está na base oficial. Ela foi para "Aprovadas — prontas para publicação": clique em "Publicar na base oficial" para escolher transportadora e origem.');
     } catch (e) { setErro(e.message || 'Erro ao aprovar.'); }
     finally { setSalvandoGestao(false); }
   }
@@ -2792,34 +2974,37 @@ export default function TabelasNegociacaoPage() {
   async function handleAprovarPublicarOficial(tabela, obs) {
     var cnpjPublicacao = await garantirCnpjTransportadora(tabela, 'aprovar e publicar');
     if (!cnpjPublicacao) return;
-    var destinoOficial = await escolherTransportadoraOficial(tabela);
-    if (destinoOficial === null) return;
-    var ok = window.confirm('Aprovar e publicar ' + tabela.transportadora + ' dentro de "' + destinoOficial + '" na base oficial agora? A tabela operacional será movida para a base oficial e os itens pesados serão limpos da negociação.');
-    if (!ok) return;
+    var destino = await escolherDestinoPublicacao(tabela, 'Aprovar e publicar ' + tabela.transportadora);
+    if (!destino) return;
     setProcessamentoPublicacao({ etapa: 'Aprovando negociação', transportadora: tabela.transportadora });
     setSalvandoGestao(true); setErro(''); setSucesso('');
+    var aprovada = null;
     try {
-      var aprovada = await aprovarGestorNegociacao(tabela.id, {
+      aprovada = await aprovarGestorNegociacao(tabela.id, {
         usuario: sessao,
         cnpj_transportadora: cnpjPublicacao,
         aprovador_id: sessao?.id,
         aprovador_nome: sessao?.nome,
+        data_inicio_vigencia: destino.data_inicio_vigencia,
         observacao_aprovacao: obs,
         justificativa_aprovacao: obs || 'Aprovada pelo gestor',
       });
+      setTabelas(function(p) { return p.map(function(i) { return i.id === aprovada.id ? aprovada : i; }); });
       setProcessamentoPublicacao({ etapa: 'Publicando na base oficial', transportadora: tabela.transportadora });
-      var publicada = await publicarNegociacaoNaBaseOficial(aprovada.id, {
+      var publicada = await publicarNegociacaoNaBaseOficial(aprovada.id, Object.assign({}, destino, {
         usuario: sessao,
         cnpj_transportadora: cnpjPublicacao,
-        data_inicio_vigencia: hojeISO(),
-        substituir_tabela_anterior: isReajusteNegociacao(aprovada),
-        transportadora_oficial_nome: destinoOficial,
         observacao: obs || 'Aprovada pelo gestor e publicada na base oficial',
-      });
+      }));
       setTabelas(function(p) { return p.map(function(i) { return i.id === publicada.id ? publicada : i; }); });
       if (selecionada && selecionada.id === publicada.id) setSelecionada(publicada);
-      setSucesso('Aprovada, publicada na base oficial e dados operacionais da negociação arquivados.');
-    } catch (e) { setErro(e.message || 'Erro ao aprovar e publicar.'); }
+      setSucesso('Aprovada e publicada na base oficial. ' + resumoPublicacaoOficial(publicada));
+    } catch (e) {
+      // Aprovou mas não publicou: deixar claro que ela NÃO está na base oficial.
+      setErro(aprovada
+        ? 'Aprovada, mas NÃO foi publicada na base oficial: ' + (e.message || 'erro na publicação') + ' Ela está em "Aprovadas — prontas para publicação"; corrija e clique em "Publicar na base oficial".'
+        : (e.message || 'Erro ao aprovar e publicar.'));
+    }
     finally { setSalvandoGestao(false); setProcessamentoPublicacao(null); }
   }
 
@@ -2853,26 +3038,31 @@ export default function TabelasNegociacaoPage() {
     finally { setSalvandoGestao(false); }
   }
 
+  async function handleGerarVerumNegociacao(tabela) {
+    setGerandoVerum(true); setErro(''); setSucesso('');
+    try {
+      var transportadoraVerum = await montarTransportadoraVerumDaNegociacao(tabela.id);
+      var arquivos = gerarArquivosVerum(transportadoraVerum);
+      setSucesso('Arquivos Verum gerados (' + arquivos.rotas.length + ' rotas, ' + arquivos.cotacoes.length + ' fretes) a partir da negociação, sem publicar.');
+    } catch (e) { setErro(e.message || 'Erro ao gerar Verum.'); }
+    finally { setGerandoVerum(false); }
+  }
+
   async function handlePublicarOficial(tabela) {
     var cnpjPublicar = await garantirCnpjTransportadora(tabela, 'publicar na base oficial');
     if (!cnpjPublicar) return;
-    var destinoPublicacao = await escolherTransportadoraOficial(tabela);
-    if (destinoPublicacao === null) return;
-    var ok = window.confirm('Publicar ' + tabela.transportadora + ' dentro de "' + destinoPublicacao + '" na base oficial? Esta ação só é permitida após aprovação do gestor.');
-    if (!ok) return;
+    var destino = await escolherDestinoPublicacao(tabela, 'Publicar ' + tabela.transportadora + ' na base oficial');
+    if (!destino) return;
     setProcessamentoPublicacao({ etapa: 'Publicando na base oficial', transportadora: tabela.transportadora });
     setSalvandoGestao(true); setErro(''); setSucesso('');
     try {
-      var at = await publicarNegociacaoNaBaseOficial(tabela.id, {
+      var at = await publicarNegociacaoNaBaseOficial(tabela.id, Object.assign({}, destino, {
         usuario: sessao,
         cnpj_transportadora: cnpjPublicar,
-        data_inicio_vigencia: hojeISO(),
-        substituir_tabela_anterior: isReajusteNegociacao(tabela),
-        transportadora_oficial_nome: destinoPublicacao,
-      });
+      }));
       setTabelas(function(p) { return p.map(function(i) { return i.id === at.id ? at : i; }); });
-      setSucesso('Publicada na base oficial.');
-    } catch (e) { setErro(e.message || 'Erro ao publicar.'); }
+      setSucesso('Publicada na base oficial. ' + resumoPublicacaoOficial(at));
+    } catch (e) { setErro('Não foi publicada na base oficial: ' + (e.message || 'erro ao publicar.')); }
     finally { setSalvandoGestao(false); setProcessamentoPublicacao(null); }
   }
 
@@ -3067,7 +3257,13 @@ export default function TabelasNegociacaoPage() {
         </div>
         <div className="sim-form-grid sim-grid-5" style={{ marginTop: 12 }}>
           <label>Origem
-            <input value={form.origem} onChange={function(e) { setForm(function(p) { return Object.assign({}, p, { origem: e.target.value }); }); }} placeholder="Ex: Itajaí" />
+            <CampoOrigemMunicipio
+              value={form.origem}
+              uf={form.uf_origem}
+              placeholder="Ex: Itajaí"
+              onTexto={function(texto) { setForm(function(p) { return Object.assign({}, p, { origem: texto }); }); }}
+              onSelect={function(m) { setForm(function(p) { return Object.assign({}, p, { origem: m.cidade, uf_origem: m.uf || p.uf_origem }); }); }}
+            />
           </label>
           <label>UF origem
             <select value={form.uf_origem} onChange={function(e) { setForm(function(p) { return Object.assign({}, p, { uf_origem: e.target.value }); }); }}>
@@ -3202,6 +3398,15 @@ export default function TabelasNegociacaoPage() {
               <h2 style={{ margin: 0 }}>
                 {selecionada.transportadora}
                 <BadgeImportacao tipo={selecionada.origem_importacao} />
+                {rotuloVarianteTabela(selecionada) || candidatasTabelaPrincipal.length ? (
+                  <span
+                    title={selecionada.tabela_alternativa_de ? 'Tabela alternativa (mesma transportadora+origem)' : 'Tabela principal'}
+                    style={{ display: 'inline-block', marginLeft: 10, verticalAlign: 'middle', fontSize: 12, fontWeight: 800, padding: '3px 10px', borderRadius: 999, background: selecionada.tabela_alternativa_de ? '#ede9fe' : '#e0f2fe', color: selecionada.tabela_alternativa_de ? '#5b21b6' : '#0369a1' }}
+                  >
+                    {selecionada.tabela_alternativa_de ? 'Alternativa' : 'Principal'}
+                    {normalizarTexto(selecionada.variante_tabela) ? ': ' + normalizarTexto(selecionada.variante_tabela) : ''}
+                  </span>
+                ) : null}
               </h2>
               <p>{selecionada.tipo_tabela} · {selecionada.canal} · {selecionada.status} · Rodada {getRodadaAtualTabela(selecionada)}ª</p>
               <p style={{ marginTop: 4, color: '#475569' }}>{origemTabelaLabel(selecionada)}{selecionada.descricao ? ' · ' + selecionada.descricao : ''}</p>
@@ -3286,9 +3491,71 @@ export default function TabelasNegociacaoPage() {
               >
                 {carregandoItensNegociacao ? 'Carregando itens...' : 'Recarregar itens'}
               </button>
+              {temItensSalvos && !negociacaoPublicada(selecionada) ? (
+                <button className="sim-tab" type="button" onClick={function() { handleGerarVerumNegociacao(selecionada); }} disabled={gerandoVerum || salvando}>
+                  {gerandoVerum ? 'Gerando Verum...' : 'Gerar Verum'}
+                </button>
+              ) : null}
               <button className="sim-tab" type="button" onClick={function() { abrirModalAprovacao(selecionada); }}>
                 {podePublicarOficial(selecionada) && usuarioEhGestor(sessao) ? 'Publicar' : 'Enviar p/ gestor'}
               </button>
+            </div>
+          </div>
+
+          <div className="sim-parametros-box" style={{ marginTop: 14, marginBottom: 12 }}>
+            <div className="sim-parametros-header">
+              <div>
+                <strong>Identificação da tabela</strong>
+                <p style={{ margin: '4px 0 0', color: '#64748b', fontSize: 12 }}>
+                  Quando a transportadora tem mais de uma tabela na mesma origem (ex.: Agrícola e Normal), dê um rótulo a cada uma e marque qual é a alternativa. O rótulo aparece na lista, nas origens e no Simulador Realizado.
+                </p>
+              </div>
+            </div>
+            <div className="sim-form-grid sim-grid-3" style={{ marginTop: 12 }}>
+              <label>Rótulo da tabela
+                <input
+                  value={identificacaoTabela.variante}
+                  onChange={function(e) {
+                    var valor = e.target.value;
+                    setIdentificacaoTabela(function(p) { return Object.assign({}, p, { variante: valor }); });
+                  }}
+                  placeholder='Ex: "Agrícola", "Normal"'
+                />
+              </label>
+              <label>Esta tabela é
+                <select
+                  value={identificacaoTabela.principalId}
+                  onChange={function(e) {
+                    var valor = e.target.value;
+                    setIdentificacaoTabela(function(p) { return Object.assign({}, p, { principalId: valor }); });
+                  }}
+                >
+                  <option value="">Principal</option>
+                  {candidatasTabelaPrincipal.map(function(t) {
+                    var rotulo = rotuloVarianteTabela(t);
+                    return (
+                      <option key={t.id} value={t.id}>
+                        Alternativa de: {origemTabelaChipLabel(t)}{rotulo ? ' · ' + rotulo : ''} · R{getRodadaAtualTabela(t)} (criada {formatDateBR(t.criado_em)})
+                      </option>
+                    );
+                  })}
+                  {identificacaoTabela.principalId && !candidatasTabelaPrincipal.some(function(t) { return t.id === identificacaoTabela.principalId; }) ? (
+                    <option value={identificacaoTabela.principalId}>Alternativa de outra tabela ({identificacaoTabela.principalId.slice(0, 8)})</option>
+                  ) : null}
+                </select>
+              </label>
+              <div style={{ display: 'flex', alignItems: 'end', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={salvarIdentificacaoTabelaSelecionada}
+                  disabled={salvandoIdentificacao
+                    || (normalizarTexto(identificacaoTabela.variante) === normalizarTexto(selecionada.variante_tabela)
+                      && normalizarTexto(identificacaoTabela.principalId) === normalizarTexto(selecionada.tabela_alternativa_de))}
+                >
+                  {salvandoIdentificacao ? 'Salvando...' : 'Salvar identificação'}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -3342,10 +3609,12 @@ export default function TabelasNegociacaoPage() {
             var ind = getIndicadoresTabela(selecionada);
             var simulacoesPorCanal = getSimulacoesRodadaAtualPorCanal(selecionada);
             var indicadoresPorCanal = simulacoesPorCanal.map(function(simulacao) {
-              return getIndicadoresTabela(selecionada, simulacao);
+              return Object.assign(getIndicadoresTabela(selecionada, simulacao), { registroSimulacao: simulacao });
             });
             var exibirSeparadoPorCanal = indicadoresPorCanal.length > 1;
-            var indicadoresExibidos = exibirSeparadoPorCanal ? indicadoresPorCanal : [ind];
+            var indicadoresExibidos = exibirSeparadoPorCanal
+              ? indicadoresPorCanal
+              : [Object.assign({}, ind, { registroSimulacao: simulacoesPorCanal[0] || null })];
             var savingConsolidado = indicadoresPorCanal.reduce(function(total, item) { return total + item.savingMes; }, 0);
             var faturamentoConsolidado = indicadoresPorCanal.reduce(function(total, item) { return total + item.faturamentoMes; }, 0);
             var ctesConsolidados = indicadoresPorCanal.reduce(function(total, item) { return total + item.ctesAnalisados; }, 0);
@@ -3386,12 +3655,16 @@ export default function TabelasNegociacaoPage() {
                 var chaveCanal = ind.canal || ('geral-' + indiceCanal);
                 return (
                 <section key={'resumo-negociacao-' + chaveCanal} style={exibirSeparadoPorCanal ? { marginBottom: 24 } : undefined}>
-                {exibirSeparadoPorCanal ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '2px 0 10px' }}>
-                    <h3 style={{ margin: 0 }}>Análise {ind.canalLabel}</h3>
-                    <span className="sim-badge">Rodada {ind.rodada}</span>
-                  </div>
-                ) : null}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '2px 0 10px', flexWrap: 'wrap' }}>
+                  {exibirSeparadoPorCanal ? (
+                    <>
+                      <h3 style={{ margin: 0 }}>Análise {ind.canalLabel}</h3>
+                      <span className="sim-badge">Rodada {ind.rodada}</span>
+                    </>
+                  ) : null}
+                  <span style={{ flex: 1 }} />
+                  <BotaoAbrirSimulacaoSalva tabela={selecionada} registro={ind.registroSimulacao} />
+                </div>
               <div className="summary-strip" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', marginBottom: 18 }}>
                 {(ind.isReajuste || ind.isLotacao) ? (
                   <>
@@ -3426,10 +3699,19 @@ export default function TabelasNegociacaoPage() {
                 <div className="sim-parametros-box">
                   <div className="sim-parametros-header"><div><strong>Resumo por estado</strong></div></div>
                   <div className="sim-cobertura-lista" style={{ marginTop: 10 }}>
-                    {(ind.estadosGanhadores || []).slice(0, 6).map(function(item) {
+                    {ind.isReajuste && ind.estadosComparacao.length ? (
+                      <table className="sim-analise-tabela"><thead><tr><th>UF destino</th><th>CT-es</th><th>Base comparativa</th><th>Proposta</th><th>Impacto</th><th>Reajuste</th></tr></thead><tbody>
+                        {ind.estadosComparacao.map(function(item) {
+                          var base = Number(item.freteRealizado || 0);
+                          var proposta = Number(item.freteSelecionada || 0);
+                          var impacto = proposta - base;
+                          return <tr key={'impacto-uf-' + item.uf}><td>{item.uf}</td><td>{formatNumber(item.ctes, 0)}</td><td>{formatMoney(base)}</td><td>{formatMoney(proposta)}</td><td>{formatMoney(impacto)}</td><td>{base > 0 ? formatPercent(impacto / base * 100) : 'Sem base'}</td></tr>;
+                        })}
+                      </tbody></table>
+                    ) : (ind.estadosGanhadores || []).slice(0, 6).map(function(item) {
                       return <div key={'neg-uf-' + item.uf}><strong>{item.uf}</strong> · {formatNumber(item.ctesGanhas || 0, 0)} ganhos · {formatMoney(item.freteSelecionadaGanhas || 0)} · aderência {formatPercent(item.aderencia || 0)}</div>;
                     })}
-                    {!(ind.estadosGanhadores || []).length ? <div>Sem resumo por UF salvo nesta simulação.</div> : null}
+                    {!(ind.estadosGanhadores || []).length && !(ind.isReajuste && ind.estadosComparacao.length) ? <div>Sem resumo por UF salvo nesta simulação.</div> : null}
                   </div>
                 </div>
                 <div className="sim-parametros-box">
@@ -3457,6 +3739,7 @@ export default function TabelasNegociacaoPage() {
                     </div>
                   </div>
                   <div className="sim-actions" style={{ marginTop: 12 }}>
+                    <button className="sim-tab" type="button" onClick={() => setLaudoSalvoAberto({ tipo: 'gerencial', dados: selecionada.resultado_simulacao_json || getResumoTabela(selecionada), contexto: selecionada })}>Abrir Laudo Gerencial de Reajuste</button>
                     {laudos.executivo ? (
                       <button className="sim-tab" type="button" onClick={function() { setLaudoSalvoAberto({ tipo: 'executivo', dados: getDadosLaudoSalvo(laudos.executivo) }); }}>
                         Abrir Laudo Diretoria
@@ -3500,7 +3783,7 @@ export default function TabelasNegociacaoPage() {
                             onClick={function() { abrirTabela(t, { telaNegociacao: emTelaNegociacao, sincronizarUrl: emTelaNegociacao }); }}
                             style={estiloChip}
                           >
-                            {chipLabel} · R{getRodadaAtualTabela(t)}{publicada ? ' · Publicada' : ''}
+                            {chipLabel}{rotuloVarianteTabela(t) ? ' · ' + rotuloVarianteTabela(t) : (negociacoesMesmaTransportadora.filter(function(o) { return o.id !== t.id && origemTabelaChipLabel(o) === chipLabel && !rotuloVarianteTabela(o); }).length ? ' · criada ' + formatDateBR(t.criado_em) + ' ' + (new Date(t.criado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })) : '')} · R{getRodadaAtualTabela(t)}{publicada ? ' · Publicada' : ''}
                           </button>
                           {!ativo && usuarioEhGestor(sessao) && (
                             <button
@@ -3628,6 +3911,7 @@ export default function TabelasNegociacaoPage() {
                     <button className="sim-tab" type="button" onClick={formatarVerum} disabled={!resultadoTemplate || lendoVerum || salvando}>Formatar no padrão do sistema</button>
                     <button className="sim-tab" type="button" onClick={function() { setMostrarPreview(function(p) { return !p; }); }} disabled={!formatado || lendoVerum || salvando}>{mostrarPreview ? 'Recolher' : 'Visualizar tabela'}</button>
                     <button className="sim-tab" type="button" onClick={function() { exportarXlsx(formatado ? formatado.cotacoes : [], 'fretes-negoc-' + normalizarTexto(selecionada.transportadora) + '.xlsx', 'Fretes'); }} disabled={!formatado || lendoVerum || salvando}>Baixar fretes</button>
+                    <button className="sim-tab" type="button" onClick={function() { exportarXlsx(formatado ? formatado.rotas : [], 'rotas-negoc-' + normalizarTexto(selecionada.transportadora) + '.xlsx', 'Rotas'); }} disabled={!formatado || lendoVerum || salvando}>Baixar rotas</button>
                     <button className="primary" type="button" onClick={function() {
                       salvarItens(itensVerumParaSalvar, 'VERUM_ROTAS_FRETES', null, {
                         onProgress: reportarStatusImportacao,
@@ -3641,7 +3925,7 @@ export default function TabelasNegociacaoPage() {
                         <div className="summary-card"><span>Quebras</span><strong>{resultadoTemplate.quebrasFaixa.length}</strong></div>
                         <div className="summary-card"><span>Fretes lidos</span><strong>{resultadoTemplate.fretes.length}</strong></div>
                         <div className="summary-card"><span>Rotas para salvar</span><strong>{formatado ? resumoVerumParaSalvar.rotas.toLocaleString('pt-BR') : '-'}</strong></div>
-                        <div className="summary-card"><span>CotaÃ§Ãµes para salvar</span><strong>{formatado ? resumoVerumParaSalvar.cotacoes.toLocaleString('pt-BR') : '-'}</strong></div>
+                        <div className="summary-card"><span>Cotações para salvar</span><strong>{formatado ? resumoVerumParaSalvar.cotacoes.toLocaleString('pt-BR') : '-'}</strong></div>
                         <div className="summary-card"><span>Total real para salvar</span><strong>{formatado ? resumoVerumParaSalvar.total.toLocaleString('pt-BR') : '-'}</strong></div>
                       </div>
                       {formatado && ((formatado.rotas || []).length + (formatado.cotacoes || []).length) !== resumoVerumParaSalvar.total ? (
@@ -3677,8 +3961,8 @@ export default function TabelasNegociacaoPage() {
                                 <tr key={item.id}>
                                   <td>{faixaLabel}</td>
                                   <td>{item.origem}</td>
-                                  <td>{item.cidadeDestino || item.ufDestino || '-'}</td>
-                                  <td style={{ fontSize: 11, color: '#64748b' }}>{item.ibgeDestino || '-'}</td>
+                                  <td>{item.cidadeDestino || item.ufDestino || (resumoRotasPorCotacao[normalizarChaveImportacaoNegociacao(item.rota)] ? resumoRotasPorCotacao[normalizarChaveImportacaoNegociacao(item.rota)].ufs : '-')}</td>
+                                  <td style={{ fontSize: 11, color: '#64748b' }}>{item.ibgeDestino || (resumoRotasPorCotacao[normalizarChaveImportacaoNegociacao(item.rota)] ? resumoRotasPorCotacao[normalizarChaveImportacaoNegociacao(item.rota)].qtd.toLocaleString('pt-BR') + ' rotas' : 'sem rota')}</td>
                                   <td>{numeroOuVazio(item.pesoMin)}</td>
                                   <td>{numeroOuVazio(item.pesoMax)}</td>
                                   <td>{numeroOuVazio(item.taxaAplicada)}</td>
@@ -3696,6 +3980,24 @@ export default function TabelasNegociacaoPage() {
                         </table>
                       </div>
                       {formatado.cotacoes.length > 100 ? <div className="empty-note">Primeiras 100 linhas.</div> : null}
+                      <div className="empty-note" style={{ marginTop: 12 }}>
+                        Rotas (destino/IBGE ficam aqui, não nas cotações): {formatado.rotas.length.toLocaleString('pt-BR')} total, {formatado.rotas.filter(function(r) { return r.ibgeDestino; }).length.toLocaleString('pt-BR')} com IBGE de destino.
+                      </div>
+                      <div className="sim-analise-tabela-wrap" style={{ marginTop: 8 }}>
+                        <table className="sim-analise-tabela">
+                          <thead><tr><th>Rota</th><th>IBGE origem</th><th>IBGE destino</th><th>UF destino</th><th>CEP inicial</th><th>CEP final</th><th>Prazo</th></tr></thead>
+                          <tbody>
+                            {formatado.rotas.slice(0, 20).map(function(r) {
+                              return (
+                                <tr key={r.id}>
+                                  <td>{r.nomeRota}</td><td>{r.ibgeOrigem || '-'}</td><td>{r.ibgeDestino || '-'}</td><td>{r.ufDestino || '-'}</td>
+                                  <td>{r.cepInicial || '-'}</td><td>{r.cepFinal || '-'}</td><td>{r.prazoEntregaDias || '-'}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -3940,7 +4242,7 @@ export default function TabelasNegociacaoPage() {
                 <div style={{ marginTop: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
                     <strong style={{ fontSize: '0.85rem' }}>Taxas coringa</strong>
-                    <small style={{ color: '#94a3b8' }}>% NF com mínimo, ou valor R$ fixo — pode adicionar quantas quiser</small>
+                    <small style={{ color: '#94a3b8' }}>% NF com mínimo, R$ fixo, R$ por fração, ou R$/kg com franquia (até a franquia cobra o mínimo; acima, o maior entre mínimo e peso x R$/kg) — pode adicionar quantas quiser</small>
                     <button type="button" className="sim-tab" style={{ marginLeft: 'auto', fontSize: '0.78rem', padding: '2px 10px' }}
                       onClick={function() { setNovaTaxa(function(p) { return Object.assign({}, p, { taxas_extras: (p.taxas_extras || []).concat([Object.assign({}, TAXA_EXTRA_VAZIA)]) }); }); }}>
                       + Adicionar coringa
@@ -3950,13 +4252,15 @@ export default function TabelasNegociacaoPage() {
                     function upd(field, val) { setNovaTaxa(function(p) { var arr = (p.taxas_extras || []).slice(); arr[idx] = Object.assign({}, arr[idx], { [field]: val }); return Object.assign({}, p, { taxas_extras: arr }); }); }
                     function rem() { setNovaTaxa(function(p) { var arr = (p.taxas_extras || []).filter(function(_, i) { return i !== idx; }); return Object.assign({}, p, { taxas_extras: arr }); }); }
                     return (
-                      <div key={idx} className="sim-form-grid" style={{ gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 6, alignItems: 'end' }}>
+                      <div key={idx} className="sim-form-grid" style={{ gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 6, alignItems: 'end' }}>
                         <label style={{ margin: 0 }}>Nome<input value={te.nome} onChange={function(e) { upd('nome', e.target.value); }} placeholder="Ex: TRT por destino" /></label>
                         <label style={{ margin: 0 }}>% NF <small style={{ color: '#94a3b8' }}>(prior.)</small><input type="number" step="0.0001" value={te.pct} onChange={function(e) { upd('pct', e.target.value); }} /></label>
                         <label style={{ margin: 0 }}>Mín (R$)<input type="number" step="0.01" value={te.min} onChange={function(e) { upd('min', e.target.value); }} /></label>
                         <label style={{ margin: 0 }}>R$ fixo <small style={{ color: '#94a3b8' }}>(se %=0)</small><input type="number" step="0.01" value={te.valor} onChange={function(e) { upd('valor', e.target.value); }} /></label>
                         <label style={{ margin: 0 }}>R$ por fracao<input type="number" step="0.01" value={te.valorPorPeso} onChange={function(e) { upd('valorPorPeso', e.target.value); }} placeholder="Ex: 8,50" /></label>
                         <label style={{ margin: 0 }}>kg/fracao<input type="number" step="0.001" value={te.pesoBase} onChange={function(e) { upd('pesoBase', e.target.value); }} placeholder="100" /></label>
+                        <label style={{ margin: 0 }}>R$/kg<input type="number" step="0.0001" value={te.valorKg} onChange={function(e) { upd('valorKg', e.target.value); }} placeholder="Ex: 0,20" /></label>
+                        <label style={{ margin: 0 }}>Franquia kg<input type="number" step="0.001" value={te.franquiaKg} onChange={function(e) { upd('franquiaKg', e.target.value); }} placeholder="100" /></label>
                         <button type="button" style={{ background: 'none', border: '1px solid #ef4444', color: '#ef4444', borderRadius: 4, padding: '0 8px', cursor: 'pointer', height: 30, alignSelf: 'end' }} onClick={rem}>✕</button>
                       </div>
                     );
@@ -3973,7 +4277,7 @@ export default function TabelasNegociacaoPage() {
               <div className="sim-analise-tabela-wrap">
                 <table className="sim-analise-tabela">
                   <thead>
-                    <tr><th>IBGE</th><th>Cidade</th><th>UF</th><th>TDA</th><th>TRT</th><th>SUFRAMA</th><th>Outras</th><th>GRIS %</th><th>ADV %</th><th>Ações</th></tr>
+                    <tr><th>IBGE</th><th>Cidade</th><th>UF</th><th>TDA</th><th>TRT</th><th>SUFRAMA</th><th>Outras</th><th>GRIS %</th><th>ADV %</th><th>Coringas</th><th>Ações</th></tr>
                   </thead>
                   <tbody>
                     {taxasDestino.map(function(taxa) {
@@ -3988,6 +4292,7 @@ export default function TabelasNegociacaoPage() {
                           <td>{Number(taxa.outras_taxas) > 0 ? formatMoney(taxa.outras_taxas) : '-'}</td>
                           <td>{Number(taxa.gris) > 0 ? <strong>{Number(taxa.gris).toFixed(4)}%</strong> : <span style={{ color: '#94a3b8', fontSize: 11 }}>geral</span>}</td>
                           <td>{Number(taxa.advalorem) > 0 ? <strong>{Number(taxa.advalorem).toFixed(4)}%</strong> : <span style={{ color: '#94a3b8', fontSize: 11 }}>geral</span>}</td>
+                          <td style={{ fontSize: 12 }}>{descreverCoringasTaxa(taxa.taxas_extras)}</td>
                           <td>
                             <div style={{ display: 'flex', gap: 6 }}>
                               <button className="sim-tab" type="button" onClick={function() { handleEditarTaxa(taxa); }}>Editar</button>
@@ -3997,7 +4302,7 @@ export default function TabelasNegociacaoPage() {
                         </tr>
                       );
                     })}
-                    {!taxasDestino.length ? <tr><td colSpan="11">Nenhuma taxa especial cadastrada. Adicione acima ou importe dos itens salvos.</td></tr> : null}
+                    {!taxasDestino.length ? <tr><td colSpan="12">Nenhuma taxa especial cadastrada. Adicione acima ou importe dos itens salvos.</td></tr> : null}
                   </tbody>
                 </table>
               </div>
@@ -4331,7 +4636,10 @@ export default function TabelasNegociacaoPage() {
                                     Apagar
                                   </button>
                                 </td>
-                                <td style={{ fontSize: 11 }}>{isSim ? 'SIM' : 'IMP'}</td>
+                                <td style={{ fontSize: 11 }}>
+                                  {isSim ? 'SIM' : 'IMP'}
+                                  {isSim ? <><br /><BotaoAbrirSimulacaoSalva tabela={selecionada} registro={rodada} compacto /></> : null}
+                                </td>
                                 <td style={{ fontSize: 11 }}>{isSim ? (rodada.canal || rodada.resumo?.canal || rodada.resumo?.filtros?.canal || '-') : '-'}</td>
                                 <td style={{ fontSize: 11 }}>{formatDateBR(rodada.criado_em)}</td>
                                 <td style={{ fontSize: 11 }}>{isSim ? formatPercent(ind.aderencia || 0) : '-'}</td>
@@ -4412,10 +4720,10 @@ export default function TabelasNegociacaoPage() {
               </button>
             </div>
 
-            <LaudoNegociacaoTemplate
-              tipo={laudoSalvoAberto.tipo}
-              dados={laudoSalvoAberto.dados}
-            />
+            {laudoSalvoAberto.tipo === 'gerencial'
+              ? <LaudoGerencialReajuste resultado={laudoSalvoAberto.dados} contexto={laudoSalvoAberto.contexto} />
+              : <LaudoNegociacaoTemplate tipo={laudoSalvoAberto.tipo} dados={laudoSalvoAberto.dados} />}
+
           </div>
         </div>
       ) : null}
@@ -4442,7 +4750,13 @@ export default function TabelasNegociacaoPage() {
             {erro ? <div className="sim-alert error" style={{ marginTop: 12 }}>{erro}</div> : null}
             <div className="sim-form-grid sim-grid-3" style={{ marginTop: 12 }}>
               <label>Origem
-                <input value={novaOrigem.origem} onChange={function(e) { setNovaOrigem(function(p) { return Object.assign({}, p, { origem: e.target.value }); }); }} placeholder="Ex: Joinville" />
+                <CampoOrigemMunicipio
+                  value={novaOrigem.origem}
+                  uf={novaOrigem.uf_origem}
+                  placeholder="Ex: Joinville"
+                  onTexto={function(texto) { setNovaOrigem(function(p) { return Object.assign({}, p, { origem: texto }); }); }}
+                  onSelect={function(m) { setNovaOrigem(function(p) { return Object.assign({}, p, { origem: m.cidade, uf_origem: m.uf || p.uf_origem }); }); }}
+                />
               </label>
               <label>UF origem
                 <select value={novaOrigem.uf_origem} onChange={function(e) { setNovaOrigem(function(p) { return Object.assign({}, p, { uf_origem: e.target.value }); }); }}>
@@ -4550,42 +4864,12 @@ export default function TabelasNegociacaoPage() {
 
       {/* MODAL APROVAÇÃO */}
       {renderModalPortal(modalDestinoOficial ? (
-        <div
-          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', zIndex: 100001, display: 'grid', placeItems: 'center', padding: 20 }}
-          onClick={function() { fecharDestinoOficial(null); }}
-        >
-          <div className="sim-card" style={{ width: 'min(560px,100%)' }} onClick={function(event) { event.stopPropagation(); }}>
-            <h2 style={{ marginTop: 0 }}>Onde cadastrar esta tabela?</h2>
-            <p style={{ color: '#64748b' }}>
-              A negociação <strong>{modalDestinoOficial.tabela?.transportadora}</strong> vai virar origem na base oficial.
-              Escolha a transportadora que vai receber essa origem — assim ela não fica como um cadastro separado.
-            </p>
-            <label>Transportadora da base oficial
-              <select
-                value={modalDestinoOficial.escolha === undefined ? '' : modalDestinoOficial.escolha}
-                onChange={function(e) {
-                  var valor = e.target.value;
-                  setModalDestinoOficial(function(atual) { return atual ? Object.assign({}, atual, { escolha: valor }) : atual; });
-                }}
-              >
-                <option value="">Criar cadastro novo: {modalDestinoOficial.tabela?.transportadora}</option>
-                {(modalDestinoOficial.opcoes || []).map(function(item) {
-                  return <option key={item.id} value={item.nome}>{item.nome}</option>;
-                })}
-              </select>
-            </label>
-            <div className="sim-actions" style={{ marginTop: 14 }}>
-              <button
-                className="primary"
-                type="button"
-                onClick={function() { fecharDestinoOficial(modalDestinoOficial.escolha || modalDestinoOficial.tabela?.transportadora || ''); }}
-              >
-                Continuar
-              </button>
-              <button className="sim-tab" type="button" onClick={function() { fecharDestinoOficial(null); }}>Cancelar</button>
-            </div>
-          </div>
-        </div>
+        <PublicacaoOficialModal
+          tabela={modalDestinoOficial.tabela}
+          titulo={modalDestinoOficial.titulo}
+          onCancelar={function() { fecharDestinoOficial(null); }}
+          onConfirmar={function(resultado) { fecharDestinoOficial(resultado); }}
+        />
       ) : null)}
       {renderModalPortal(modalAprovacao ? (
         <div
@@ -4644,24 +4928,8 @@ export default function TabelasNegociacaoPage() {
               )}
             </div>
             {aprovacao.modo === 'publicar' ? (
-              <label style={{ marginTop: 12, display: 'block' }}>Cadastrar dentro da transportadora
-                <select
-                  value={aprovacao.transportadora_oficial_nome || ''}
-                  onChange={function(e) { setAprovacao(function(p) { return Object.assign({}, p, { transportadora_oficial_nome: e.target.value }); }); }}
-                >
-                  <option value="">Criar/usar cadastro com o nome da negociação: {modalAprovacao.transportadora}</option>
-                  {transportadorasOficiais.map(function(item) {
-                    return <option key={item.id} value={item.nome}>{item.nome}</option>;
-                  })}
-                </select>
-                <span style={{ display: 'block', fontSize: 12, color: '#64748b', marginTop: 4 }}>
-                  Escolha uma transportadora que já existe na base oficial para a origem entrar dentro dela, em vez de criar um cadastro separado.
-                </span>
-              </label>
-            ) : null}
-            {isReajusteNegociacao(modalAprovacao) ? (
               <div className="sim-alert info" style={{ marginTop: 12 }}>
-                Reajuste aprovado: a tabela anterior sera mantida no historico e a nova proposta podera ser promovida como oficial a partir da vigencia informada.
+                Ao confirmar, abre a tela de publicação para escolher a transportadora, a origem de destino e se a tabela substitui a atual a partir da vigência ou entra como nova aba. Nada vai para a base oficial sem destino definido.
               </div>
             ) : null}
             <label style={{ marginTop: 12 }}>Observacao da aprovacao

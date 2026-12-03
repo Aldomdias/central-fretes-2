@@ -1,4 +1,6 @@
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
+import { carregarEntregasAprovadas } from './entregaPortalService';
+import { carregarBaixasAprovadas } from './baixaEntregaService';
 
 // Status de entrega dos CT-es da auditoria, lido do tracking (tracking_rows).
 // Regra de pagamento: fatura só é liberada quando TODOS os CT-es estão entregues.
@@ -7,6 +9,13 @@ export const STATUS_ENTREGA = {
   NAO_ENTREGUE: 'NAO_ENTREGUE', // achado no tracking, sem data de entrega
   SEM_TRACKING: 'SEM_TRACKING', // não achado no tracking
 };
+
+// Comprovante enviado pela transportadora (portal) e aprovado pelo auditor conta como entregue.
+export const ORIGEM_COMPROVANTE = 'COMPROVANTE';
+// Baixa em massa por planilha, aprovada pela gestao.
+export const ORIGEM_BAIXA_MANUAL = 'BAIXA_MANUAL';
+// NF entregue informada pela API do Transporte (tabela nfs_entregues_transporte).
+export const ORIGEM_API_TRANSPORTE = 'API_TRANSPORTE';
 
 export const ROTULO_ENTREGA = {
   ENTREGUE: 'Entregue',
@@ -92,6 +101,63 @@ export async function buscarStatusEntregaCtes(registros = []) {
       if (id) aplicar(id, l);
     }
   }
+  // API do Transporte (NFs entregues, sincronizada pelo cron /api/sync-nfs-entregues): casa pela chave da NF.
+  const nfesSemEntrega = [...porNfe.entries()]
+    .filter(([, id]) => resultado.get(id)?.status !== STATUS_ENTREGA.ENTREGUE)
+    .map(([nfe]) => nfe);
+  if (nfesSemEntrega.length) {
+    try {
+      const supabase = getSupabaseClient();
+      for (let i = 0; i < nfesSemEntrega.length; i += LOTE) {
+        const { data, error } = await supabase.from('nfs_entregues_transporte')
+          .select('chave_nf,data_entrega')
+          .in('chave_nf', nfesSemEntrega.slice(i, i + LOTE))
+          .not('data_entrega', 'is', null);
+        if (error) throw error;
+        (data || []).forEach((l) => {
+          const id = porNfe.get(soDigitos(l.chave_nf));
+          if (id) resultado.set(id, { status: STATUS_ENTREGA.ENTREGUE, dataEntrega: l.data_entrega, origem: ORIGEM_API_TRANSPORTE });
+        });
+      }
+    } catch (error) {
+      console.warn('[Entrega] API do Transporte indisponivel.', error?.message || error);
+    }
+  }
+  // Comprovante aprovado pelo auditor vale como entrega mesmo sem data no tracking.
+  const pendentes = [...resultado.entries()].filter(([, v]) => v.status !== STATUS_ENTREGA.ENTREGUE).map(([id]) => id);
+  if (pendentes.length) {
+    const aprovadas = await carregarEntregasAprovadas(pendentes);
+    aprovadas.forEach((linha, id) => {
+      resultado.set(id, { status: STATUS_ENTREGA.ENTREGUE, dataEntrega: linha.validado_em || null, origem: ORIGEM_COMPROVANTE });
+    });
+  }
+  // Baixa em massa (planilha) aprovada pela gestao tambem vale como entrega.
+  const aindaPendentes = [...resultado.entries()].filter(([, v]) => v.status !== STATUS_ENTREGA.ENTREGUE).map(([id]) => id);
+  if (aindaPendentes.length) {
+    const baixas = await carregarBaixasAprovadas(aindaPendentes);
+    baixas.forEach((linha, id) => {
+      resultado.set(id, { status: STATUS_ENTREGA.ENTREGUE, dataEntrega: linha.data_entrega || linha.decidido_em || null, origem: ORIGEM_BAIXA_MANUAL });
+    });
+    // Baixa feita quando a linha da fatura so tinha o NUMERO do CT-e (sem chave) fica gravada pelo numero; depois a
+    // chave e vinculada pela base e o CT-e passa a ser procurado pela chave. Tenta tambem pelo numero, mas so vale
+    // baixa da MESMA fatura (numero de CT-e se repete entre transportadoras).
+    const porNumero = new Map();
+    registros.forEach((r) => {
+      const id = chaveEntregaRegistro(r);
+      const numero = String(r.numero_cte || '').trim();
+      if (id && numero && numero !== id && r.fatura_id && resultado.get(id)?.status !== STATUS_ENTREGA.ENTREGUE) {
+        porNumero.set(numero, [...(porNumero.get(numero) || []), { id, faturaId: String(r.fatura_id) }]);
+      }
+    });
+    if (porNumero.size) {
+      const baixasNumero = await carregarBaixasAprovadas([...porNumero.keys()]);
+      baixasNumero.forEach((linha, numero) => {
+        (porNumero.get(numero) || []).filter((alvo) => alvo.faturaId === String(linha.fatura_id || '')).forEach(({ id }) => {
+          resultado.set(id, { status: STATUS_ENTREGA.ENTREGUE, dataEntrega: linha.data_entrega || linha.decidido_em || null, origem: ORIGEM_BAIXA_MANUAL });
+        });
+      });
+    }
+  }
   return resultado;
 }
 
@@ -116,4 +182,28 @@ export function resumirEntregaPorFatura(registros = [], statusPorChave = new Map
   return [...faturas.values()]
     .map((f) => ({ ...f, liberada: f.carregando === 0 && f.pendentes.length === 0 }))
     .sort((a, b) => (a.liberada - b.liberada) || (b.pendentes.length - a.pendentes.length));
+}
+
+/** Chave da NF de cada CT-e pelo tracking: Map(chave_cte -> chave_nfe de 44 digitos). Falha = mapa vazio. */
+export async function buscarChavesNfeTracking(chavesCte = []) {
+  const mapa = new Map();
+  const unicas = [...new Set(chavesCte.map(soDigitos).filter((c) => c.length === 44))];
+  if (!isSupabaseConfigured() || !unicas.length) return mapa;
+  try {
+    const supabase = getSupabaseClient();
+    for (let i = 0; i < unicas.length; i += LOTE) {
+      const { data, error } = await supabase.from('tracking_rows')
+        .select('chave_cte,chave_nfe')
+        .in('chave_cte', unicas.slice(i, i + LOTE))
+        .limit(2000);
+      if (error) throw error;
+      (data || []).forEach((l) => {
+        const nfe = soDigitos(l.chave_nfe);
+        if (nfe.length === 44 && !mapa.has(soDigitos(l.chave_cte))) mapa.set(soDigitos(l.chave_cte), nfe);
+      });
+    }
+  } catch (error) {
+    console.warn('[Chave NF] tracking indisponivel.', error?.message || error);
+  }
+  return mapa;
 }

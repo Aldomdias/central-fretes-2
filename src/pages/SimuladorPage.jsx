@@ -1,3 +1,5 @@
+import { criarGerencialReajuste, acumularGerencialReajuste, consolidarGerenciaisReajuste } from '../utils/laudoGerencialReajuste';
+import { LaudoGerencialReajuste } from '../components/laudos/LaudoGerencialReajuste';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { gerarHtmlLaudoProjecaoAderencia, gerarWorkbookTabelaSugerida, planejarAjustesParaAderencia } from '../utils/tabelaSugeridaAderencia';
@@ -29,6 +31,7 @@ import { carregarGradeFreteCentralizada, salvarGradeFreteCentralizada, restaurar
 import { buscarBaseSimulacaoDb, buscarBaseSimulacaoPorRotasDb, carregarMunicipiosIbgeDb, carregarOpcoesSimuladorDb, carregarOrigensTransportadoraDb, resolverDestinoIbgeDb, listarCoberturaDestinoDb } from '../services/freteDatabaseService';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import { aguardarVezProcessamento, atualizarProcessamentoPesado, criarProcessamentoPesado, finalizarProcessamentoPesado, verificarTarefaPesadaAtiva } from '../services/processamentoFilaService';
+import { iniciarProcessoTelemetria } from '../services/telemetriaService';
 import { carregarVinculosTransportadoras, criarMapaVinculosTransportadoras, aplicarVinculoTransportadora } from '../services/vinculosTransportadorasService';
 import {
   carregarSimulacaoRealizadoMensal,
@@ -48,11 +51,13 @@ import {
   importarTabelaOficialParaNegociacao,
   listarNegociacoesDaTransportadora,
   salvarResultadoSimulacaoNegociacao,
+  carregarSimulacaoSalvaDaNegociacao,
 } from '../services/tabelasNegociacaoService';
 import {
   converterTabelasNegociacaoParaSimulador,
   nomesTabelasNegociacaoSimulador,
   labelTabelaNegociacaoSimulador,
+  marcarDesambiguacaoNegociacoesSimulador,
 } from '../utils/tabelasNegociacaoSimuladorAdapter';
 import { LaudoNegociacaoTemplate } from '../components/laudos';
 import amdLogo from '../assets/amd-log.png';
@@ -70,16 +75,20 @@ import {
   TOMADORES_CTE_PADRAO,
 } from '../services/cteBasePolicy';
 import {
-  resolverCubagemTracking,
   validarCubagemOperacional,
   criarTrackingAgregado,
-  somarTrackingAgregado,
+  adicionarTrackingNoMapa,
+  cubagemTrackingParaCalculo,
 } from '../utils/trackingCubagem';
+import { enriquecerRealizadoComTracking } from '../services/realizadoTrackingEnrichment';
+import { gravarHandoffSaidaTransportadora, urlTelaSaidaTransportadora } from '../utils/saidaTransportadoraHandoff';
 import { resolverPesoCteRealizado } from '../utils/pesoRealizadoSimulador';
+import { cederThread, esperarLeve } from '../utils/cederThread';
+
 
 
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return esperarLeve(ms);
 }
 
 function isFetchNetworkError(error) {
@@ -1134,6 +1143,7 @@ function ResultadoCard({ item }) {
                 <div key={`taxa-vinculada-${indice}`}>
                   {taxa.nome || `Taxa coringa ${indice + 1}`}: <strong>{formatMoney(taxa.valor)}</strong>
                   {Number(taxa.valorPorPeso) > 0 && <span> ({formatMoney(taxa.valorPorPeso)} / {Number(taxa.pesoBase) || 100} kg)</span>}
+                  {Number(taxa.valorKg) > 0 && <span> ({formatMoney(taxa.valorKg)}/kg{Number(taxa.franquiaKg) > 0 ? ` acima de ${Number(taxa.franquiaKg)} kg` : ''}{Number(taxa.min) > 0 ? `, mín. ${formatMoney(taxa.min)}` : ''})</span>}
                   {Number(taxa.pct) > 0 && <span> ({formatPercent(taxa.pct)} sobre NF)</span>}
                   {Number(taxa.valorFixo) > 0 && <span> (fixo)</span>}
                 </div>
@@ -1213,14 +1223,7 @@ function cubagemRealizado(row = {}, filtros = {}) {
   // O CT-e pode trazer cubagem divergente, então não usamos cubagem do CT-e como fallback.
   if (!row.trackingMatch) return 0;
 
-  const total = numeroRealizado(row.cubagemTotal || row.cubagem_total);
-  if (total > 0) return total;
-
-  const unitaria = numeroRealizado(row.cubagemUnitaria || row.cubagem_unitaria);
-  const volumes = volumeRealizado(row);
-
-  if (unitaria > 0 && volumes > 0) return unitaria * volumes;
-  return 0;
+  return cubagemTrackingParaCalculo(row);
 }
 
 
@@ -1276,12 +1279,6 @@ function validarCubagemTracking({ cubagemTotal = 0, qtdVolumes = 0, peso = 0 }) 
 
 // criarTrackingAgregado/somarTrackingAgregado agora vivem em utils/trackingCubagem.js
 // (compartilhados com a Gestão Base e testados em test/freteCalcEngine.test.js).
-
-function adicionarTrackingNoMapa(mapa, chave, item) {
-  if (!chave) return;
-  const atual = mapa.get(chave);
-  mapa.set(chave, somarTrackingAgregado(atual, item));
-}
 
 async function buscarTrackingParaRealizado(rows = [], onProgresso = null) {
   const vazio = { mapaChaveCte: new Map(), mapaChaveNfe: new Map(), mapaNota: new Map(), mapaNumeroCte: new Map(), total: 0, erro: '' };
@@ -1356,10 +1353,11 @@ async function buscarTrackingParaRealizado(rows = [], onProgresso = null) {
 
       (data || []).forEach((item) => {
         totalEncontrado += 1;
-        if (tipo === 'CHAVE_CTE') adicionarTrackingNoMapa(mapaChaveCte, normalizarChaveLongaTracking(item.chave_cte), criarTrackingAgregado(item, 'RAW_CHAVE_CTE'));
-        if (tipo === 'CHAVE_NFE') adicionarTrackingNoMapa(mapaChaveNfe, normalizarChaveLongaTracking(item.chave_nfe), criarTrackingAgregado(item, 'RAW_CHAVE_NFE'));
-        if (tipo === 'NOTA') adicionarTrackingNoMapa(mapaNota, apenasDigitosTracking(item.nota_fiscal), criarTrackingAgregado(item, 'RAW_NOTA_FISCAL'));
-        if (tipo === 'NUMERO_CTE') adicionarTrackingNoMapa(mapaNumeroCte, apenasDigitosTracking(item.cte_numero), criarTrackingAgregado(item, 'RAW_NUMERO_CTE'));
+        const bruta = numeroRealizado(item.cubagem_final) || numeroRealizado(item.cubagem_total);
+        if (tipo === 'CHAVE_CTE') adicionarTrackingNoMapa(mapaChaveCte, normalizarChaveLongaTracking(item.chave_cte), criarTrackingAgregado(item, 'RAW_CHAVE_CTE'), bruta);
+        if (tipo === 'CHAVE_NFE') adicionarTrackingNoMapa(mapaChaveNfe, normalizarChaveLongaTracking(item.chave_nfe), criarTrackingAgregado(item, 'RAW_CHAVE_NFE'), bruta);
+        if (tipo === 'NOTA') adicionarTrackingNoMapa(mapaNota, apenasDigitosTracking(item.nota_fiscal), criarTrackingAgregado(item, 'RAW_NOTA_FISCAL'), bruta);
+        if (tipo === 'NUMERO_CTE') adicionarTrackingNoMapa(mapaNumeroCte, apenasDigitosTracking(item.cte_numero), criarTrackingAgregado(item, 'RAW_NUMERO_CTE'), bruta);
       });
     }
   }
@@ -1401,151 +1399,6 @@ async function buscarTrackingParaRealizado(rows = [], onProgresso = null) {
     total: totalEncontrado,
     erro: '',
     aviso: erroView ? `View agregada indisponível, usado fallback raw: ${erroView}` : '',
-  };
-}
-
-function obterTrackingDaLinha(row = {}, mapas) {
-  if (!mapas) return null;
-  const chaveCte = normalizarChaveLongaTracking(row.chaveCte);
-  const chaveNfe = normalizarChaveLongaTracking(row.chaveNfe);
-  const nota = apenasDigitosTracking(row.notaFiscal);
-  const numeroCte = apenasDigitosTracking(row.numeroCte);
-
-  const porChaveCte = chaveCte ? mapas.mapaChaveCte?.get(chaveCte) : null;
-  const porChaveNfe = chaveNfe ? mapas.mapaChaveNfe?.get(chaveNfe) : null;
-  const porNota = nota ? mapas.mapaNota?.get(nota) : null;
-  const porNumeroCte = numeroCte ? mapas.mapaNumeroCte?.get(numeroCte) : null;
-
-  const origemCte = String(porChaveCte?.origem_vinculo_tracking || '');
-  const rawPreferencial = [porChaveNfe, porNota, porNumeroCte].find((item) => item && !String(item.origem_vinculo_tracking || '').startsWith('VIEW_'));
-  if (rawPreferencial && (!porChaveCte || origemCte.startsWith('VIEW_'))) return rawPreferencial;
-
-  if (porChaveCte) return porChaveCte;
-  if (porChaveNfe) return porChaveNfe;
-  if (porNota) return porNota;
-  if (porNumeroCte) return porNumeroCte;
-
-  return null;
-}
-
-function enriquecerRealizadoComTracking(rows = [], mapasTracking) {
-  let vinculados = 0;
-  let semTracking = 0;
-  let volumesTracking = 0;
-  let cubagemTracking = 0;
-  let cubagemOutliers = 0;
-
-  const linhas = (rows || []).map((row) => {
-    const tracking = obterTrackingDaLinha(row, mapasTracking);
-
-    // Regra do realizado:
-    // cubagem e volumes devem vir obrigatoriamente do Tracking.
-    // Se não houver vínculo, zera esses campos para não contaminar cálculo e capacidade.
-    if (!tracking) {
-      semTracking += 1;
-      return {
-        ...row,
-        trackingMatch: false,
-        trackingPendente: true,
-        qtdVolumes: 0,
-        cubagemUnitaria: 0,
-        cubagemTotal: 0,
-        pesoCubado: 0,
-      };
-    }
-
-    vinculados += 1;
-
-    const qtdVolumesTracking = numeroRealizado(tracking.qtd_volumes);
-    const cubagemUnitariaTracking = numeroRealizado(tracking.cubagem_unitaria);
-    const cubagemTotalDiretaTracking = numeroRealizado(tracking.cubagem_total);
-    const cubagemTotalTracking = cubagemTotalDiretaTracking > 0
-      ? cubagemTotalDiretaTracking
-      : cubagemUnitariaTracking > 0 && qtdVolumesTracking > 0
-        ? cubagemUnitariaTracking * qtdVolumesTracking
-        : 0;
-
-    const pesoFisico = numeroRealizado(row.peso)
-      || numeroRealizado(tracking.peso)
-      || numeroRealizado(row.pesoDeclarado)
-      || numeroRealizado(tracking.peso_declarado);
-    const cubagemResolvida = resolverCubagemTracking({
-      cubagemUnitaria: cubagemUnitariaTracking,
-      cubagemTotal: cubagemTotalTracking,
-      pesoCubadoOriginal: numeroRealizado(tracking.peso_cubado),
-      volumes: qtdVolumesTracking,
-      pesoFisico,
-    });
-    const cubagemFoiMultiplicadaPorVolumes = cubagemResolvida.totalFoiMultiplicadoPorVolumes;
-    const cubagemCandidata = cubagemResolvida.cubagemAplicada;
-    const cubagemValidada = validarCubagemOperacional({
-      cubagemTotal: cubagemCandidata,
-      qtdVolumes: qtdVolumesTracking,
-      peso: pesoFisico,
-    });
-    const cubagemUnitariaComoTotal = cubagemValidada.outlier
-      && cubagemUnitariaTracking > 0
-      && cubagemUnitariaTracking <= cubagemValidada.limiteCubagem
-      ? cubagemUnitariaTracking
-      : 0;
-    const cubagemTotalAplicada = cubagemUnitariaComoTotal || cubagemValidada.cubagemTotal;
-    const pesoCubadoTracking = cubagemValidada.outlier ? 0 : cubagemTotalAplicada * 300;
-
-    if (cubagemValidada.outlier) cubagemOutliers += 1;
-    if (qtdVolumesTracking > 0) volumesTracking += qtdVolumesTracking;
-    if (cubagemTotalAplicada > 0) cubagemTracking += cubagemTotalAplicada;
-
-    return {
-      ...row,
-      trackingMatch: true,
-      trackingPendente: false,
-      trackingTransportadora: tracking.transportadora || '',
-      trackingLinhas: Number(tracking.linhas_tracking || 1),
-      trackingOrigemVinculo: tracking.origem_vinculo_tracking || '',
-
-      chaveCte: row.chaveCte || tracking.chave_cte || '',
-      chaveNfe: row.chaveNfe || tracking.chave_nfe || '',
-      notaFiscal: row.notaFiscal || tracking.nota_fiscal || '',
-      numeroCte: row.numeroCte || tracking.cte_numero || '',
-
-      // Campos de capacidade e cubagem: sempre do Tracking.
-      // Se a cubagem do Tracking vier fora de escala, ela é zerada para o cálculo usar peso real.
-      qtdVolumes: qtdVolumesTracking,
-      cubagemUnitaria: cubagemUnitariaTracking,
-      cubagemTotal: cubagemTotalAplicada,
-      cubagemTotalOriginalTracking: cubagemValidada.cubagemOriginal,
-      cubagemOutlierTracking: cubagemValidada.outlier,
-      cubagemCorrigidaTracking: Boolean(cubagemFoiMultiplicadaPorVolumes || cubagemUnitariaComoTotal),
-      cubagemTotalArmazenadaTracking: cubagemTotalTracking,
-      limiteCubagemTracking: cubagemValidada.limiteCubagem,
-      pesoCubado: pesoCubadoTracking,
-
-      // O peso físico do CT-e prevalece. O Tracking apenas complementa quando o CT-e não informa peso.
-      // Isso impede reutilizar peso cubado do Tracking depois que sua cubagem foi rejeitada como outlier.
-      pesoDeclarado: pesoFisico,
-
-      // Valor NF continua priorizando o CT-e por enquanto para não misturar regras nesta entrega.
-      valorNF: numeroRealizado(row.valorNF) || numeroRealizado(tracking.valor_nf),
-
-      canal: row.canal || tracking.canal || '',
-      ibgeOrigem: row.ibgeOrigem || String(tracking.ibge_origem || '').replace(/\D/g, '').slice(0, 7),
-      ibgeDestino: row.ibgeDestino || String(tracking.ibge_destino || '').replace(/\D/g, '').slice(0, 7),
-      cidadeOrigem: row.cidadeOrigem || tracking.cidade_origem || '',
-      ufOrigem: row.ufOrigem || String(tracking.uf_origem || '').toUpperCase(),
-      cidadeDestino: row.cidadeDestino || tracking.cidade_destino || '',
-      ufDestino: row.ufDestino || String(tracking.uf_destino || '').toUpperCase(),
-    };
-  });
-
-  return {
-    linhas,
-    vinculados,
-    semTracking,
-    volumesTracking,
-    cubagemTracking,
-    cubagemOutliers,
-    erroTracking: mapasTracking?.erro || '',
-    avisoTracking: mapasTracking?.aviso || '',
   };
 }
 
@@ -2155,6 +2008,8 @@ function resumirRealizadoPorOrigem(rows = [], baseOnline = [], filtros = {}, cid
       valorNF: nf,
       cubagem: cubagemLinha,
       ignorarCubagem: filtros.ignorarCubagem,
+      fatorCubagemPadrao: 300,
+      cubagemSomenteInformada: true,
       destinoCodigo: destino,
       cidadePorIbge,
       gradeCanal,
@@ -2543,6 +2398,8 @@ function simularLinhaRealizadoComFallback({ baseOnline = [], row = {}, canal = '
       valorNF: nf,
       cubagem: cubagemRealizado(row, filtros),
       ignorarCubagem: filtros.ignorarCubagem,
+      fatorCubagemPadrao: 300,
+      cubagemSomenteInformada: true,
       destinoCodigo: destino,
       cidadePorIbge,
       gradeCanal,
@@ -2561,6 +2418,8 @@ function simularLinhaRealizadoComFallback({ baseOnline = [], row = {}, canal = '
     valorNF: nf,
     cubagem: cubagemRealizado(row, filtros),
     ignorarCubagem: filtros.ignorarCubagem,
+    fatorCubagemPadrao: 300,
+    cubagemSomenteInformada: true,
     destinoCodigo: destino,
     cidadePorIbge,
     gradeCanal,
@@ -3366,6 +3225,7 @@ function consolidarResultadosRealizadoSalvos(analises = []) {
   if (!resultados.length) throw new Error('Nenhum resultado salvo para unificar.');
 
   const base = { ...resultados[0] };
+  base.gerencialReajuste = consolidarGerenciaisReajuste(resultados.map(r => r.gerencialReajuste));
   CAMPOS_SOMA_RESULTADO_SALVO.forEach((campo) => {
     base[campo] = resultados.reduce((acc, item) => acc + numeroConsolidacaoRealizado(item[campo]), 0);
   });
@@ -3478,6 +3338,7 @@ const CAMPOS_ESCALARES_SIMULACAO_REALIZADO = [
 // do período (mesmo no modo parcelas) para dias/meses saírem corretos.
 function criarEstadoSimulacaoRealizado({ rows = [], filtros = {} } = {}) {
   const estado = {
+    gerencialReajuste: criarGerencialReajuste(),
     rotasMap: new Map(),
     cotacaoMap: new Map(),
     transportadorasMap: new Map(),
@@ -3517,6 +3378,7 @@ function serializarEstadoSimulacaoRealizado(estado) {
   CAMPOS_ESCALARES_SIMULACAO_REALIZADO.forEach((campo) => { escalares[campo] = estado[campo]; });
   return JSON.stringify({
     v: 1,
+    gerencialReajuste: estado.gerencialReajuste,
     escalares,
     dias: estado.dias,
     meses: estado.meses,
@@ -3553,6 +3415,7 @@ function desserializarEstadoSimulacaoRealizado(texto) {
   const dados = JSON.parse(texto);
   const estado = criarEstadoSimulacaoRealizado();
   Object.assign(estado, dados.escalares || {});
+  estado.gerencialReajuste = dados.gerencialReajuste || criarGerencialReajuste();
   estado.dias = Number(dados.dias) || 1;
   estado.meses = Number(dados.meses) || 1;
   estado.rotasMap = new Map((dados.rotas || []).map(([chave, rota]) => [chave, { ...rota, vencedores: new Map(rota.vencedores || []) }]));
@@ -3686,7 +3549,14 @@ async function processarLinhasSimulacaoRealizado(estado, { rows = [], baseOnline
     metricaReal.peso += pesoLinha;
     metricaReal.volumes += vol;
 
+    const proprioGerencial = Boolean(filtros.transportadoraBaseRealizado) && transportadoraCompativelSimulador(row.transportadora || '', filtros.transportadoraBaseRealizado);
+    const registrarGerencial = (cotacoes = {}) => acumularGerencialReajuste(estado.gerencialReajuste, {
+      origem, ufOrigem: row.ufOrigem, destino: row.cidadeDestino, ufDestino: row.ufDestino,
+      cte: row.numeroCte, chaveCte: row.chaveCte, proprio: proprioGerencial,
+      realizado: row.valorCte == null ? null : valorCte, compararConcorrentes: Boolean(filtros.compararConcorrentes), ...cotacoes,
+    });
     if (!destino) {
+      registrarGerencial();
       diagnostico.linhasSemIbgeDestino += 1;
       ctesSemTabelaGeral += 1;
       continue;
@@ -3708,6 +3578,7 @@ async function processarLinhasSimulacaoRealizado(estado, { rows = [], baseOnline
 
     const vencedor = resultado[0] || null;
     if (!vencedor) {
+      registrarGerencial();
       diagnostico.linhasSemResultado += 1;
       const destinoLabelDiag = `${row.cidadeDestino || ''}/${row.ufDestino || ''} ${destino}`.trim();
       diagnostico.destinosSemResultado.set(destinoLabelDiag, (diagnostico.destinosSemResultado.get(destinoLabelDiag) || 0) + 1);
@@ -3802,6 +3673,14 @@ async function processarLinhasSimulacaoRealizado(estado, { rows = [], baseOnline
         freteTabelaAtualPropria = numeroRealizado(itemTabelaAtualPropria.total);
       }
     }
+    const precosConcorrentesGerencial = resultado.filter(item => item !== itemSelecionada
+      && !transportadoraCompativelSimulador(item.transportadora, filtros.transportadoraBaseRealizado || transportadoraSelecionada))
+      .map(item => Number(item.total)).filter(v => Number.isFinite(v) && v > 0);
+    registrarGerencial({
+      proposta: itemSelecionada ? Number(itemSelecionada.total) : null,
+      atual: itemTabelaAtualPropria ? Number(itemTabelaAtualPropria.total) : null,
+      concorrente: precosConcorrentesGerencial.length ? Math.min(...precosConcorrentesGerencial) : null,
+    });
     const nomeBaseComparativaNorm = normalizarTransportadoraSimulador(filtros.transportadoraBaseRealizado || transportadoraSelecionada || '');
     const transportadoraLinhaEhBaseComparativa = Boolean(
       nomeBaseComparativaNorm
@@ -4463,6 +4342,7 @@ function finalizarSimulacaoRealizado(estado, { transportadoraSelecionada = '' } 
     pareto80Volume,
     ctesDetalhes: ctesDetalhes.sort((a, b) => b.savingSelecionada - a.savingSelecionada || b.diferencaParaVencedor - a.diferencaParaVencedor),
     ctesAjusteRotaExcel,
+    gerencialReajuste: estado.gerencialReajuste,
     ctesDetalhesTotal: ctesAnalisados,
     ctesDetalhesLimitados: ctesAnalisados > ctesDetalhes.length,
     ctesDetalhesLimite: MAX_CTES_DETALHES_REALIZADO,
@@ -4556,7 +4436,13 @@ export default function SimuladorPage({ transportadoras = [] }) {
     atualizadoEm: '',
   });
   const [carregandoOpcoes, setCarregandoOpcoes] = useState(false);
-  const [negociacoesSimulador, setNegociacoesSimulador] = useState([]);
+  const [negociacoesSimuladorBase, setNegociacoesSimulador] = useState([]);
+  // Duas negociações sem rótulo com a mesma transportadora+origem+rodada
+  // ganham a data de criação no rótulo, para o simulador separar uma da outra.
+  const negociacoesSimulador = useMemo(
+    () => marcarDesambiguacaoNegociacoesSimulador(negociacoesSimuladorBase),
+    [negociacoesSimuladorBase]
+  );
   const [carregandoNegociacoesSimulador, setCarregandoNegociacoesSimulador] = useState(false);
   const [erroNegociacoesSimulador, setErroNegociacoesSimulador] = useState('');
   const [negociacoesAtualizadasEm, setNegociacoesAtualizadasEm] = useState('');
@@ -4839,7 +4725,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
   // real do CT-e (ignora cubagem por completo) em vez do maior entre peso e peso
   // cubado. O percentual de contingência serve pra simular, de forma controlada,
   // o efeito que a cubagem teria no peso — plano B até a fórmula ser validada.
-  const [usarPesoCteRealizado, setUsarPesoCteRealizado] = useState(true);
+  const [usarPesoCteRealizado, setUsarPesoCteRealizado] = useState(false);
   // Persistidos em localStorage: sem isso, um F5 zerava esses campos e o
   // usuário precisava redigitar transportadora/origem toda vez, caindo de
   // volta no nome ruim da negociação ("Gbex Reajuste" em vez de "GUANABARA
@@ -5083,7 +4969,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
     setEtapaNegociacoesSimulador('lista');
 
     try {
-      const capas = await listarCapasNegociacaoParaSimulacao({ tipoTabela: 'FRACIONADO' });
+      const capas = marcarDesambiguacaoNegociacoesSimulador(await listarCapasNegociacaoParaSimulacao({ tipoTabela: 'FRACIONADO' }));
 
       // Preserva os detalhes já hidratados (itens/taxas) ao recarregar a lista,
       // para não perder o que já foi buscado da negociação selecionada.
@@ -5719,6 +5605,119 @@ export default function SimuladorPage({ transportadoras = [] }) {
       || null;
   }, [negociacoesSimulador, resultadoRealizado]);
 
+  // Abertura vinda de Negociações: ?nf_page=simulador&nf_sim_neg=<id>&nf_sim_reg=<registro>
+  // carrega a simulação salva na negociação direto no Simulador do realizado.
+  const [aberturaNegociacaoStatus, setAberturaNegociacaoStatus] = useState('');
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const params = new URLSearchParams(window.location.search);
+    const negociacaoId = params.get('nf_sim_neg') || '';
+    if (!negociacaoId) return undefined;
+    const registroId = params.get('nf_sim_reg') || '';
+    params.delete('nf_sim_neg');
+    params.delete('nf_sim_reg');
+    const qs = params.toString();
+    window.history.replaceState(window.history.state, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+
+    let ativo = true;
+    setModoTabelaVsTabela(false);
+    setAba('realizado');
+    setAberturaNegociacaoStatus('Carregando a simulação salva na negociação...');
+    (async () => {
+      try {
+        const { tabela, registro } = await carregarSimulacaoSalvaDaNegociacao(negociacaoId, registroId);
+        const resumo = registro.resumo || {};
+        let base = null;
+        let completa = false;
+        let avisoCompleta = '';
+        if (resumo.analise_completa_id) {
+          try {
+            const pacote = await carregarSimulacaoRealizadoMensal(resumo.analise_completa_id);
+            if (pacote?.resultado) {
+              base = pacote.resultado;
+              completa = true;
+            }
+          } catch (erroCompleta) {
+            avisoCompleta = erroCompleta.message || 'cópia completa indisponível';
+          }
+        }
+        if (!base) base = resumo;
+        if (!ativo) return;
+        const rotuloNegociacao = `${tabela.transportadora || 'Negociação'}${tabela.origem ? ` — ${tabela.origem}` : ''}`;
+        setResultadoRealizado({
+          ...base,
+          filtros: { ...(resumo.filtros || {}), ...(base.filtros || {}) },
+          laudos: base.laudos || resumo.laudos || null,
+          laudosEmail: base.laudosEmail || resumo.laudosEmail || null,
+          negociacaoId: tabela.id,
+          negociacaoNome: tabela.transportadora,
+          negociacaoLabel: rotuloNegociacao,
+          origemResultado: 'negociacao_salva',
+          visaoNegociacao: {
+            id: tabela.id,
+            rotulo: rotuloNegociacao,
+            rodada: registro.rodada || resumo.rodada || 1,
+            canal: registro.canal || resumo.canal || resumo.filtros?.canal || '',
+            salvoEm: registro.criado_em || resumo.salvo_em || '',
+            completa,
+            avisoCompleta,
+          },
+        });
+        setFiltroDetalhe('');
+        setPaginaDetalhe(0);
+        setLinhasExpandidas(new Set());
+        setAberturaNegociacaoStatus('');
+      } catch (error) {
+        if (!ativo) return;
+        setAberturaNegociacaoStatus('');
+        setErroSimulacao(error.message || 'Erro ao abrir a simulação salva na negociação.');
+      }
+    })();
+    return () => { ativo = false; };
+  }, []);
+
+  // Guarda a simulação inteira (CT-es, rotas, laudos) para que a negociação
+  // possa reabri-la no Simulador. Falha aqui não impede salvar o resumo.
+  const salvarAnaliseCompletaDaNegociacao = async (resultado, rotulo = '') => {
+    if (!resultado?.ctesAnalisados) return { id: '', nome: '', aviso: '' };
+    try {
+      const filtros = resultado.filtros || {};
+      const salva = await salvarSimulacaoRealizadoMensal({
+        resultado,
+        filtros: {
+          transportadora: filtros.transportadora || transportadoraRealizado,
+          canal: filtros.canal || canalRealizado,
+          origem: filtros.origem || origemRealizado,
+          inicio: filtros.inicio || inicioRealizado,
+          fim: filtros.fim || fimRealizado,
+        },
+        nome: `[Negociação] ${rotulo || resultado.negociacaoLabel || resultado.negociacaoNome || filtros.transportadora || 'simulação'}${filtros.origem ? ` — ${filtros.origem}` : ''}${filtros.canal ? ` — ${filtros.canal}` : ''}`,
+      });
+      return { id: salva?.id || '', nome: salva?.nome || '', aviso: '' };
+    } catch (error) {
+      return { id: '', nome: '', aviso: error.message || 'não foi possível guardar a simulação completa' };
+    }
+  };
+
+  // Abre a Simular Saída de Transportadora numa nova aba com o mesmo recorte
+  // desta análise (período, canal, transportadora executada) e a tabela em
+  // negociação já marcada — para ver, no mesmo estudo, o impacto de aceitar o
+  // reajuste e o impacto de trocar a transportadora.
+  const abrirSaidaTransportadoraDaNegociacao = () => {
+    if (!resultadoRealizado?.negociacaoId) return;
+    const filtros = resultadoRealizado.filtros || {};
+    const negociacao = negociacaoResultadoRealizado || {};
+    gravarHandoffSaidaTransportadora({
+      dataInicio: filtros.inicio || inicioRealizado || '',
+      dataFim: filtros.fim || fimRealizado || '',
+      canal: filtros.canal || canalRealizado || negociacao.canal || '',
+      transportadora: filtros.transportadora || transportadoraRealizado || negociacao.transportadora_base_nome || negociacao.transportadora || '',
+      negociacaoId: resultadoRealizado.negociacaoId,
+      negociacaoLabel: resultadoRealizado.negociacaoLabel || negociacao.transportadora || '',
+    });
+    window.open(urlTelaSaidaTransportadora(), '_blank', 'noopener');
+  };
+
   const salvarResultadoNegociacaoRealizado = async () => {
     if (!resultadoRealizado) return;
 
@@ -5740,10 +5739,17 @@ export default function SimuladorPage({ transportadoras = [] }) {
         transportadoraBase: resultadoRealizado.transportadoraBaseRealizado || transportadoraBaseReajusteRealizado,
         analiseRotaFaixa: prepararAnaliseRotaFaixaParaNegociacao(resultadoRealizado),
       };
+      const laudosSalvar = prepararLaudosNegociacao(resultadoRealizado, contextoLaudos);
+      const analiseCompleta = await salvarAnaliseCompletaDaNegociacao(
+        { ...resultadoRealizado, laudosEmail: laudosEmailRealizado, laudos: laudosSalvar },
+        negociacaoResultadoRealizado?.transportadora || resultadoRealizado.negociacaoNome,
+      );
       const negociacaoAtualizada = await salvarResultadoSimulacaoNegociacao(negociacaoId, {
         ...resultadoRealizado,
         laudosEmail: laudosEmailRealizado,
-        laudos: prepararLaudosNegociacao(resultadoRealizado, contextoLaudos),
+        laudos: laudosSalvar,
+        analiseCompletaId: analiseCompleta.id,
+        analiseCompletaNome: analiseCompleta.nome,
       });
       setNegociacoesSimulador((anteriores) => (anteriores || []).map((tabela) => (
         tabela.id === negociacaoId
@@ -5754,7 +5760,10 @@ export default function SimuladorPage({ transportadoras = [] }) {
       const mensagemDisponibilidade = canaisPendentes.length
         ? `A negociação continua no Simulador para analisar: ${canaisPendentes.join(', ')}.`
         : 'Todos os canais da rodada foram analisados e a negociação saiu do Simulador.';
-      alert(`Resultado salvo em ${negociacaoAtualizada.transportadora || resultadoRealizado.negociacaoNome || 'negociação'}. ${mensagemDisponibilidade}`);
+      const mensagemAnalise = analiseCompleta.id
+        ? 'A simulação completa (CT-es, rotas e laudos) foi guardada e pode ser reaberta pela negociação.'
+        : `Atenção: só o resumo foi salvo (${analiseCompleta.aviso || 'simulação completa indisponível'}).`;
+      alert(`Resultado salvo em ${negociacaoAtualizada.transportadora || resultadoRealizado.negociacaoNome || 'negociação'}. ${mensagemDisponibilidade}\n\n${mensagemAnalise}`);
     } catch (error) {
       setErroSimulacao(error.message || 'Erro ao salvar resultado na negociação.');
     } finally {
@@ -5840,8 +5849,11 @@ export default function SimuladorPage({ transportadoras = [] }) {
       }
 
       atualizarProcessamentoUi('Salvando diagnóstico como marco inicial da negociação...', 85);
+      const analiseCompleta = await salvarAnaliseCompletaDaNegociacao(resultadoRealizado, `${nova.transportadora} — diagnóstico inicial (ciclo ${ciclo})`);
       const atualizada = await salvarResultadoSimulacaoNegociacao(nova.id, {
         ...resultadoRealizado,
+        analiseCompletaId: analiseCompleta.id,
+        analiseCompletaNome: analiseCompleta.nome,
         negociacaoId: nova.id,
         negociacaoNome: nova.transportadora,
         negociacaoLabel: `${nova.transportadora}${nova.origem ? ` — ${nova.origem}` : ''} — Revisão de competitividade (ciclo ${ciclo})`,
@@ -6564,32 +6576,63 @@ export default function SimuladorPage({ transportadoras = [] }) {
       return;
     }
 
-    if (!origemAnalise) {
-      setErroSimulacao('Para evitar travamento em bases B2C grandes, selecione uma Origem para quebrar a análise. Depois você pode repetir para Itajaí, Itupeva, Campo Grande etc.');
+    // Com "Incluir negociações" a origem pode ficar vazia: ela vem das próprias negociações da transportadora.
+    if (!origemAnalise && !incluirNegociacoesAnalise) {
+      setErroSimulacao('Para evitar travamento em bases B2C grandes, selecione uma Origem para quebrar a análise (ou marque "Incluir negociações" para usar a origem da negociação). Depois você pode repetir para Itajaí, Itupeva, Campo Grande etc.');
       return;
     }
 
-    iniciarProcessamentoUi('Análise de transportadora', `Preparando análise de ${transportadoraAnalise} em ${origemAnalise}...`, 8);
+    iniciarProcessamentoUi('Análise de transportadora', `Preparando análise de ${transportadoraAnalise}${origemAnalise ? ` em ${origemAnalise}` : ''}...`, 8);
 
     try {
       atualizarProcessamentoUi('Buscando apenas destinos da transportadora nesta origem/UF...', 28);
 
-      const baseOnline = await carregarBaseOnline({
-        canal: canalAnalise,
-        origem: origemAnalise,
-        nomeTransportadora: transportadoraAnalise,
-        ufDestino: ufAnalise,
-      });
-      const ibgesRecorteAnalise = extrairIbgesDestinoBaseSimulador(baseOnline, canalAnalise, origemAnalise);
-      const baseNegociacoes = incluirNegociacoesAnalise && (ufAnalise || ibgesRecorteAnalise.length)
-        ? await carregarNegociacoesComparacaoSimulador({
+      let baseOnline = [];
+      let baseNegociacoes = [];
+      let origemEfetiva = origemAnalise;
+
+      if (origemAnalise) {
+        baseOnline = await carregarBaseOnline({
           canal: canalAnalise,
           origem: origemAnalise,
+          nomeTransportadora: transportadoraAnalise,
+          ufDestino: ufAnalise,
+        });
+        const ibgesRecorteAnalise = extrairIbgesDestinoBaseSimulador(baseOnline, canalAnalise, origemAnalise);
+        // Transportadora só em negociação: base online vazia → busca as negociações sem recorte de destino.
+        baseNegociacoes = incluirNegociacoesAnalise
+          ? await carregarNegociacoesComparacaoSimulador({
+            canal: canalAnalise,
+            origem: origemAnalise,
+            transportadoraSelecionada: transportadoraAnalise,
+            ibgesDestino: ufAnalise ? [] : ibgesRecorteAnalise,
+            ufsDestino: ufAnalise ? [ufAnalise] : [],
+          })
+          : [];
+      } else {
+        // Sem origem: descobre as origens pelas negociações da transportadora.
+        baseNegociacoes = await carregarNegociacoesComparacaoSimulador({
+          canal: canalAnalise,
+          origem: '',
           transportadoraSelecionada: transportadoraAnalise,
-          ibgesDestino: ufAnalise ? [] : ibgesRecorteAnalise,
+          ibgesDestino: [],
           ufsDestino: ufAnalise ? [ufAnalise] : [],
-        })
-        : [];
+        });
+        const origensNegociacao = [...new Set(
+          baseNegociacoes.flatMap((t) => (t.origens || []).map((o) => String(o.cidade || '').trim()).filter(Boolean))
+        )];
+        if (origensNegociacao.length === 1) origemEfetiva = origensNegociacao[0];
+        for (const origemNeg of origensNegociacao.slice(0, 5)) {
+          const parcial = await carregarBaseOnline({
+            canal: canalAnalise,
+            origem: origemNeg,
+            nomeTransportadora: transportadoraAnalise,
+            ufDestino: ufAnalise,
+          });
+          baseOnline = mesclarBasesTransportadorasSimulador([baseOnline, parcial].filter((b) => b.length));
+        }
+        if (origemEfetiva) setOrigemAnalise(origemEfetiva);
+      }
       const baseAnaliseComNegoc = [
         ...baseOnline,
         ...baseNegociacoes,
@@ -6608,13 +6651,13 @@ export default function SimuladorPage({ transportadoras = [] }) {
       (lookupOnline.cidadePorIbge || new Map()).forEach((cidade, ibge) => mapaCidades.set(ibge, cidade));
 
       atualizarProcessamentoUi('Calculando aderência, saving e ranking da origem...', 84);
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await cederThread();
 
       const resultado = analisarTransportadoraPorGrade({
         transportadoras: baseAnaliseComNegoc,
         nomeTransportadora: transportadoraAnalise,
         canal: canalAnalise,
-        origem: origemAnalise,
+        origem: origemEfetiva,
         ufDestino: ufAnalise,
         grade: grade[canalAnalise] || grade.ATACADO || [],
         cidadePorIbge: mapaCidades,
@@ -6637,7 +6680,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
 
       setResultadoAnalise(resultadoFinal);
 
-      finalizarProcessamentoUi('Análise concluída', `Relatório gerado para ${transportadoraAnalise} em ${origemAnalise}.`, 100);
+      finalizarProcessamentoUi('Análise concluída', `Relatório gerado para ${transportadoraAnalise}${origemEfetiva ? ` em ${origemEfetiva}` : ''}.`, 100);
     } catch (error) {
       setErroSimulacao(error.message || 'Erro ao gerar análise. Tente uma origem menor ou atualize as opções.');
       finalizarProcessamentoUi('Erro na análise', 'A análise foi interrompida. Tente filtrar outra origem.', 100);
@@ -7210,6 +7253,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
     let tarefaFila = null;
     let erroExecucaoFila = null;
     let heartbeatFila = null;
+    let medicaoTelemetria = null;
     iniciarProcessamentoUi('Simulação do realizado', `Simulando ${rowsBase.length.toLocaleString('pt-BR')} CT-es filtrados...`, 20);
 
     // Permite que o botão e o painel de progresso apareçam antes do cálculo pesado.
@@ -7228,7 +7272,11 @@ export default function SimuladorPage({ transportadoras = [] }) {
           atualizarProcessamentoPesado(tarefaFila.id, { etapa: 'simulando', total: rowsBase.length });
         }, 15000);
       }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      medicaoTelemetria = iniciarProcessoTelemetria('SIMULACAO_REALIZADO', `Simulação / ${transportadoraRealizado || 'realizado'}`, {
+        itens: rowsBase.length,
+        metadados: { canal: canalRealizado, transportadora: transportadoraRealizado || null },
+      });
+      await cederThread();
       const ehReajusteSelecionado = ctx.ehReajusteSelecionado;
       const transportadoraBaseReajuste = ctx.transportadoraBaseReajuste;
       const nomeTabelaSelecionada = ctx.nomeTabelaSelecionada;
@@ -7358,6 +7406,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
             fim: ctx.fim,
             modo: ctx.modo,
             tipoNegociacao: ehReajusteSelecionado ? 'REAJUSTE_TABELA_EXISTENTE' : tipoNegociacaoSimulador(negociacaoRealizadoAtual),
+            compararConcorrentes: deveCompararConcorrentes,
             compararComProprioRealizado: ehReajusteSelecionado,
             transportadoraBaseRealizado: transportadoraBaseReajuste,
             compararTabelaAtualReajuste,
@@ -7451,6 +7500,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
           fim: ctx.fim,
           modo: ctx.modo,
           tipoNegociacao: ehReajusteSelecionado ? 'REAJUSTE_TABELA_EXISTENTE' : tipoNegociacaoSimulador(negociacaoRealizadoAtual),
+          compararConcorrentes: deveCompararConcorrentes,
           compararComProprioRealizado: ehReajusteSelecionado,
           transportadoraBaseRealizado: transportadoraBaseReajuste,
           compararTabelaAtualReajuste,
@@ -7505,6 +7555,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
           transportadoraTabelaUsada: nomeTabelaSelecionada,
           tipoNegociacao: ehReajusteSelecionado ? 'REAJUSTE_TABELA_EXISTENTE' : tipoNegociacaoSimulador(negociacaoRealizadoAtual),
           transportadoraBaseRealizado: transportadoraBaseReajuste,
+          compararConcorrentes: deveCompararConcorrentes,
           compararComProprioRealizado: ehReajusteSelecionado,
           compararTabelaAtualReajuste,
           usarTabelaAtualComoBaseRealizado,
@@ -7720,6 +7771,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
       finalizarProcessamentoUi('Erro na simulação do realizado', 'Não foi possível gerar o dossiê.', 100);
     } finally {
       if (heartbeatFila) window.clearInterval(heartbeatFila);
+      void medicaoTelemetria?.finalizar(erroExecucaoFila ? 'ERRO' : 'CONCLUIDO', erroExecucaoFila?.message || null);
       if (tarefaFila) {
         await finalizarProcessamentoPesado(tarefaFila.id, erroExecucaoFila ? 'ERRO' : 'CONCLUIDO', erroExecucaoFila?.message || null);
       }
@@ -8363,6 +8415,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
       return;
     }
 
+    if (laudo.classList.contains('gerencial-reajuste')) laudo.querySelectorAll('details').forEach(node => { node.open = true; });
     const estilos = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
       .map((node) => node.outerHTML)
       .join('\n');
@@ -9287,7 +9340,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
               <select value={canalAnalise} onChange={(e) => { setCanalAnalise(e.target.value); setOrigemAnalise(''); }}>{canais.map((item) => <option key={item}>{item}</option>)}</select>
             </label>
             <label>Origem
-              <input list="origens-analise-lista" value={origemAnalise} onChange={(e) => setOrigemAnalise(e.target.value)} placeholder="Obrigatório para B2C grande" />
+              <input list="origens-analise-lista" value={origemAnalise} onChange={(e) => setOrigemAnalise(e.target.value)} placeholder={incluirNegociacoesAnalise ? 'Opcional (usa a origem da negociação)' : 'Obrigatório para B2C grande'} />
               <datalist id="origens-analise-lista">
                 {origensAnaliseDisponiveis.map((item) => <option key={item} value={item} />)}
               </datalist>
@@ -9623,23 +9676,6 @@ export default function SimuladorPage({ transportadoras = [] }) {
                 </label>
               )}
             </div>
-            <button className="sim-tab" type="button" onClick={exportarSimuladorRealizado} disabled={!resultadoRealizado?.rotas?.length}>
-              Exportar laudo
-            </button>
-            <button className="sim-tab" type="button"
-              onClick={exportarRelatorioTransportadora}
-              disabled={!resultadoRealizado?.ctesAnalisados}
-              title="Relatório sem saving — para enviar à transportadora"
-              style={{ background: '#dbeafe', color: '#1d4ed8', border: '1px solid #93c5fd' }}>
-              📄 Relatório Transportadora
-            </button>
-            <button className="sim-tab" type="button"
-              onClick={exportarRelatorioFornecedorVsRealizado}
-              disabled={!resultadoRealizado?.ctesDetalhes?.length}
-              title="Comparativo tabela × realizado — sem concorrentes, foco no que foi pago vs tabela"
-              style={{ background: '#f3e8ff', color: '#7c3aed', border: '1px solid #c4b5fd' }}>
-              📋 Fornecedor × Realizado
-            </button>
             <button className="sim-tab" type="button"
               onClick={() => exportarLaudoAjusteRotaFaixaTransportador({ incluirSavingGerencial: false })}
               disabled={!resultadoRealizado?.rotasCotacao?.length}
@@ -9676,30 +9712,23 @@ export default function SimuladorPage({ transportadoras = [] }) {
               Gerar laudo projetado + tabela
             </button>
             <button className="sim-tab" type="button"
-              onClick={exportarRelatorioDiretoria}
-              disabled={!resultadoRealizado?.ctesAnalisados}
-              title="Relatório completo com saving — uso interno/diretoria"
-              style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac' }}>
-              📊 Relatório Diretoria
-            </button>
-            <button className="sim-tab" type="button" onClick={() => setLaudoVisualAberto('executivo')} disabled={!resultadoRealizado?.ctesAnalisados}>
-              Ver Laudo Diretoria
-            </button>
-            <button className="sim-tab" type="button" onClick={() => setLaudoVisualAberto('transportador')} disabled={!resultadoRealizado?.ctesAnalisados}>
-              Ver Laudo Transportador
-            </button>
-            <button className="sim-tab" type="button" onClick={salvarLaudosVisuaisNegociacao} disabled={!negociacaoSelecionadaRealizado?.id || salvandoLaudosVisuais}>
-              {salvandoLaudosVisuais ? 'Salvando laudos...' : 'Salvar laudos na negociação'}
-            </button>
-            <button className="sim-tab" type="button"
               onClick={salvarResultadoNegociacaoRealizado}
               disabled={!resultadoRealizado?.ctesAnalisados || !resultadoRealizado?.negociacaoId || salvandoResultadoNegociacao}
               title={resultadoRealizado?.negociacaoLabel
-                ? `Salva o resultado em ${resultadoRealizado.negociacaoLabel}`
+                ? `Salva tudo em ${resultadoRealizado.negociacaoLabel}: resultado, laudos e a simulação completa (CT-es e rotas)`
                 : 'O resultado precisa ser gerado a partir de uma tabela em negociação'}
               style={{ background: '#fef3c7', color: '#b45309', border: '1px solid #fcd34d' }}>
-              {salvandoResultadoNegociacao ? 'Salvando...' : '💾 Salvar resultado na negociação'}
+              {salvandoResultadoNegociacao ? 'Salvando...' : '💾 Salvar na negociação'}
             </button>
+            {resultadoRealizado?.negociacaoId ? (
+              <button className="sim-tab" type="button"
+                onClick={abrirSaidaTransportadoraDaNegociacao}
+                disabled={!resultadoRealizado?.ctesAnalisados}
+                title="Abre a Simular Saída de Transportadora numa nova aba, com este período, canal, transportadora e a tabela em negociação já marcados: impacto de aceitar o reajuste x impacto de trocar a transportadora"
+                style={{ background: '#e0f2fe', color: '#0369a1', border: '1px solid #7dd3fc' }}>
+                🚪 Simular saída da transportadora
+              </button>
+            ) : null}
             {!resultadoRealizado?.negociacaoId ? (
               <button className="sim-tab" type="button"
                 onClick={abrirRevisaoCompetitividadeNegociacao}
@@ -10031,7 +10060,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
               Usar peso do CT-e (ignora cubagem)
             </label>
             <div style={{ color: '#64748b', fontSize: '0.78rem', marginTop: -2 }}>
-              Padrão: enquanto a cubagem do Tracking não está validada, o cálculo usa só o peso real do CT-e. Desmarque para voltar a calcular pelo maior entre peso e peso cubado.
+              Marcado: usa o peso do CT-e. Desmarcado: usa a mesma regra da auditoria, o maior entre peso físico do Tracking e cubagem final do Tracking × fator da tabela.
             </div>
 
             {isReajusteRealizadoSelecionado && (
@@ -10530,8 +10559,35 @@ export default function SimuladorPage({ transportadoras = [] }) {
             </div>
           ) : null}
 
+          {aberturaNegociacaoStatus ? (
+            <div className="sim-alert info" style={{ marginTop: 18 }}>{aberturaNegociacaoStatus}</div>
+          ) : null}
+
           {resultadoRealizado && (
             <div style={{ marginTop: 18, display: 'grid', gap: 16 }}>
+              {resultadoRealizado.visaoNegociacao ? (() => {
+                const visao = resultadoRealizado.visaoNegociacao;
+                const filtrosVisao = resultadoRealizado.filtros || {};
+                const salvoEm = visao.salvoEm ? new Date(visao.salvoEm) : null;
+                return (
+                  <div className={`sim-alert ${visao.completa ? 'info' : 'warning'}`}>
+                    <strong>Simulação salva na negociação {visao.rotulo}</strong>
+                    {' '}· Rodada {visao.rodada}{visao.canal ? ` · ${visao.canal === 'ATACADO' ? 'B2B / Atacado' : visao.canal}` : ''}
+                    {salvoEm && !Number.isNaN(salvoEm.getTime()) ? ` · salva em ${salvoEm.toLocaleString('pt-BR')}` : ''}
+                    <div style={{ marginTop: 6, fontSize: '0.85rem' }}>
+                      Usado na simulação: transportadora <strong>{filtrosVisao.transportadora || visao.rotulo}</strong>
+                      {filtrosVisao.origem ? <> · origem <strong>{filtrosVisao.origem}</strong></> : null}
+                      {filtrosVisao.inicio || filtrosVisao.fim ? <> · período <strong>{filtrosVisao.inicio || '…'} a {filtrosVisao.fim || '…'}</strong></> : null}
+                      {' '}· {Number(resultadoRealizado.ctesAnalisados || 0).toLocaleString('pt-BR')} CT-es analisados
+                    </div>
+                    <div style={{ marginTop: 6, fontSize: '0.85rem' }}>
+                      {visao.completa
+                        ? 'Visão completa: CT-es, rotas, cálculo de frete e laudos exatamente como foram salvos. Use os botões de laudo abaixo para conferir.'
+                        : `Visão parcial: esta simulação foi salva antes da gravação completa${visao.avisoCompleta ? ` (${visao.avisoCompleta})` : ''}. Aparecem só os totais, as principais rotas/UFs e até 800 CT-es de amostra, sem o memorial de cálculo. Para ter a visão completa, simule de novo e salve na negociação.`}
+                    </div>
+                  </div>
+                );
+              })() : null}
               <div className="sim-analise-resumo">
                 <div><span>CT-es buscados</span><strong>{resultadoRealizado.filtros?.ctesBrutos ?? resultadoRealizado.ctesAnalisados}</strong></div>
                 <div><span>{resultadoRealizado.filtros?.modo === 'malha' ? 'Na malha (filtro)' : 'Após filtros'}</span><strong>{resultadoRealizado.filtros?.ctesNaMalha ?? resultadoRealizado.ctesAnalisados}</strong></div>
@@ -10955,6 +11011,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
                 {secaoAberta('laudo') && (
                 <>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+                    <button className="sim-tab" type="button" onClick={() => setLaudoVisualAberto('gerencial')}>Laudo gerencial de reajuste</button>
                     {[
                       ['diretoria', 'Diretoria'],
                       ['transportadora', 'Transportadora'],
@@ -11673,8 +11730,8 @@ export default function SimuladorPage({ transportadoras = [] }) {
                                                 {Number(item.vencedorDetalhes?.taxas?.trt) > 0 && <div>TRT: <strong>{formatMoney(item.vencedorDetalhes?.taxas?.trt)}</strong></div>}
                                                 {Number(item.vencedorDetalhes?.taxas?.suframa) > 0 && <div>Suframa: <strong>{formatMoney(item.vencedorDetalhes?.taxas?.suframa)}</strong></div>}
                                                 {Number(item.vencedorDetalhes?.taxas?.outras) > 0 && <div>Outras: <strong>{formatMoney(item.vencedorDetalhes?.taxas?.outras)}</strong></div>}
-                                                {Number(item.vencedorDetalhes?.taxas?.taxaExtra) > 0 && <div>Taxa extra: <strong>{formatMoney(item.vencedorDetalhes?.taxas?.taxaExtra)}</strong></div>}
-                                                {(Array.isArray(item.vencedorDetalhes?.taxas?.taxasExtrasDetalhes) ? item.vencedorDetalhes?.taxas?.taxasExtrasDetalhes : []).filter((taxa) => Number(taxa?.valor) > 0).map((taxa, indice) => <div key={`item.vencedorDetalhes-coringa-${indice}`}>{taxa.nome || `Taxa coringa ${indice + 1}`}: <strong>{formatMoney(taxa.valor)}</strong>{Number(taxa.valorPorPeso) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorPorPeso)} / {Number(taxa.pesoBase) || 100} kg)</span>}</div>)}
+                                                {Number(item.vencedorDetalhes?.taxas?.taxaExtra) > 0 && <div>Taxas coringa (total): <strong>{formatMoney(item.vencedorDetalhes?.taxas?.taxaExtra)}</strong></div>}
+                                                {(Array.isArray(item.vencedorDetalhes?.taxas?.taxasExtrasDetalhes) ? item.vencedorDetalhes?.taxas?.taxasExtrasDetalhes : []).filter((taxa) => Number(taxa?.valor) > 0).map((taxa, indice) => <div key={`item.vencedorDetalhes-coringa-${indice}`}><span style={{ color: '#64748b' }}>↳ </span>{taxa.nome || `Taxa coringa ${indice + 1}`}: <strong>{formatMoney(taxa.valor)}</strong>{Number(taxa.valorPorPeso) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorPorPeso)} / {Number(taxa.pesoBase) || 100} kg)</span>}{Number(taxa.valorKg) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorKg)}/kg{Number(taxa.franquiaKg) > 0 ? ` acima de ${Number(taxa.franquiaKg)} kg` : ''}{Number(taxa.min) > 0 ? `, mín. ${formatMoney(taxa.min)}` : ''})</span>}</div>)}
                                                 {Number(item.vencedorDetalhes?.frete?.valorEmergencial) > 0 && <div>Taxa emergencial ({formatPercent(item.vencedorDetalhes?.frete?.taxaEmergencialPct)}): <strong>{formatMoney(item.vencedorDetalhes?.frete?.valorEmergencial)}</strong></div>}
                                                 <div>Subtotal: <strong>{formatMoney(item.vencedorDetalhes?.frete?.subtotal)}</strong></div>
                                                 <div>ICMS ({formatPercent(item.vencedorDetalhes?.frete?.aliquotaIcms)}): <strong>{formatMoney(item.vencedorDetalhes?.frete?.icms)}</strong> <span style={{ color: '#64748b' }}>({item.vencedorDetalhes?.frete?.origemAliquotaIcms})</span></div>
@@ -11759,8 +11816,8 @@ export default function SimuladorPage({ transportadoras = [] }) {
                                                 {Number(item.tabelaAtualDetalhes?.taxas?.trt) > 0 && <div>TRT: <strong>{formatMoney(item.tabelaAtualDetalhes?.taxas?.trt)}</strong></div>}
                                                 {Number(item.tabelaAtualDetalhes?.taxas?.suframa) > 0 && <div>Suframa: <strong>{formatMoney(item.tabelaAtualDetalhes?.taxas?.suframa)}</strong></div>}
                                                 {Number(item.tabelaAtualDetalhes?.taxas?.outras) > 0 && <div>Outras: <strong>{formatMoney(item.tabelaAtualDetalhes?.taxas?.outras)}</strong></div>}
-                                                {Number(item.tabelaAtualDetalhes?.taxas?.taxaExtra) > 0 && <div>Taxa extra: <strong>{formatMoney(item.tabelaAtualDetalhes?.taxas?.taxaExtra)}</strong></div>}
-                                                {(Array.isArray(item.tabelaAtualDetalhes?.taxas?.taxasExtrasDetalhes) ? item.tabelaAtualDetalhes?.taxas?.taxasExtrasDetalhes : []).filter((taxa) => Number(taxa?.valor) > 0).map((taxa, indice) => <div key={`item.tabelaAtualDetalhes-coringa-${indice}`}>{taxa.nome || `Taxa coringa ${indice + 1}`}: <strong>{formatMoney(taxa.valor)}</strong>{Number(taxa.valorPorPeso) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorPorPeso)} / {Number(taxa.pesoBase) || 100} kg)</span>}</div>)}
+                                                {Number(item.tabelaAtualDetalhes?.taxas?.taxaExtra) > 0 && <div>Taxas coringa (total): <strong>{formatMoney(item.tabelaAtualDetalhes?.taxas?.taxaExtra)}</strong></div>}
+                                                {(Array.isArray(item.tabelaAtualDetalhes?.taxas?.taxasExtrasDetalhes) ? item.tabelaAtualDetalhes?.taxas?.taxasExtrasDetalhes : []).filter((taxa) => Number(taxa?.valor) > 0).map((taxa, indice) => <div key={`item.tabelaAtualDetalhes-coringa-${indice}`}><span style={{ color: '#64748b' }}>↳ </span>{taxa.nome || `Taxa coringa ${indice + 1}`}: <strong>{formatMoney(taxa.valor)}</strong>{Number(taxa.valorPorPeso) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorPorPeso)} / {Number(taxa.pesoBase) || 100} kg)</span>}{Number(taxa.valorKg) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorKg)}/kg{Number(taxa.franquiaKg) > 0 ? ` acima de ${Number(taxa.franquiaKg)} kg` : ''}{Number(taxa.min) > 0 ? `, mín. ${formatMoney(taxa.min)}` : ''})</span>}</div>)}
                                                 {Number(item.tabelaAtualDetalhes?.frete?.valorEmergencial) > 0 && <div>Taxa emergencial ({formatPercent(item.tabelaAtualDetalhes?.frete?.taxaEmergencialPct)}): <strong>{formatMoney(item.tabelaAtualDetalhes?.frete?.valorEmergencial)}</strong></div>}
                                                 <div>Subtotal: <strong>{formatMoney(item.tabelaAtualDetalhes?.frete?.subtotal)}</strong></div>
                                                 <div>ICMS ({formatPercent(item.tabelaAtualDetalhes?.frete?.aliquotaIcms)}): <strong>{formatMoney(item.tabelaAtualDetalhes?.frete?.icms)}</strong> <span style={{ color: '#64748b' }}>({item.tabelaAtualDetalhes?.frete?.origemAliquotaIcms})</span></div>
@@ -11825,8 +11882,8 @@ export default function SimuladorPage({ transportadoras = [] }) {
                                                 {Number(item.selecionadaDetalhes?.taxas?.trt) > 0 && <div>TRT: <strong>{formatMoney(item.selecionadaDetalhes?.taxas?.trt)}</strong></div>}
                                                 {Number(item.selecionadaDetalhes?.taxas?.suframa) > 0 && <div>Suframa: <strong>{formatMoney(item.selecionadaDetalhes?.taxas?.suframa)}</strong></div>}
                                                 {Number(item.selecionadaDetalhes?.taxas?.outras) > 0 && <div>Outras: <strong>{formatMoney(item.selecionadaDetalhes?.taxas?.outras)}</strong></div>}
-                                                {Number(item.selecionadaDetalhes?.taxas?.taxaExtra) > 0 && <div>Taxa extra: <strong>{formatMoney(item.selecionadaDetalhes?.taxas?.taxaExtra)}</strong></div>}
-                                                {(Array.isArray(item.selecionadaDetalhes?.taxas?.taxasExtrasDetalhes) ? item.selecionadaDetalhes?.taxas?.taxasExtrasDetalhes : []).filter((taxa) => Number(taxa?.valor) > 0).map((taxa, indice) => <div key={`item.selecionadaDetalhes-coringa-${indice}`}>{taxa.nome || `Taxa coringa ${indice + 1}`}: <strong>{formatMoney(taxa.valor)}</strong>{Number(taxa.valorPorPeso) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorPorPeso)} / {Number(taxa.pesoBase) || 100} kg)</span>}</div>)}
+                                                {Number(item.selecionadaDetalhes?.taxas?.taxaExtra) > 0 && <div>Taxas coringa (total): <strong>{formatMoney(item.selecionadaDetalhes?.taxas?.taxaExtra)}</strong></div>}
+                                                {(Array.isArray(item.selecionadaDetalhes?.taxas?.taxasExtrasDetalhes) ? item.selecionadaDetalhes?.taxas?.taxasExtrasDetalhes : []).filter((taxa) => Number(taxa?.valor) > 0).map((taxa, indice) => <div key={`item.selecionadaDetalhes-coringa-${indice}`}><span style={{ color: '#64748b' }}>↳ </span>{taxa.nome || `Taxa coringa ${indice + 1}`}: <strong>{formatMoney(taxa.valor)}</strong>{Number(taxa.valorPorPeso) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorPorPeso)} / {Number(taxa.pesoBase) || 100} kg)</span>}{Number(taxa.valorKg) > 0 && <span style={{ color: '#64748b' }}> ({formatMoney(taxa.valorKg)}/kg{Number(taxa.franquiaKg) > 0 ? ` acima de ${Number(taxa.franquiaKg)} kg` : ''}{Number(taxa.min) > 0 ? `, mín. ${formatMoney(taxa.min)}` : ''})</span>}</div>)}
                                                 {Number(item.selecionadaDetalhes?.frete?.valorEmergencial) > 0 && <div>Taxa emergencial ({formatPercent(item.selecionadaDetalhes?.frete?.taxaEmergencialPct)}): <strong>{formatMoney(item.selecionadaDetalhes?.frete?.valorEmergencial)}</strong></div>}
                                                 <div>Subtotal: <strong>{formatMoney(item.selecionadaDetalhes?.frete?.subtotal)}</strong></div>
                                                 <div>ICMS ({formatPercent(item.selecionadaDetalhes?.frete?.aliquotaIcms)}): <strong>{formatMoney(item.selecionadaDetalhes?.frete?.icms)}</strong></div>
@@ -12016,10 +12073,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
               </button>
             </div>
 
-            <LaudoNegociacaoTemplate
-              tipo={laudoVisualAberto}
-              resultado={resultadoRealizado}
-            />
+            {laudoVisualAberto === 'gerencial' ? <LaudoGerencialReajuste resultado={resultadoRealizado} /> : <LaudoNegociacaoTemplate tipo={laudoVisualAberto} resultado={resultadoRealizado} />}
           </div>
         </div>
       )}
