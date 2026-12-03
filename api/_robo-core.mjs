@@ -23578,7 +23578,8 @@ async function buscarReferenciaCtes(chaves = [], { comDetalhes = false, lancarEr
       const tNovo = new Date(novo.updated_at || 0).getTime();
       return tNovo >= tAtual ? novo : atual;
     };
-    for (const row of data || []) {
+    for (const linha of data || []) {
+      const row = linha.origem_dist || linha.canal === "INTERCOMPANY" ? { ...linha, canal: "LOTACAO" } : linha;
       const chave = normalizarChaveCte(row.chave_cte);
       if (chave) referencia.set(chave, maisRecente(referencia.get(chave), row));
       const numero4 = normalizarChaveCte(row.numero_cte);
@@ -27575,9 +27576,27 @@ function calcularLotacaoSoPelaDist(cte, contexto, mapaVinculos, calcularFraciona
   const temTabelaLotacao = Boolean(localizarTabelaLotacaoContexto(cte, contexto, mapaVinculos));
   return cteDeLotacao(cte, contexto, mapaVinculos, temTabelaLotacao, resultado) ? marcarSemDistLotacao(resultado) : resultado;
 }
+function ehCanalLotacao(cte = {}) {
+  const cat = canalCategoria2(pick(cte, ["canal", "canal_original"]));
+  return ["LOTACAO", "LOTA\xC7\xC3O", "INTERCOMPANY"].includes(cat);
+}
 function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
+  return aplicarCanalLotacaoPelaDist(decidirLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado));
+}
+function aplicarCanalLotacaoPelaDist(resultado) {
+  const det = resultado?.detalhes_calculo;
+  if (det?.modalidade !== "LOTACAO" || resultado.canal === "LOTACAO") return resultado;
+  if (!det.dist && resultado.canal !== "INTERCOMPANY") return resultado;
+  return { ...resultado, canal: "LOTACAO", detalhes_calculo: { ...det, canal_base: resultado.canal || "" } };
+}
+function decidirLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
   const pelaTransgp = calcularCtePelaTransgp(cte, contexto);
   if (pelaTransgp) return pelaTransgp;
+  if (ehCanalLotacao(cte)) {
+    const porTabela2 = USAR_TABELA_LOTACAO ? calcularCtePelaTabelaLotacao(cte, contexto, mapaVinculos) : null;
+    if (porTabela2 && toNumber4(porTabela2.valor_calculado) > 0) return porTabela2;
+    return calcularCtePeloFluxoLotacao(cte, contexto, mapaVinculos) || marcarSemDistLotacao(montarResultadoBase(cte, "SEM_DIST_LOTACAO", "", { tipo_calculo: "LOTACAO" }));
+  }
   const b2c = canalCategoria2(pick(cte, ["canal", "canal_original"])) === "B2C";
   const operaLotacao = transportadoraOperaLotacao(cte, contexto, mapaVinculos);
   if (b2c && !operaLotacao) return calcularFracionado();
@@ -27596,7 +27615,7 @@ function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracio
 }
 function cteDeLotacao(cte, contexto, mapaVinculos, porTabela, resultado = null) {
   const canal2 = canalCategoria2(pick(cte, ["canal", "canal_original"]));
-  if (canal2 === "INTERCOMPANY" || canal2 === "B2C") return false;
+  if (canal2 === "B2C") return false;
   if (porTabela) return true;
   if (transportadoraOperaLotacao(cte, contexto, mapaVinculos)) return true;
   if (["SEM_ORIGEM", "SEM_ROTA"].includes(resultado?.status_calculo)) return false;

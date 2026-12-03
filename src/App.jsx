@@ -58,6 +58,7 @@ import AutorizacoesTransportePage from './pages/AutorizacoesTransportePage';
 import GestaoContratosPage from './pages/GestaoContratosPage';
 import RobosPage from './pages/RobosPage';
 import PerguntasIaPage from './pages/PerguntasIaPage';
+import AdaMonitorPage from './pages/AdaMonitorPage';
 import AlertasCteValorPage from './pages/AlertasCteValorPage';
 import PainelBlackPage from './pages/PainelBlackPage';
 import { useFreteStore } from './data/store';
@@ -70,6 +71,7 @@ import { assinarManutencao } from './services/manutencaoService';
 import ManutencaoOverlay from './components/ManutencaoOverlay';
 import SupabaseStatusBanner from './components/SupabaseStatusBanner';
 import MinhaAreaTrabalhoPage from './pages/MinhaAreaTrabalhoPage';
+import AdaGlobal from './components/AdaGlobal';
 import MenuRapido from './components/MenuRapido';
 import { aplicarPreferenciasInterface, carregarPreferenciasInterface, salvarPreferenciasInterface } from './utils/preferenciasInterface';
 
@@ -80,7 +82,7 @@ const PAGINAS_PERMITIDAS = [
   'lotacao', 'lotacao-cotacao', 'fracionado-portal', 'lotacao-operacao', 'lotacao-transgp', 'lotacao-auditoria', 'painel-auditoria', 'painel-operacao',
   'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'prazo-pagamento',
   'perda-realizado', 'oportunidade-origem', 'oportunidade-transportadora', 'simular-saida-transportadora', 'tabela-padrao-b2c', 'rotas-b2c', 'gestao-base-cte', 'consulta-ibge', 'ferramentas', 'transportadoras', 'usuarios', 'minha-senha',
-  'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema',
+  'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema', 'ada-monitor',
   'importar-descontos-obtidos', 'painel-descontos-obtidos',
   'gestao-contratos', 'autorizacoes-transporte-b2c', 'autorizacoes-transporte-atacado', 'autorizacoes-transporte-lotacao', 'autorizacoes-suprimentos', 'robos', 'alertas-cte-valor', 'consulta-tracking', 'painel-black',
 ];
@@ -100,6 +102,7 @@ export default function App() {
   // Painel geral antigo (Central de importacoes etc.) continua acessivel pela Minha Area de Trabalho.
   const [painelGeralAberto, setPainelGeralAberto] = useState(false);
   const [menuRapidoAberto, setMenuRapidoAberto] = useState(false);
+  const [perguntaIaAberta, setPerguntaIaAberta] = useState(null); // aberta pelo chat da ADA
   const abrirMenuRapido = useCallback(() => setMenuRapidoAberto(true), []);
   const fecharMenuRapido = useCallback(() => setMenuRapidoAberto(false), []);
   const [preferenciasInterface, setPreferenciasInterface] = useState(() => carregarPreferenciasInterface(sessao));
@@ -309,7 +312,8 @@ export default function App() {
     'autorizacoes-suprimentos': <AutorizacoesTransportePage canal="SUPRIMENTOS" />,
     'gestao-contratos': <GestaoContratosPage sessao={sessao} />,
     robos: <RobosPage />,
-    'perguntas-ia': <PerguntasIaPage sessao={sessao} />,
+    'perguntas-ia': <PerguntasIaPage sessao={sessao} abrir={perguntaIaAberta} />,
+    'ada-monitor': <AdaMonitorPage />,
     'alertas-cte-valor': <AlertasCteValorPage sessao={sessao} />,
     'consulta-tracking': <ConsultaTrackingPage />,
     'painel-black': <PainelBlackPage />,
@@ -359,6 +363,8 @@ export default function App() {
         onFechar={fecharMenuRapido}
       />
       <AtalhosFlutuantesToggle />
+      {/* ADA em todas as telas: por enquanto so Gestao. Os demais seguem com ela em Perguntas para a IA. */}
+      {sessao.perfil === 'GESTAO' && <AdaGlobal key={sessao.id} sessao={sessao} onVerNaTela={(id) => { setPerguntaIaAberta({ id }); mudarPagina('perguntas-ia'); }} />}
       <IbgeRapidoModal />
       <ChamadoRapidoModal sessao={sessao} paginaAtual={paginaAtual} />
       {(usuarioTemAcesso(sessao, 'cte') || usuarioTemAcesso(sessao, 'auditoria-cte')) && <CteRapidoModal onRecalcular={usuarioTemAcesso(sessao, 'auditoria-cte') ? () => mudarPagina('auditoria-cte') : undefined} />}

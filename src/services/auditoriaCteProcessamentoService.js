@@ -1504,14 +1504,42 @@ function calcularLotacaoSoPelaDist(cte, contexto, mapaVinculos, calcularFraciona
   return cteDeLotacao(cte, contexto, mapaVinculos, temTabelaLotacao, resultado) ? marcarSemDistLotacao(resultado) : resultado;
 }
 
+function ehCanalLotacao(cte = {}) {
+  const cat = canalCategoria(pick(cte, ['canal', 'canal_original']));
+  // INTERCOMPANY = padronizado como lotação: só DIST, sem fracionado, sem DIST → Operação
+  return ['LOTACAO', 'LOTAÇÃO', 'INTERCOMPANY'].includes(cat);
+}
+
 // Tabela de lotação primeiro; depois o fracionado. Se nenhum dos dois calculou
 // (rota fora da tabela de lotação, transportadora sem tabela, origem/rota fora do
 // fracionado), usa o valor combinado da viagem no fluxo de lotação.
 // (Com USAR_TABELA_LOTACAO = false, vale calcularLotacaoSoPelaDist.)
-function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
+export function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
+  return aplicarCanalLotacaoPelaDist(decidirLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado));
+}
+
+// Casou com uma DIST (fluxo, TransGP ou resposta da Operacao): o canal do resultado passa a ser LOTACAO,
+// mesmo que a base traga B2C/A DEFINIR. O canal da base fica no detalhe.
+function aplicarCanalLotacaoPelaDist(resultado) {
+  const det = resultado?.detalhes_calculo;
+  if (det?.modalidade !== 'LOTACAO' || resultado.canal === 'LOTACAO') return resultado;
+  // Converte quando casou com a DIST OU quando o canal original era INTERCOMPANY (padronizado como lotação)
+  if (!det.dist && resultado.canal !== 'INTERCOMPANY') return resultado;
+  return { ...resultado, canal: 'LOTACAO', detalhes_calculo: { ...det, canal_base: resultado.canal || '' } };
+}
+
+function decidirLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracionado) {
   // CT-e auditado pela TransGP (achado pela chave na API deles) segue a decisão de lá.
   const pelaTransgp = calcularCtePelaTransgp(cte, contexto);
   if (pelaTransgp) return pelaTransgp;
+  // Canal LOTACAO (corrigido na fatura, ex.: intercompany que veio como B2C): nunca busca o fracionado.
+  // Vale a DIST do fluxo; sem DIST, quem informa a viagem e a Operacao.
+  if (ehCanalLotacao(cte)) {
+    const porTabela = USAR_TABELA_LOTACAO ? calcularCtePelaTabelaLotacao(cte, contexto, mapaVinculos) : null;
+    if (porTabela && toNumber(porTabela.valor_calculado) > 0) return porTabela;
+    return calcularCtePeloFluxoLotacao(cte, contexto, mapaVinculos)
+      || marcarSemDistLotacao(montarResultadoBase(cte, 'SEM_DIST_LOTACAO', '', { tipo_calculo: 'LOTACAO' }));
+  }
   // B2C nunca é lotação (envios B2C são manuais, fora do fluxo): sem tabela/fluxo de lotação e sem
   // questionamento/autorização para a Operação Lotação. Sem cálculo, fica na auditoria para revisar.
   // Exceção: transportadora marcada "opera lotação" procura a DIST (tabela de lotação ou fluxo) pelo número do
@@ -1537,11 +1565,11 @@ function calcularLotacaoOuFracionado(cte, contexto, mapaVinculos, calcularFracio
 
 // CT-e de lotação (não fracionado): transportadora com tabela de lotação, que aparece no fluxo, ou canal
 // de lotação. B2C nunca (ex.: TransGP/Movvi B2C não vão para a Operação Lotação). Sem DIST na tabela nem no fluxo, quem informa a viagem é a Operação.
-// Fora: INTERCOMPANY (transferência não tem DIST no fluxo) e transportadora com tabela fracionada cadastrada
+// Fora: transportadora com tabela fracionada cadastrada
 // (SEM_ORIGEM/SEM_ROTA: o fracionado achou a transportadora, o problema é a rota) — ex.: Brasil Web, S3 Cargo.
 function cteDeLotacao(cte, contexto, mapaVinculos, porTabela, resultado = null) {
   const canal = canalCategoria(pick(cte, ['canal', 'canal_original']));
-  if (canal === 'INTERCOMPANY' || canal === 'B2C') return false;
+  if (canal === 'B2C') return false; // INTERCOMPANY agora tratado por ehCanalLotacao, não chega aqui
   if (porTabela) return true;
   if (transportadoraOperaLotacao(cte, contexto, mapaVinculos)) return true;
   if (['SEM_ORIGEM', 'SEM_ROTA'].includes(resultado?.status_calculo)) return false;

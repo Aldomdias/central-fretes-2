@@ -7,6 +7,7 @@ import { carregarPendenciasExternas, carregarResumoCtesFaturas, carregarXmlViaPo
 import { carregarCadastroPorRaiz } from '../services/transportadoraCnpjsService';
 import { aoMudarFornecedoresCompras, formatarCnpj } from '../services/fornecedoresComprasService';
 import FornecedoresComprasCadastro from './FornecedoresComprasCadastro';
+import MetaPagamentoPrazoPainel from './MetaPagamentoPrazoPainel';
 import SelectComBusca from './SelectComBusca';
 import { diasAte } from '../utils/auditoriaFretesDomain';
 import { carregarSessao } from '../utils/authLocal';
@@ -362,6 +363,15 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
 
   // Mesmo auditor com nomes diferentes ("Paulo Ricardo" x "Paulo Ricardo dos Santos") vira um nome so.
   const unificador = useMemo(() => criarUnificadorAuditores(state.faturas || []), [state.faturas]);
+  // Laudo da meta de pagamento: rotulos unificados e sem as copias de fatura.
+  const propsMeta = useMemo(() => {
+    const rotulos = new Map(agrupador.opcoes.map((o) => [o.chave, o.rotulo]));
+    return {
+      duplicada: (f) => duplicadas.has(f.id),
+      nomeAuditor: unificador.nome,
+      nomeTransportadora: (f) => rotulos.get(agrupador.chaveDaFatura(f)) || f.transportadora,
+    };
+  }, [agrupador, duplicadas, unificador]);
   const auditores = useMemo(() => {
     const semAuditor = (state.faturas || []).some((f) => !String(f.auditor_nome || '').trim());
     return [...unificador.opcoes, ...(semAuditor ? ['Sem auditor'] : [])].sort((a, b) => a.localeCompare(b, 'pt-BR'));
@@ -1296,6 +1306,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
 
   return (
     <>
+      <MetaPagamentoPrazoPainel faturas={state.faturas || []} {...propsMeta} />
       <div className="panel-card" style={{ marginBottom: 14 }}>
         <div className="panel-title audit-table-title">Diagnóstico de faturas</div>
         {(() => {

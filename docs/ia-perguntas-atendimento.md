@@ -7,6 +7,7 @@ A tela **Automação → Perguntas para a IA** recebe dúvidas e pedidos da equi
 |---|---|---|
 | **Claude** (padrão) | IA do Aldo, nesta máquina, de hora em hora, com o script `scripts/ia-perguntas-atender.mjs` | Tudo: dúvidas, formatação de tabela (inclusive PDF/imagem), análises, relatórios |
 | **OpenAI** / **Kimi** | Agente da nuvem `api/ia-perguntas.js`: acionado na hora do envio e pelo cron (minuto 5 de cada hora) | Dúvidas consultando a base. Formatação de tabela em planilha no modelo Verum, com o mesmo prompt da Importação IA de tabelas; devolve os xlsx de rotas e fretes e um de conferência |
+| **ADA** (local) | Worker `scripts/ada-worker.mjs` na máquina local, sem nuvem. Ver `docs/ada.md` | Dúvidas de fatura e CT-e, com evidências e trilha do cálculo |
 
 Análise/estudo fica sempre com o Claude. O script só lista as perguntas do Claude (`--todas` mostra tudo).
 As chaves usadas são as mesmas da Importação IA de tabelas: `OPENAI_API_KEY` e `KIMI_API_KEY` no Vercel. Sem a chave,
@@ -30,6 +31,7 @@ node scripts/ia-perguntas-atender.mjs responder 12 --texto-arquivo _saida/ia-per
   - `--status AGUARDANDO_HUMANO` quando depende de alguém da equipe, como uma decisão, um dado que falta ou uma correção no sistema;
   - `--tipo DUVIDA|PROBLEMA_DADOS|BUG_SISTEMA|MELHORIA|TAREFA|OUTRO`, `--prioridade BAIXA|MEDIA|ALTA`;
   - `--acao "..."`: o que a equipe deve fazer. `--resumo "..."`: uma linha de resumo.
+  - `--consultas-arquivo consultas.json`: as consultas que resolveram, em `[{"ferramenta":"consultar_tabela","args":{...},"linhas":12}]` (`args` com tabela, colunas, filtros). **Enviar sempre que consultar o banco**: depois de aprovada, a resposta ensina a ADA.
 - Se não der para concluir na passagem, use `devolver <n>` para a pergunta voltar para a fila.
 - Quando o usuário replica, a pergunta volta para **PENDENTE** com a conversa inteira. Leia tudo antes de responder.
 
@@ -105,5 +107,9 @@ semana) e as **caixas** (faturas e EDI, editáveis no painel).
    carteira), reconfere as pendências antigas e gera `resposta.md` e o xlsx. No fim, ele imprime o comando `responder`.
 3. Responda com o comando impresso. O painel **Automação → Robôs → Faturas do e-mail x AMD** mostra as pendências por
    auditor, e cada auditor marca o que já tratou.
+
+Sem acesso ao script: anexe a lista **completa** (CSV, XLSX ou JSON) na pergunta e use "Responder como equipe e encerrar". A
+tela compara com a AMD e grava. Sem lista, o pedido fica em "Precisa da equipe" e os dias entram no próximo (até 10 dias).
+O painel também aceita a lista em "Importar lista dos e-mails".
 
 Não marque nada como tratado pelo auditor nem altere faturas: a IA só levanta e confere.

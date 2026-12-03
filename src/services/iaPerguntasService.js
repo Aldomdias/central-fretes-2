@@ -1,3 +1,6 @@
+import { decidirCorrecao, EM_CURSO, licoesAprovadas, novaCorrecao, respondidaPorIa } from '../utils/adaCorrecoes.js';
+import { referenciasAda } from '../utils/adaConhecimento.js';
+import { conferenciaGravada, ehTarefaConferencia, gravarConferencia, janelaDaPergunta, lerListaFaturas } from '../utils/conferenciaFaturasEmail.js';
 import { getSupabaseClient } from '../lib/supabaseClient';
 
 export const CATEGORIAS_PERGUNTA = [
@@ -13,14 +16,20 @@ export const CATEGORIAS_PERGUNTA = [
   { chave: 'TAREFA_FIXA', label: 'Tarefa fixa', dicaReferencia: '', interna: true },
 ];
 
-// Quem atende: Claude (padrao, IA do Aldo de hora em hora) ou o agente da nuvem com OpenAI/Kimi.
+// Quem atende: Claude (padrao, IA do Aldo de hora em hora), o agente da nuvem com OpenAI/Kimi ou a ADA (IA local,
+// worker scripts/ada-worker.mjs, sem custo por pergunta; ver docs/ada.md).
 export const ATENDENTES_IA = [
   { chave: 'CLAUDE', label: 'Claude', descricao: 'Atende tudo: dúvidas, formatação de tabela (inclusive PDF), análises e relatórios.' },
   { chave: 'OPENAI', label: 'OpenAI', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
   { chave: 'KIMI', label: 'Kimi', descricao: 'Dúvidas consultando a base e formatação de tabela em planilha no modelo Verum.' },
+  { chave: 'ADA', label: 'ADA (local)', descricao: 'IA local, sem custo: dúvidas de fatura e CT-e, com evidências, e tabelas (confere, pede o que falta, converte para o AMD e bate com o cadastro). Responde quando o worker da ADA está ligado.' },
 ];
 // Analise/estudo pede raciocinio sobre a base: fica com o Claude.
-export const atendentesDaCategoria = (categoria) => (categoria === 'ANALISE' ? ATENDENTES_IA.filter((a) => a.chave === 'CLAUDE') : ATENDENTES_IA);
+export const atendentesDaCategoria = (categoria) => {
+  if (categoria === 'ANALISE') return ATENDENTES_IA.filter((a) => a.chave === 'CLAUDE');
+  return ATENDENTES_IA;
+};
+const atendenteValido = (categoria, chave) => (atendentesDaCategoria(categoria).some((a) => a.chave === chave) ? chave : 'CLAUDE');
 export const rotuloAtendente = (chave) => ATENDENTES_IA.find((a) => a.chave === chave)?.label || 'Claude';
 
 export const STATUS_PERGUNTA = {
@@ -53,7 +62,7 @@ const agora = () => new Date().toISOString();
 
 // OpenAI/Kimi atendem na nuvem: aciona o agente na hora (sem esperar o cron). Falha aqui nao atrapalha: o cron pega depois.
 function acionarAgenteNuvem(pergunta) {
-  if (!pergunta) return;
+  if (!pergunta || pergunta.atendente === 'ADA') return; // a ADA atende pelo worker local
   // Claude atende fora do sistema: o servidor manda o e-mail avisando que ha chamado.
   const rota = ['OPENAI', 'KIMI'].includes(pergunta.atendente) ? 'agora=1' : 'avisar=1';
   try { fetch(`/api/ia-perguntas?${rota}`, { keepalive: true }).catch(() => {}); } catch { /* sem rede */ }
@@ -109,7 +118,7 @@ export async function criarPergunta({ sessao, categoria, referencia, pergunta, a
     usuario_nome: nome,
     usuario_email: sessao?.email || '',
     categoria: categoria || 'GERAL',
-    atendente: categoria === 'ANALISE' ? 'CLAUDE' : (atendente || 'CLAUDE'),
+    atendente: atendenteValido(categoria, atendente),
     referencia: String(referencia || '').trim() || null,
     pergunta: texto,
     mensagens: [{ autor: 'usuario', nome, texto, em: agora(), anexos }],
@@ -135,31 +144,66 @@ export async function listarPerguntasDoConviteFracionado(conviteId) {
 
 // Usuario (ou a equipe) replica, questiona a resposta ou pede mais: reabre (mesmo encerrada) e volta para a fila da IA
 // com a conversa inteira.
-export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null }) {
+export async function replicarPergunta({ pergunta, sessao, texto, arquivos = [], atendente = null, correcao = false, soSePendente = false }) {
   const conteudo = String(texto || '').trim();
   if (!conteudo) throw new Error('Escreva a mensagem.');
   const anexos = await enviarAnexos(arquivos);
-  const mensagens = [...(pergunta.mensagens || []), { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos }];
-  const { data, error } = await cliente().from('ia_perguntas').update({
+  // Le a conversa atual: a tela pode estar atrasada e apagaria uma decisao de correcao ou uma resposta recente.
+  const atual = await conversaAtual(pergunta.id);
+  const nova = { autor: 'usuario', nome: sessao?.nome || sessao?.email || 'Usuário', texto: conteudo, em: agora(), anexos };
+  if (correcao && respondidaPorIa(atual)) nova.correcao = novaCorrecao(atual);
+  const mensagens = [...(atual.mensagens || []), nova];
+  let gravacao = cliente().from('ia_perguntas').update({
     mensagens, qtd_anexos: contarAnexos(mensagens), trabalho: null,
-    ...(atendente ? { atendente: pergunta.categoria === 'ANALISE' ? 'CLAUDE' : atendente } : {}),
+    ...(atendente ? { atendente: atendenteValido(pergunta.categoria, atendente) } : {}),
     status: 'PENDENTE', tentativas: 0, erro: null, atualizado_em: agora(), encerrado_em: null, util: null,
-  }).eq('id', pergunta.id).select('*').single();
+  }).eq('id', pergunta.id);
+  // Passar adiante o que a ADA ainda nao pegou: se ela pegou no meio tempo, nao atropela.
+  if (soSePendente) gravacao = gravacao.eq('status', 'PENDENTE').eq('atendente', 'ADA');
+  const { data, error } = await gravacao.select('*').maybeSingle();
   if (error) throw erroAmigavel(error);
+  if (!data) throw new Error(soSePendente ? 'A ADA acabou de pegar esta pergunta. Aguarde a resposta dela.' : 'Pergunta não encontrada.');
   acionarAgenteNuvem(data);
   return data;
 }
 
+// Conferencia de faturas: os anexos da resposta sao a lista dos e-mails. Compara com a AMD e grava no painel.
+async function gravarListaDaConferencia({ pergunta, arquivos, nome }) {
+  const listas = Array.from(arquivos || []).filter((a) => /\.(csv|txt|json|xlsx|xls)$/i.test(a.name));
+  if (!listas.length) return null;
+  const XLSX = await import('xlsx');
+  const linhas = [];
+  for (const a of listas) {
+    // eslint-disable-next-line no-await-in-loop
+    const lidas = lerListaFaturas(XLSX, await a.arrayBuffer(), a.name);
+    if (!lidas.length) throw new Error(`"${a.name}" não tem linhas com número de fatura. Confira a coluna numero_fatura.`);
+    linhas.push(...lidas);
+  }
+  const janela = janelaDaPergunta(pergunta.pergunta);
+  if (!janela) throw new Error('A pergunta não traz a janela de datas. Importe a lista pelo painel Faturas do e-mail x AMD.');
+  const caixas = (String(pergunta.pergunta).match(/CAIXAS: (.+)/)?.[1] || '').split(',').map((c) => c.trim()).filter(Boolean);
+  return gravarConferencia(cliente(), linhas, { ...janela, pergunta: pergunta.numero, caixas, executadoPor: nome });
+}
+
+const SEM_LISTA = 'Pedido mantido aberto: a lista das faturas não foi anexada e o painel Faturas do e-mail x AMD não foi atualizado.';
+
 // Resposta da equipe (gestao) a uma pergunta que a IA nao resolveu.
 export async function responderComoEquipe({ pergunta, sessao, texto, encerrar = true, arquivos = [] }) {
-  const conteudo = String(texto || '').trim();
+  let conteudo = String(texto || '').trim();
   if (!conteudo) throw new Error('Escreva a resposta.');
   const nome = sessao?.nome || sessao?.email || 'Equipe';
+  let cumprida = true;
+  if (ehTarefaConferencia(pergunta)) {
+    const gravada = await gravarListaDaConferencia({ pergunta, arquivos, nome });
+    cumprida = Boolean(gravada) || await conferenciaGravada(cliente(), pergunta);
+    if (gravada) conteudo += `\n\n${gravada.texto}`;
+    else if (!cumprida) conteudo += `\n\n${SEM_LISTA}`;
+  }
   const anexos = await enviarAnexos(arquivos);
   const mensagens = [...(pergunta.mensagens || []), { autor: 'humano', nome, texto: conteudo, em: agora(), anexos }];
   const { data, error } = await cliente().from('ia_perguntas').update({
-    mensagens, qtd_anexos: contarAnexos(mensagens), atendido_por: nome, resposta: conteudo, status: encerrar ? 'ENCERRADA' : 'RESPONDIDA', respondido_em: agora(), atualizado_em: agora(),
-    encerrado_em: encerrar ? agora() : null,
+    mensagens, qtd_anexos: contarAnexos(mensagens), atendido_por: nome, resposta: conteudo, status: !cumprida ? 'AGUARDANDO_HUMANO' : encerrar ? 'ENCERRADA' : 'RESPONDIDA', respondido_em: agora(), atualizado_em: agora(),
+    encerrado_em: encerrar && cumprida ? agora() : null,
   }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
   return data;
@@ -177,6 +221,65 @@ export async function marcarEmAndamento({ pergunta, sessao, texto }) {
   return data;
 }
 
+async function conversaAtual(id) {
+  const { data, error } = await cliente().from('ia_perguntas').select('id,status,atualizado_em,mensagens,consultas').eq('id', id).single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
+// Gestao aprova ou recusa uma correcao feita na conversa com a ADA. So grava se nada mudou desde a leitura.
+export async function decidirCorrecaoAda({ pergunta, indice, em, sessao, estado, alcance }) {
+  if (sessao?.perfil !== 'GESTAO') throw new Error('Só a gestão aprova ou recusa correções.');
+  const atual = await conversaAtual(pergunta.id);
+  if (EM_CURSO.includes(atual.status)) throw new Error('A pergunta está na fila ou em análise. Decida depois da resposta.');
+  if (atual.mensagens?.[indice]?.em !== em) throw new Error('A conversa mudou. Atualize a tela e tente de novo.');
+  const mensagens = decidirCorrecao(atual.mensagens, indice, { estado, alcance, por: sessao?.nome || sessao?.email || 'Gestão' });
+  const { data, error } = await cliente().from('ia_perguntas').update({ mensagens, atualizado_em: agora() })
+    .eq('id', pergunta.id).eq('status', atual.status).eq('atualizado_em', atual.atualizado_em).select('*').maybeSingle();
+  if (error) throw erroAmigavel(error);
+  if (!data) throw new Error('A conversa mudou. Atualize a tela e tente de novo.');
+  return data;
+}
+
+export async function listarLicoesAda() {
+  const { data, error } = await cliente().from('ia_perguntas').select('id,numero,referencia,mensagens')
+    .contains('mensagens', JSON.stringify([{ correcao: { estado: 'APROVADA' } }])).order('criado_em', { ascending: false }).limit(500);
+  if (error) throw erroAmigavel(error);
+  return licoesAprovadas(data || []);
+}
+
+// Respostas que a ADA usa como referencia hoje (mesma leitura do worker).
+export async function listarReferenciasAda() {
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('id,numero,categoria,referencia,pergunta,resposta,avaliacao,mensagens,status,util,atendido_por,respondido_em,atualizado_em')
+    .not('resposta', 'is', null).order('criado_em', { ascending: false }).limit(1000);
+  if (error) throw erroAmigavel(error);
+  return referenciasAda(data || []);
+}
+
+// Chat da ADA: leitura leve (sem conversa e sem consultas) para as telas todas.
+export async function resumoPerguntasChat({ sessao, limite = 40 }) {
+  if (!sessao?.id) return [];
+  const { data, error } = await cliente().from('ia_perguntas')
+    .select('id,numero,categoria,pergunta,atendente,atendido_por,status,criado_em,atualizado_em,em_analise_desde,respondido_em')
+    .eq('usuario_id', String(sessao.id)).order('atualizado_em', { ascending: false }).limit(limite);
+  if (error) throw erroAmigavel(error);
+  return data || [];
+}
+
+export async function filaAda() {
+  const { data, error } = await cliente().from('ia_perguntas').select('id,status,criado_em,atualizado_em,em_analise_desde,atendido_por')
+    .eq('atendente', 'ADA').in('status', EM_CURSO).order('criado_em', { ascending: true }).limit(50);
+  if (error) throw erroAmigavel(error);
+  return data || [];
+}
+
+export async function buscarPergunta(id) {
+  const { data, error } = await cliente().from('ia_perguntas').select('*').eq('id', id).single();
+  if (error) throw erroAmigavel(error);
+  return data;
+}
+
 export async function avaliarResposta({ pergunta, util }) {
   const { data, error } = await cliente().from('ia_perguntas').update({ util, atualizado_em: agora() }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
@@ -184,6 +287,9 @@ export async function avaliarResposta({ pergunta, util }) {
 }
 
 export async function encerrarPergunta({ pergunta }) {
+  if (ehTarefaConferencia(pergunta) && !(await conferenciaGravada(cliente(), pergunta))) {
+    throw new Error('A conferência deste período ainda não foi gravada. Anexe a lista e responda, ou importe pelo painel Faturas do e-mail x AMD.');
+  }
   const { data, error } = await cliente().from('ia_perguntas').update({ status: 'ENCERRADA', encerrado_em: agora(), atualizado_em: agora() }).eq('id', pergunta.id).select('*').single();
   if (error) throw erroAmigavel(error);
   return data;

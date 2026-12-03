@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { escolherMelhorTabela, expandirTabelasAlternativasOficiais, aplicarVigenciaNoGrupo, calcularCtePelaTabelaLotacao } from '../src/services/auditoriaCteProcessamentoService.js';
+import { escolherMelhorTabela, expandirTabelasAlternativasOficiais, aplicarVigenciaNoGrupo, calcularCtePelaTabelaLotacao, calcularLotacaoOuFracionado } from '../src/services/auditoriaCteProcessamentoService.js';
 
 const contextoLotacao = (totalOrigensFracionado = 0) => ({
   tabelas: [{
@@ -189,4 +189,24 @@ test('expandirTabelasAlternativasOficiais propaga a vigência do grupo para a en
   const expandido = expandirTabelasAlternativasOficiais(base);
   const alt = expandido.find((e) => e.tabelaAlternativaDe);
   assert.equal(alt.vigenciaInicio, '2026-10-01');
+});
+
+test('canal LOTACAO calcula só pela DIST e nunca busca o fracionado', () => {
+  const viagem = { id: 'c1', dist: 'DIST-1', transportadora: 'SCAPINI', frete_transp: 7000, numerosCte: ['32'], emissao_nf: '2026-11-20' };
+  const contexto = { tabelas: [], origensFracionadoPorNome: new Map(), fluxo: { porNumeroCte: new Map([['32', [viagem]]]), cargaPorChaveCte: new Map(), adicionaisPorDist: new Map(), nomesTransportadoras: ['SCAPINI'] } };
+  let chamadas = 0;
+  const fracionado = () => { chamadas += 1; return { status_calculo: 'CALCULADO', valor_calculado: 999 }; };
+  const cte = cteLotacao({ canal: 'LOTACAO', numero_cte: '32', data_emissao: '2026-11-21' });
+  const comDist = calcularLotacaoOuFracionado(cte, contexto, null, fracionado);
+  assert.equal(comDist.valor_calculado, 7000);
+  assert.equal(comDist.detalhes_calculo.dist, 'DIST-1');
+  const operaLotacaoB2c = calcularLotacaoOuFracionado({ ...cte, canal: 'B2C' }, { ...contexto, nomesOperaLotacao: ['SCAPINI TRANSPORTE E LOGISTICA LTDA'] }, null, fracionado);
+  assert.equal(operaLotacaoB2c.canal, 'LOTACAO');
+  assert.equal(operaLotacaoB2c.detalhes_calculo.canal_base, 'B2C');
+  const semDist = calcularLotacaoOuFracionado({ ...cte, numero_cte: '33' }, contexto, null, fracionado);
+  assert.equal(semDist.status_calculo, 'SEM_DIST_LOTACAO');
+  assert.equal(Number(semDist.valor_calculado || 0), 0);
+  assert.equal(chamadas, 0);
+  assert.equal(calcularLotacaoOuFracionado({ ...cte, canal: 'B2C' }, contexto, null, fracionado).valor_calculado, 999);
+  assert.equal(chamadas, 1);
 });

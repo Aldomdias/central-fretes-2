@@ -1,0 +1,110 @@
+.ada-avatar { display: block; flex: 0 0 auto; overflow: visible; max-width: 100%; }
+.ada-avatar .ada-olho { fill: #38a9ff; filter: drop-shadow(0 0 5px #38a9ff); transform-box: fill-box; transform-origin: center; }
+.ada-avatar .ada-olhos-erro path { fill: none; stroke: #ff5a64; stroke-width: 4; stroke-linecap: round; }
+.ada-avatar .ada-boca { fill: none; stroke: #38a9ff; stroke-width: 3.5; stroke-linecap: round; }
+.ada-avatar .ada-boca-erro { stroke: #ff5a64; }
+.ada-avatar .ada-pontos circle { fill: #38a9ff; }
+.ada-avatar .ada-olhos-erro,
+.ada-avatar .ada-boca-feliz,
+.ada-avatar .ada-boca-erro,
+.ada-avatar .ada-pontos { display: none; }
+
+.ada-resposta .ada-boca-normal, .ada-processando .ada-boca-normal, .ada-erro .ada-boca-normal, .ada-erro .ada-olhos { display: none; }
+.ada-avatar.ada-resposta .ada-boca-feliz, .ada-avatar.ada-processando .ada-pontos,
+.ada-avatar.ada-erro .ada-boca-erro, .ada-avatar.ada-erro .ada-olhos-erro { display: inline; }
+
+.ada-braco-dir { transform-origin: 161px 140px; }
+.ada-resposta .ada-braco-dir { transform: rotate(-135deg); }
+.ada-cabeca { transform-origin: 100px 118px; }
+.ada-antena { transform-box: fill-box; transform-origin: center; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ada-acao-parada .ada-flutua, .ada-acao-olha .ada-flutua { animation: ada-respira 3.2s ease-in-out infinite; }
+  .ada-olho { animation: ada-pisca 4.6s infinite; }
+  .ada-processando .ada-olhos { animation: ada-varre 1.6s ease-in-out infinite; }
+  .ada-processando .ada-antena { animation: ada-pulsa 0.9s ease-in-out infinite; }
+  .ada-processando .ada-pontos circle { animation: ada-ponto 1.2s infinite; }
+  .ada-processando .ada-pontos circle:nth-child(2) { animation-delay: 0.2s; }
+  .ada-processando .ada-pontos circle:nth-child(3) { animation-delay: 0.4s; }
+  .ada-resposta .ada-braco-dir { animation: ada-acena 0.8s ease-in-out 6 both; }
+  .ada-erro .ada-cabeca { animation: ada-nega 0.5s ease-in-out 3; }
+}
+
+@keyframes ada-respira { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(1.015); } }
+@keyframes ada-pisca { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.08); } }
+@keyframes ada-varre { 0%, 100% { transform: translateX(-9px); } 50% { transform: translateX(9px); } }
+@keyframes ada-pulsa { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.5); } }
+@keyframes ada-ponto { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+@keyframes ada-acena { 0%, 100% { transform: rotate(-135deg); } 50% { transform: rotate(-165deg); } }
+@keyframes ada-nega { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-5deg); } 75% { transform: rotate(5deg); } }
+
+.ada-flutua { transform-origin: 100px 244px; }
+.ada-braco-esq { transform-origin: 39px 140px; }
+.ada-perna-esq { transform-origin: 82px 200px; }
+.ada-perna-dir { transform-origin: 118px 200px; }
+.ada-jato { display: none; }
+.ada-acao-voando .ada-jato { display: inline; }
+.ada-acao-voando .ada-sombra, .ada-acao-segura .ada-sombra, .ada-acao-caindo .ada-sombra { opacity: 0; }
+.ada-rosto { transition: transform 0.3s; }
+.ada-acao-andando.ada-lado-dir .ada-rosto, .ada-acao-voando.ada-lado-dir .ada-rosto { transform: translateX(10px); }
+.ada-acao-andando.ada-lado-esq .ada-rosto, .ada-acao-voando.ada-lado-esq .ada-rosto { transform: translateX(-10px); }
+@media (prefers-reduced-motion: no-preference) {
+  .ada-acao-andando .ada-flutua { animation: ada-balanca 0.6s ease-in-out infinite; }
+  .ada-acao-andando .ada-perna-esq { animation: ada-passo 0.6s ease-in-out infinite; }
+  .ada-acao-andando .ada-perna-dir { animation: ada-passo 0.6s ease-in-out -0.3s infinite; }
+  .ada-acao-andando .ada-braco-esq { animation: ada-passo 0.6s ease-in-out -0.3s infinite; }
+  .ada-acao-andando .ada-braco-dir { animation: ada-passo 0.6s ease-in-out infinite; }
+  .ada-acao-pulo .ada-flutua { animation: ada-pulo 0.65s ease-out 2; }
+  .ada-acao-olha .ada-rosto { animation: ada-olha 2.8s ease-in-out; }
+  .ada-acao-voando .ada-flutua { animation: ada-voa 1.4s ease-in-out infinite; }
+  .ada-acao-voando .ada-jato { animation: ada-chama 0.2s linear infinite alternate; transform-box: fill-box; transform-origin: top; }
+  .ada-acao-segura .ada-perna-esq, .ada-acao-segura .ada-perna-dir { animation: ada-passo 0.35s ease-in-out infinite; }
+  .ada-acao-segura .ada-braco-esq { transform: rotate(140deg); }
+  .ada-acao-segura .ada-braco-dir { transform: rotate(-140deg); }
+}
+@keyframes ada-balanca { 0%, 50%, 100% { transform: translateY(0) rotate(0); } 25% { transform: translateY(-5px) rotate(-2deg); } 75% { transform: translateY(-5px) rotate(2deg); } }
+@keyframes ada-passo { 0%, 100% { transform: rotate(-24deg); } 50% { transform: rotate(24deg); } }
+@keyframes ada-pulo { 0%, 100% { transform: scale(1.06, 0.92); } 15% { transform: translateY(0) scale(0.97, 1.05); } 50% { transform: translateY(-55px); } }
+@keyframes ada-olha { 0%, 100% { transform: translateX(0); } 20%, 40% { transform: translateX(-12px); } 60%, 80% { transform: translateX(12px); } }
+@keyframes ada-voa { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-8px) rotate(2deg); } }
+@keyframes ada-chama { from { transform: scaleY(0.6); } to { transform: scaleY(1.1); } }
+
+.ada-solta { position: fixed; left: 0; top: 0; z-index: 900; transition-property: transform; }
+.ada-corpo { display: block; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; }
+.ada-corpo:active { cursor: grabbing; }
+.ada-corpo svg { pointer-events: none; }
+.ada-guardar { position: absolute; top: 0; right: -10px; width: 24px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--panel); color: var(--muted); cursor: pointer; opacity: 0; }
+.ada-solta:hover .ada-guardar, .ada-guardar:focus-visible { opacity: 1; }
+@media (max-width: 800px) { .ada-chamar { right: 16px; bottom: 150px; } }
+@media (hover: none) { .ada-guardar { opacity: 1; } }
+.ada-chamar { position: fixed; right: 370px; bottom: 16px; z-index: 900; }
+.ada-balao { position: absolute; bottom: 72%; display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; width: max-content; max-width: min(260px, 60vw); padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); box-shadow: 0 6px 20px rgba(11, 18, 32, 0.16); font-size: 13px; }
+.ada-balao-dir { left: 88%; border-bottom-left-radius: 2px; }
+.ada-balao-esq { right: 88%; border-bottom-right-radius: 2px; }
+.ada-balao-abrir { background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.ada-balao-abrir:hover { text-decoration: underline; }
+.ada-balao-fechar { flex: 0 0 auto; width: 24px; height: 24px; margin: -4px -6px -4px 0; padding: 0; background: none; border: 0; color: var(--muted); cursor: pointer; }
+.perguntas-ia-colunas { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.3fr); gap: 14px; align-items: start; }
+.perguntas-ia-campos { display: grid; grid-template-columns: minmax(160px, 220px) minmax(180px, 1fr) minmax(160px, 260px); gap: 10px; align-items: start; }
+@media (max-width: 800px) {
+  .perguntas-ia-colunas, .perguntas-ia-campos { grid-template-columns: minmax(0, 1fr); }
+}
+.ada-chat { position: fixed; right: 16px; bottom: 64px; z-index: 9998; display: flex; flex-direction: column; width: min(420px, calc(100vw - 32px)); height: min(620px, calc(100vh - 88px)); border: 1px solid var(--border); border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: 0 16px 48px rgba(11, 18, 32, 0.28); overflow: hidden; }
+.ada-chat[hidden] { display: none; }
+.ada-chat-topo { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.ada-chat-topo h2 { margin: 0; font-size: 15px; }
+.ada-chat-topo .ada-chat-fechar { margin-left: auto; width: 32px; height: 32px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+.ada-chat-barra { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.ada-chat-barra button { flex: 0 0 auto; width: auto; white-space: nowrap; padding-inline: 10px; }
+.ada-chat-barra select { flex: 1 1 auto; min-width: 0; }
+.ada-chat-situacao { padding: 8px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.ada-chat-situacao.alerta { color: #c05621; }
+.ada-chat-corpo { flex: 1 1 auto; overflow: auto; padding: 12px; overscroll-behavior: contain; }
+.ada-chat-corpo textarea { width: 100%; min-height: 60px; box-sizing: border-box; }
+.ada-chat-novo { display: grid; gap: 10px; font-size: 13px; }
+.ada-chat-msg { max-width: 92%; overflow-wrap: anywhere; }
+.ada-chat-msg-usuario { justify-self: end; }
+.ada-chat button:focus-visible, .ada-corpo:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+@media (max-width: 800px) {
+  .ada-chat { left: 8px; right: 8px; top: 8px; bottom: 8px; width: auto; height: auto; }
+}
