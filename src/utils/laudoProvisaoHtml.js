@@ -91,8 +91,9 @@ export function gerarLaudoProvisaoHtml(d) {
       <p class="nota">EBAZAR, CP Comercial, CPS LOG e tomadores fora do grupo (só entram CPX, ITR, GP Pneus, GRIP e Cantu) ou sem tomador.</p>
       ${tabela([{ t: 'Tomador' }, { t: 'CT-es', dir: 1 }, { t: 'Valor', dir: 1 }], d.foraTomador.porTomador.slice(0, 15).map((x) => [esc(x.nome), int(x.qtd), brl(x.valor)]), ['Total', int(d.foraTomador.qtd), brl(d.foraTomador.valor)])}` : '';
 
+  const tituloIcms = d.semImpostos ? ' — sem ICMS' : '';
   return `<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><title>Laudo de provisão de fretes — ${esc(competenciaBr(d.competencia))}</title>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Laudo de provisão de fretes${tituloIcms} — ${esc(competenciaBr(d.competencia))}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body{margin:0;background:#f1f5f9;font-family:Segoe UI,Arial,sans-serif;color:#0f172a}
@@ -113,7 +114,7 @@ export function gerarLaudoProvisaoHtml(d) {
 </style></head>
 <body><div class="pagina">
   <div class="topo">
-    <h1>Laudo de provisão de fretes (CT-e)</h1>
+    <h1>Laudo de provisão de fretes (CT-e)${d.semImpostos ? ' <span style="font-size:16px;background:rgba(255,255,255,.2);border-radius:6px;padding:2px 10px">sem ICMS</span>' : ''}</h1>
     <p>Competência ${esc(mesExtenso(d.competencia))} · gerado em ${esc(d.geradoEm)}${d.origem ? ` · ${esc(d.origem)}` : ''}</p>
   </div>
   <div class="conteudo">
@@ -140,7 +141,7 @@ export function gerarLaudoProvisaoHtml(d) {
     <div class="criterios">
       • Competência = data de emissão do CT-e.<br>
       • Lançado = CT-e com partida própria no SAP (CNPJ do emitente + número + série). Data de lançamento até o fim do mês = lançado no mês.<br>
-      • Provisão = CT-es lançados depois do mês + CT-es não lançados, pelo valor do CT-e.<br>
+      • Provisão = CT-es lançados depois do mês + CT-es não lançados, pelo valor do CT-e.${d.semImpostos ? ' <b>Valores deduzidos do ICMS conforme a matriz de alíquotas UF origem × UF destino.</b>' : ''}<br>
       • Só CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fica fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}<br>
       • Empresa pelo CNPJ do tomador, pela empresa do lançamento SAP, pelo nome do tomador ou pela filial emitente da NF; centro de custo conforme a empresa.<br>
       ${d.tracking ? '• Tracking: NF sem CT-e = sem chave de CT-e e não achada pela chave da NF na base; NFS-e, Mercado Livre, cliente retira (Tipo NF = Retira), NF ainda não expedida (PEC/PGC/NFE/ESP/SEP), CT-e do mês seguinte e “transportadora não cadastrada no SAP” ficam fora do total.<br>' : ''}
