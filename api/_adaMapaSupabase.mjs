@@ -38,9 +38,15 @@ export const MAPA_SUPABASE_ADA = {
     tabelas: ['tratativas', 'tratativa_historico'],
     ligacoes: ['tratativas.id = tratativa_historico.tratativa_id'],
   },
+  NEGOCIACOES: {
+    finalidade: 'Negociacoes de tabela de frete: novas transportadoras e reajustes em andamento ou concluidos.',
+    tabelas: ['tabelas_negociacao'],
+    ligacoes: [],
+  },
 };
 
 export const DESCRICOES_TABELAS_ADA = {
+  tabelas_negociacao: 'Negociacoes de frete (novas tabelas e reajustes). Colunas: transportadora, canal (ATACADO/B2C/AMBOS), origem, tipo_negociacao (NOVA_TABELA/REAJUSTE_TABELA_EXISTENTE), status_gestao (EM_NEGOCIACAO/CONCLUIDA/CANCELADA), data_inicio_prevista, numero_amd, observacao, usuario_nome (negociador responsavel), created_at. Para contar abertas: filtrar status_gestao = EM_NEGOCIACAO.',
   provisao_ctes_snapshots: 'Cabecalho dos snapshots de provisao de CT-es; use o snapshot mais recente compativel com o periodo pedido.',
   provisao_ctes_snapshot_itens: 'Itens detalhados de um snapshot de provisao; sempre filtrar por snapshot_id ou referencia especifica.',
   tracking_rows: 'Eventos e situacao de tracking; base grande, sempre filtrar por chave, CT-e, pedido ou periodo.',
