@@ -386,18 +386,45 @@ export default function ProvisaoCtesPainel() {
     return resumirProvisao(itensAjustados);
   }, [itensAjustados, snapshot, semImpostos]);
 
+  // Fator de deducao para NFs (mesmo modo do CT-e, sem ICMS por UF pois NFs nao tem UF confiavel).
+  const fatorNfsAjuste = useMemo(() => {
+    if (!semImpostos) return 1;
+    if (modoImpostos === 'fixo') return 1 - Number(deducaoFixaPct || 0) / 100;
+    const pis = Number(pisPct || 0) / 100;
+    const cofins = Number(cofinsPct || 0) / 100;
+    return (1 - pis) * (1 - cofins);
+  }, [semImpostos, modoImpostos, deducaoFixaPct, pisPct, cofinsPct]);
+
+  // NFs com frete_estimado ajustado pelo mesmo fator de sem impostos.
+  const nfsAjustadas = useMemo(() => {
+    if (!nfs || fatorNfsAjuste >= 1) return nfs;
+    return nfs.map((n) => ({ ...n, frete_estimado: Number(n.frete_estimado || 0) * fatorNfsAjuste }));
+  }, [nfs, fatorNfsAjuste]);
+
   // Tracking carregado (vai no snapshot mesmo desligado) x tracking considerado (tela, laudo, e-mail, Excel).
   const resumoTrackingCarregado = useMemo(() => {
-    if (!nfs) return null;
-    return snapshot?.tracking_resumo ? snapshot.tracking_resumo : resumirTracking(nfs, trackingCanceladas);
-  }, [nfs, snapshot, trackingCanceladas]);
-  const nfsPendentesCarregadas = useMemo(() => (nfs || []).filter((n) => SITUACOES_PENDENTES.has(n.situacao)), [nfs]);
-  const nfsNfseCarregadas = useMemo(() => (nfs || []).filter((n) => n.situacao === 'NFSE'), [nfs]);
+    if (!nfsAjustadas) return null;
+    if (snapshot?.tracking_resumo && fatorNfsAjuste >= 1) return snapshot.tracking_resumo;
+    if (snapshot?.tracking_resumo) {
+      // Snapshot: ajusta os estimados no resumo salvo pelo mesmo fator.
+      const f = fatorNfsAjuste;
+      const aj = (o) => (o ? { ...o, estimado: (o.estimado || 0) * f } : o);
+      const tr = snapshot.tracking_resumo;
+      return {
+        ...tr,
+        total: { ...tr.total, pendente: aj(tr.total.pendente), SEM_CTE: aj(tr.total.SEM_CTE), CTE_FORA_BASE: aj(tr.total.CTE_FORA_BASE), NFSE: aj(tr.total.NFSE) },
+        porTransportadora: (tr.porTransportadora || []).map((t) => ({ ...t, pendente: aj(t.pendente) })),
+      };
+    }
+    return resumirTracking(nfsAjustadas, trackingCanceladas);
+  }, [nfsAjustadas, snapshot, trackingCanceladas, fatorNfsAjuste]);
+  const nfsPendentesCarregadas = useMemo(() => (nfsAjustadas || []).filter((n) => SITUACOES_PENDENTES.has(n.situacao)), [nfsAjustadas]);
+  const nfsNfseCarregadas = useMemo(() => (nfsAjustadas || []).filter((n) => n.situacao === 'NFSE'), [nfsAjustadas]);
   const resumoTracking = incluirTracking ? resumoTrackingCarregado : null;
   const nfsPendentes = incluirTracking ? nfsPendentesCarregadas : [];
   const nfsNfse = incluirTracking ? nfsNfseCarregadas : [];
 
-  const canalPorCte = useMemo(() => (nfs ? construirCanalPorCte(nfs) : new Map()), [nfs]);
+  const canalPorCte = useMemo(() => (nfs ? construirCanalPorCte(nfs) : new Map()), [nfs]); // usa nfs raw (nao ajustado) pois so precisa do canal
 
   const porEmpresa = useMemo(() => {
     if (!itensAjustados) return [];
