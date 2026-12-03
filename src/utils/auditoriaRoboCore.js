@@ -675,9 +675,11 @@ export async function analisarFaturaRobo(db, f, { cfg = {}, emailsAuditores = ne
   let enviada = false;
   let motivo = c.motivo;
   let modoNfse = '';
-  // Fatura so de NFS-e (ou sem documentos): segue sozinha quando o robo de Lancamento NFS-e lancou as notas
+  // Fatura so de NFS-e: segue sozinha quando o robo de Lancamento NFS-e lancou as notas
   // (MIRO) e a soma bate com a fatura. Erro aqui nao trava: fica em revisao com o motivo.
-  const soNfse = !resumo.total || (Number(resumo.nfse || 0) > 0 && Number(resumo.nfse) >= resumo.total);
+  // Nao entra aqui quando total=0 (sem documentos vinculados): fatura vazia nao e NFS-e e nao deve
+  // ser liberada para pagamento so porque existe algum registro MIRO com o mesmo numero.
+  const soNfse = resumo.total > 0 && Number(resumo.nfse || 0) > 0 && Number(resumo.nfse) >= resumo.total;
   if (soNfse && c.decisao === DECISAO.REVISAO_AUDITOR) {
     try {
       const conf = await conferirNfseLancadaRobo(db, f, Number(resumo.nfse || 0));
