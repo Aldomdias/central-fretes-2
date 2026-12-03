@@ -41,7 +41,7 @@ export const TABELAS = {
   cotacoes: 'Fretes/faixas de peso da tabela vigente (origem_id). Filtrar por origem_id.',
   generalidades: 'Taxas gerais da tabela vigente (origem_id): gris, ad valorem, pedagio, TDA etc.',
   origem_equivalencias: 'Excecoes de origem por transportadora (ex.: Serra equivale a Vitoria).',
-  tabelas_negociacao: 'Tabelas em negociacao (simulador).',
+  tabelas_negociacao: 'Negociacoes de tabela de frete (abertas e concluidas). Filtrar: status_gestao eq EM_NEGOCIACAO para abertas. Colunas: transportadora, canal, origem, status_gestao, usuario_nome (negociador), tipo_negociacao, data_inicio_prevista, numero_amd, created_at.',
   reajustes_controle: 'Reajustes de tabela (vigencia por origem).',
   realizado_local_ctes: 'Base de CT-es realizados (1,3M linhas). Filtrar por chave_cte, numero_cte ou transportadora+periodo; nunca ilike em cidade.',
   lotacao_cargas: 'Cargas de lotacao (DIST).',

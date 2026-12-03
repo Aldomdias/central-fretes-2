@@ -75,4 +75,5 @@ export const CONHECIMENTO_MAPA_SUPABASE_ADA = `MAPA DO SUPABASE DA ADA:
 - Provisao: provisao_ctes_snapshots -> provisao_ctes_snapshot_itens.
 - Operacao: lotacao_cargas, transporte_autorizacoes, entrega_pendencias, tracking_rows e importacoes_registro.
 - Tratativas (central de solicitacoes): usar buscar_tratativa (protocolo TRT-NNN, fatura, cte ou transportadora); historico em tratativa_historico.
+- NEGOCIACOES de tabela de frete: tabela = tabelas_negociacao. Colunas principais: transportadora, canal (ATACADO/B2C/AMBOS), origem, tipo_negociacao (NOVA_TABELA/REAJUSTE_TABELA_EXISTENTE), status_gestao (EM_NEGOCIACAO = abertas, CONCLUIDA, CANCELADA), usuario_nome (negociador responsavel), data_inicio_prevista, numero_amd, created_at. Para contar abertas: filtrar status_gestao eq EM_NEGOCIACAO com contar=true. Para listar por negociador: agrupar por usuario_nome.
 Escolha primeiro o dominio, depois consulte. Uma linha vazia nao prova ausencia. Informe tabela, filtros e data da evidencia. Nao consulte senhas, tokens, sessoes, dados bancarios, backups, temporarias ou lixeiras.`;
