@@ -199,15 +199,20 @@ export async function devolverQuestionamentoAuditoria(item, { justificativa, usu
   }
 }
 
+const estaAberto = (s) => {
+  const raw = String(s || '').trim().toUpperCase();
+  return STATUS_EXCEDENTE_PENDENTE.includes(raw);
+};
+
 // Excedentes legados (Auditoria Lotacao manual -> lotacao_solicitacoes) ainda aguardando a Operacao.
+// Carrega tudo e filtra no cliente, igual a tela da Auditoria, para nao perder itens por diferenca de status.
 export async function listarExcedentesLegadosPendentes() {
   const { data, error } = await db()
     .from('lotacao_solicitacoes')
     .select('*')
-    .in('status', STATUS_EXCEDENTE_PENDENTE)
     .order('criado_em', { ascending: true });
   if (error) throw new Error(`Excedentes de lotacao: ${error.message}`);
-  return (data || []).filter((s) => s.tipo !== 'CUSTO_ADICIONAL').map((s) => ({
+  return (data || []).filter((s) => s.tipo !== 'CUSTO_ADICIONAL' && estaAberto(s.status)).map((s) => ({
     tipoFila: 'EXCEDENTE_LEGADO',
     id: s.id,
     status: s.status,
@@ -379,10 +384,9 @@ export async function listarPendenciasExcedenteAuditoria() {
   const { data, error } = await db()
     .from('audit_pendencias')
     .select('id,dist,dist_key,cte,fatura,transportadora,valor_lancado,valor_autorizado,valor_excedente,status,observation,audited_by_name,audited_at,created_at')
-    .in('status', STATUS_PENDENCIA_FILA)
     .order('created_at', { ascending: true });
   if (error) throw new Error(`Pendencias de auditoria: ${error.message}`);
-  return (data || []).map((p) => {
+  return (data || []).filter((p) => estaAberto(p.status)).map((p) => {
     const chaveCte = digitos(p.cte).length === 44 ? digitos(p.cte) : '';
     const numeroCte = chaveCte ? semZeros(chaveCte.slice(25, 34)) : semZeros(digitos(p.cte));
     return {
