@@ -378,7 +378,7 @@ const STATUS_PENDENCIA_FILA = ['EXCEDEU_AGUARDANDO_OPERACAO', 'PENDENTE', 'PENDE
 export async function listarPendenciasExcedenteAuditoria() {
   const { data, error } = await db()
     .from('audit_pendencias')
-    .select('id,dist,dist_key,cte,fatura,transportadora,valor_lancado,valor_autorizado,valor_excedente,valor_original,status,observation,audited_by_name,audited_at,created_at')
+    .select('id,dist,dist_key,cte,fatura,transportadora,valor_lancado,valor_autorizado,valor_excedente,status,observation,audited_by_name,audited_at,created_at')
     .in('status', STATUS_PENDENCIA_FILA)
     .order('created_at', { ascending: true });
   if (error) throw new Error(`Pendencias de auditoria: ${error.message}`);
