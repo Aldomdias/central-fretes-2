@@ -13,6 +13,7 @@ import { assuntoEmailProvisao, corpoEmailProvisao, gerarLaudoProvisaoHtml, nomeL
 import { avaliarCteParaBase } from '../services/cteBasePolicy';
 import { FLAGS_CP_PADRAO, grupoCpDaNf, grupoCpDoCte, GRUPOS_CP, textoGruposCp } from '../utils/provisaoGruposCp';
 import { classificarProvisao, cnpj14, resumirProvisao, serieDaChave, SITUACOES_PROVISAO } from '../utils/lancamentosCteSap';
+import { resolverAliquotaIcmsUfContexto } from '../utils/icmsUfMatrix';
 import {
   agruparNfsTracking, carregarCentrosCusto, construirCanalPorCte, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
   resumirTracking, SITUACOES_TRACKING,
@@ -135,12 +136,22 @@ export default function ProvisaoCtesPainel() {
   const [editarCc, setEditarCc] = useState(false);
   const [canalOverrides, setCanalOverrides] = useState(() => { try { return JSON.parse(window.localStorage.getItem('provisao_canal_overrides') || '{}'); } catch { return {}; } });
   const guardarCanalOverrides = (o) => { try { window.localStorage.setItem('provisao_canal_overrides', JSON.stringify(o)); } catch {} };
+  const [semImpostos, setSemImpostos] = useState(false);
   const [metaPct, setMetaPct] = useState(95);
   const [corteMeta, setCorteMeta] = useState('');
   const [janelaEntrada, setJanelaEntrada] = useState(3);
 
   // Provisao salva e' um retrato: as flags de CP / CPS LOG so valem no calculo ao vivo.
   const itens = useMemo(() => (snapshot || !itensTodos ? itensTodos : itensTodos.filter((c) => !c.grupo_cp || flagsCp[c.grupo_cp])), [itensTodos, snapshot, flagsCp]);
+  // Sem impostos: aplica a aliquota ICMS (matriz UF origem x UF destino) sobre valor_cte de cada CT-e.
+  const itensAjustados = useMemo(() => {
+    if (!itens || !semImpostos) return itens;
+    return itens.map((c) => {
+      const aliq = resolverAliquotaIcmsUfContexto({ ufOrigem: c.uf_origem, ufDestino: c.uf_destino }) || 0;
+      if (!aliq) return c;
+      return { ...c, valor_cte: Number(c.valor_cte || 0) * (1 - aliq / 100) };
+    });
+  }, [itens, semImpostos]);
   const nfs = useMemo(() => (snapshot || !nfsTodas ? nfsTodas : nfsTodas.filter((n) => !n.grupo_cp || flagsCp[n.grupo_cp])), [nfsTodas, snapshot, flagsCp]);
   // Quanto cada grupo pesa na provisao e no "a provisionar" do tracking.
   const resumoCp = useMemo(() => {
@@ -343,9 +354,10 @@ export default function ProvisaoCtesPainel() {
   const centrosAtivos = useMemo(() => (snapshot?.centros_custo ? { ...centros, ...snapshot.centros_custo } : centros), [centros, snapshot]);
 
   const resumo = useMemo(() => {
-    if (!itens) return null;
-    return snapshot?.resumo?.total ? snapshot.resumo : resumirProvisao(itens);
-  }, [itens, snapshot]);
+    if (!itensAjustados) return null;
+    if (!semImpostos && snapshot?.resumo?.total) return snapshot.resumo;
+    return resumirProvisao(itensAjustados);
+  }, [itensAjustados, snapshot, semImpostos]);
 
   // Tracking carregado (vai no snapshot mesmo desligado) x tracking considerado (tela, laudo, e-mail, Excel).
   const resumoTrackingCarregado = useMemo(() => {
@@ -361,10 +373,10 @@ export default function ProvisaoCtesPainel() {
   const canalPorCte = useMemo(() => (nfs ? construirCanalPorCte(nfs) : new Map()), [nfs]);
 
   const porEmpresa = useMemo(() => {
-    if (!itens) return [];
-    const enriched = enriquecerCanalCtes(itens.filter((c) => c.provisao), canalPorCte);
+    if (!itensAjustados) return [];
+    const enriched = enriquecerCanalCtes(itensAjustados.filter((c) => c.provisao), canalPorCte);
     return resumirPorEmpresa(enriched, nfsPendentes, centrosAtivos);
-  }, [itens, nfsPendentes, centrosAtivos, canalPorCte]);
+  }, [itensAjustados, nfsPendentes, centrosAtivos, canalPorCte]);
 
   const porEmpresaInterco = useMemo(() => porEmpresa.filter((e) => e.grupo === 'intercompany'), [porEmpresa]);
   const porEmpresaB2c = useMemo(() => porEmpresa.filter((e) => e.grupo === 'b2c_b2b'), [porEmpresa]);
@@ -405,12 +417,12 @@ export default function ProvisaoCtesPainel() {
   const ultimoSalvo = useMemo(() => (!snapshot && calculadaPara ? historico.find((h) => h.competencia === calculadaPara) : null), [historico, snapshot, calculadaPara]);
 
   const lista = useMemo(() => {
-    if (!itens) return [];
-    return itens
+    if (!itensAjustados) return [];
+    return itensAjustados
       .filter((c) => (filtro === 'PROVISAO' ? c.provisao : filtro === 'TODOS' ? true : c.situacao === filtro))
       .filter((c) => !transportadora || (c.transportadora || '(sem nome)') === transportadora)
       .sort((a, b) => String(a.data_emissao).localeCompare(String(b.data_emissao)));
-  }, [itens, filtro, transportadora]);
+  }, [itensAjustados, filtro, transportadora]);
 
   const listaNf = useMemo(() => {
     if (!nfs) return [];
@@ -505,7 +517,7 @@ export default function ProvisaoCtesPainel() {
     const colsTransp = [{ titulo: 'Transportadora', largura: 44 }, { titulo: 'Emitidos', tipo: 'inteiro', largura: 11 }, { titulo: 'Valor emitido', tipo: 'moeda', largura: 18 },
       { titulo: 'Lançado no mês', tipo: 'inteiro', largura: 12 }, { titulo: 'Após o mês', tipo: 'inteiro', largura: 11 },
       { titulo: 'Não lançado', tipo: 'inteiro', largura: 11 }, { titulo: 'CT-es provisão', tipo: 'inteiro', largura: 12 }, { titulo: 'Valor provisão', tipo: 'moeda', largura: 18 }];
-    const provisao = itens.filter((c) => c.provisao);
+    const provisao = (itensAjustados || itens || []).filter((c) => c.provisao);
     const linhasNfPend = linhasNf(nfsPendentes, centrosAtivos);
     const abas = [
       {
@@ -555,6 +567,7 @@ export default function ProvisaoCtesPainel() {
     tracking: resumoTracking,
     foraTomador,
     gruposCp: textoCp(),
+    semImpostos,
   });
 
   const baixar = (conteudo, nome, tipo) => {
@@ -730,6 +743,9 @@ export default function ProvisaoCtesPainel() {
             <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
               <input type="checkbox" checked={incluirTracking} disabled={Boolean(progresso)} onChange={(e) => alternarTracking(e.target.checked)} /> Considerar tracking no resultado (NFs sem CT-e)
             </label>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
+              <input type="checkbox" checked={semImpostos} onChange={(e) => setSemImpostos(e.target.checked)} /> Sem impostos (deduz ICMS pela matriz UF)
+            </label>
             {itens && !snapshot && <button type="button" className="btn-secondary" disabled={Boolean(progresso)} onClick={salvar}>Salvar provisão (histórico)</button>}
             {itens && <button type="button" className="btn-secondary" onClick={exportar}>Exportar (Excel)</button>}
             {resumoTracking && <button type="button" className="btn-secondary" onClick={exportarLaudoTracking}>Laudo tracking (Excel)</button>}
@@ -904,6 +920,11 @@ export default function ProvisaoCtesPainel() {
                     </table>
                   </div>
                 </>
+              )}
+              {semImpostos && (
+                <div className="hint-box compact" style={{ marginBottom: 8, background: '#fef9c3', border: '1px solid #fde047', color: '#713f12' }}>
+                  Valores deduzidos do ICMS conforme a matriz UF origem × UF destino. CT-es sem par na matriz mantêm o valor original.
+                </div>
               )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, flexWrap: 'wrap' }}>
                 <div style={{ fontWeight: 700, fontSize: 13 }}>B2C / B2B — por canal</div>
