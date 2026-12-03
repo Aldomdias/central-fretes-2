@@ -1,4 +1,33 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+function useMicrofone(setTexto) {
+  const [gravando, setGravando] = useState(false);
+  const rec = useRef(null);
+  const Rec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  const disponivel = Boolean(Rec);
+
+  useEffect(() => () => rec.current?.stop(), []);
+
+  const toggleMic = () => {
+    if (!Rec) return;
+    if (gravando) { rec.current?.stop(); return; }
+    const r = new Rec();
+    r.lang = 'pt-BR';
+    r.continuous = false;
+    r.interimResults = false;
+    r.onresult = (e) => {
+      const transcrito = Array.from(e.results).map((x) => x[0].transcript).join(' ');
+      setTexto((prev) => (prev ? `${prev} ${transcrito}` : transcrito));
+    };
+    r.onend = () => setGravando(false);
+    r.onerror = () => setGravando(false);
+    r.start();
+    rec.current = r;
+    setGravando(true);
+  };
+
+  return { gravando, toggleMic, disponivel };
+}
 import {
   avaliarResposta,
   atendentesDaCategoria,
@@ -117,6 +146,7 @@ export function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada, chat =
   const [atendente, setAtendente] = useState(pergunta.atendente || 'CLAUDE');
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
+  const { gravando, toggleMic, disponivel: micDisponivel } = useMicrofone(setTexto);
   const dono = String(pergunta.usuario_id || '') === String(sessao?.id || '');
   const mensagens = pergunta.mensagens?.length ? pergunta.mensagens : [{ autor: 'usuario', nome: pergunta.usuario_nome, texto: pergunta.pergunta, em: pergunta.criado_em }];
   const av = pergunta.avaliacao || {};
@@ -232,11 +262,23 @@ export function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada, chat =
               Quer questionar a resposta ou pedir mais alguma coisa? Escreva abaixo (pode anexar arquivos): a solicitação é reaberta e volta para a IA com toda a conversa.
             </div>
           )}
-          <textarea rows={chat ? 2 : 3} value={texto} onChange={(e) => setTexto(e.target.value)} onKeyDown={chat ? aoTeclar : undefined} aria-label="Mensagem" placeholder={chat ? `Responder (${rotuloAtendente(pergunta.atendente)})... Enter envia` : reabrir ? 'Novo questionamento ou complemento...' : 'Complementar ou replicar (volta para a fila da IA)...'} />
+          <div style={{ position: 'relative' }}>
+            <textarea rows={chat ? 2 : 3} value={texto} onChange={(e) => setTexto(e.target.value)} onKeyDown={chat ? aoTeclar : undefined} aria-label="Mensagem" placeholder={chat ? `Responder (${rotuloAtendente(pergunta.atendente)})... Enter envia` : reabrir ? 'Novo questionamento ou complemento...' : 'Complementar ou replicar (volta para a fila da IA)...'} style={{ width: '100%', paddingRight: micDisponivel ? 36 : undefined }} />
+            {micDisponivel && (
+              <button type="button" title={gravando ? 'Parar gravação' : 'Falar'} onClick={toggleMic} style={{ position: 'absolute', right: 6, bottom: 6, background: gravando ? '#e53e3e' : 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, padding: '3px 6px', cursor: 'pointer', color: gravando ? '#fff' : 'var(--muted)', lineHeight: 1 }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="23" />
+                  <line x1="8" y1="23" x2="16" y2="23" />
+                </svg>
+              </button>
+            )}
+          </div>
           {temResposta && texto.trim() && (
             <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center' }}>
               <input type="checkbox" checked={correcao} onChange={(e) => setCorrecaoManual(e.target.checked)} />
-              É uma correção: ensinar a ADA para os próximos casos (vale depois da aprovação da gestão)
+              É uma correção: ADA absorve imediatamente e a gestão pode revisar no Monitor
             </label>
           )}
           <SeletorArquivos arquivos={arquivos} onChange={setArquivos} />

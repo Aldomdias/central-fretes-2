@@ -1,4 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+function useMicrofone(setTexto) {
+  const [gravando, setGravando] = useState(false);
+  const rec = useRef(null);
+  const Rec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  const disponivel = Boolean(Rec);
+  useEffect(() => () => rec.current?.stop(), []);
+  const toggleMic = () => {
+    if (!Rec) return;
+    if (gravando) { rec.current?.stop(); return; }
+    const r = new Rec();
+    r.lang = 'pt-BR';
+    r.continuous = false;
+    r.interimResults = false;
+    r.onresult = (e) => {
+      const transcrito = Array.from(e.results).map((x) => x[0].transcript).join(' ');
+      setTexto((prev) => (prev ? `${prev} ${transcrito}` : transcrito));
+    };
+    r.onend = () => setGravando(false);
+    r.onerror = () => setGravando(false);
+    r.start();
+    rec.current = r;
+    setGravando(true);
+  };
+  return { gravando, toggleMic, disponivel };
+}
 import {
   CATEGORIAS_PERGUNTA,
   consumoIaMes,
@@ -154,6 +180,7 @@ function NovaPergunta({ sessao, onCriada }) {
   const [arquivos, setArquivos] = useState([]);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
+  const { gravando, toggleMic, disponivel: micDisponivel } = useMicrofone(setTexto);
   const cat = CATEGORIAS_PERGUNTA.find((c) => c.chave === categoria);
   const dica = cat?.dicaReferencia || '';
   const placeholders = {
@@ -197,12 +224,25 @@ function NovaPergunta({ sessao, onCriada }) {
       </div>
       <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
         Pergunta
-        <textarea
-          rows={4}
-          value={texto}
-          onChange={(e) => setTexto(e.target.value)}
-          placeholder={placeholders[categoria] || 'Ex.: Por que o robô não auditou a fatura 123456 da FL Brasil? / Por que o AMD deste CT-e deu zero?'}
-        />
+        <div style={{ position: 'relative' }}>
+          <textarea
+            rows={4}
+            value={texto}
+            onChange={(e) => setTexto(e.target.value)}
+            placeholder={placeholders[categoria] || 'Ex.: Por que o robô não auditou a fatura 123456 da FL Brasil? / Por que o AMD deste CT-e deu zero?'}
+            style={{ width: '100%', paddingRight: micDisponivel ? 36 : undefined }}
+          />
+          {micDisponivel && (
+            <button type="button" title={gravando ? 'Parar gravação' : 'Falar'} onClick={toggleMic} style={{ position: 'absolute', right: 6, bottom: 6, background: gravando ? '#e53e3e' : 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, padding: '3px 6px', cursor: 'pointer', color: gravando ? '#fff' : 'var(--muted)', lineHeight: 1 }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                <line x1="12" y1="19" x2="12" y2="23" />
+                <line x1="8" y1="23" x2="16" y2="23" />
+              </svg>
+            </button>
+          )}
+        </div>
       </label>
       <SeletorArquivos arquivos={arquivos} onChange={setArquivos} rotulo={cat?.pedeAnexo ? 'Anexar tabela (obrigatório)' : 'Anexar arquivos'} />
       {erro && <div style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
