@@ -381,7 +381,11 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   };
   if (semReferencia) {
     nomes = await nomesTransportadoras(col.usar);
-    const c = interpretarConversaFaturas(doUsuario.map((x, i) => (i === doUsuario.length - 1 && pergunta.referencia && !/\d/.test(pergunta.referencia) ? `${x} transportadora ${pergunta.referencia}` : x)), { nomes });
+    // Inclui o texto da ultima resposta da ADA como contexto extra (periodo, transportadora mencionados antes).
+    const ultimaRespAda = conversa.filter((m) => m.autor === 'ia').at(-1)?.texto || '';
+    const msgComContexto = [...doUsuario];
+    if (ultimaRespAda && doUsuario.length > 1) msgComContexto.push(`contexto da resposta anterior: ${ultimaRespAda.slice(0, 300)}`);
+    const c = interpretarConversaFaturas(msgComContexto.map((x, i) => (i === msgComContexto.length - 1 && pergunta.referencia && !/\d/.test(pergunta.referencia) ? `${x} transportadora ${pergunta.referencia}` : x)), { nomes });
     if (c) return responderFaturas(c);
 
     // Lista de numeros de fatura: "1123 / 1668 / 2300 estao lancadas?"
@@ -401,9 +405,13 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     // Escolhida a ferramenta de vencimento, o codigo escreve o resultado: o modelo errava ao redigir a lista.
     let escolhida = null;
     let pedido = null;
+    const ultimaIa = conversa.filter((m) => m.autor === 'ia').at(-1);
+    const contextoConversa = ultimaIa && doUsuario.length > 1
+      ? `\n\nCONTEXTO DA CONVERSA: o usuário está continuando uma conversa. Minha última resposta foi: "${ultimaIa.texto.slice(0, 400)}". Leve isso em conta ao entender o novo pedido — especialmente se ele diz "o mesmo período", "a mesma transportadora", "não, preciso de X" ou similar.`
+      : '';
     const r = await responderAgente(db, { ...pergunta, mensagens: conversa.map((m) => ({ ...m, anexos: [] })) }, {
       ...ia, ferramentas: [FERRAMENTA_FATURAS, ...FERRAMENTAS_ADA], maxPassos: ia.maxPassos || 5, limiteSaida: 3500,
-      conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${exemplosDe(casos)}`,
+      conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${contextoConversa}${exemplosDe(casos)}`,
       prepararArgs: (nome, args) => (nome === 'faturas_por_vencimento' ? { ...args, situacao: situacaoPedida(doUsuario.join(' ')) } : completarIlike(nome, args)),
       aoConsultar: (nome, args, saida) => {
         fontes.push({ nome, args, saida });
@@ -509,14 +517,14 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   };
 }
 
-// Correcao na ultima mensagem: confirma o registro, reanalisa e, sem decisao da gestao, deixa na fila da equipe.
+// Correcao na ultima mensagem: registra para revisao da gestao mas nao bloqueia a conversa.
 export async function responderAda(opcoes) {
   const r = await analisarAda(opcoes);
   const correcao = conversaDe(opcoes.pergunta).filter((m) => m.autor === 'usuario').at(-1)?.correcao;
   if (!correcao || correcao.estado !== 'PENDENTE') return r;
+  // Nao bloqueia: a conversa continua normalmente; a correcao fica registrada para a gestao revisar no historico.
   return {
-    ...r, status: 'AGUARDANDO_HUMANO',
-    texto: `Registrei sua correção. Depois que a gestão aprovar, ela passa a orientar as próximas respostas parecidas. Os valores do sistema não mudam por causa dela; abaixo, a situação atual nos dados.\n\n${r.texto}`,
-    avaliacao: { ...r.avaliacao, precisa_humano: true, acao_sugerida: `Aprovar ou recusar a correção na conversa. ${r.avaliacao?.acao_sugerida || ''}`.trim(), resumo: 'Correção aguardando aprovação da gestão' },
+    ...r,
+    texto: `${r.texto}\n\n_(Correção registrada — a gestão revisa antes de ela orientar as próximas respostas.)_`,
   };
 }

@@ -291,8 +291,8 @@ test('correcao: deteccao, decisao e resposta enquanto aguarda a gestao', async (
   assert.throws(() => decidirCorrecao(msgs, 0, { estado: 'RECUSADA' }));
   assert.equal(decidirCorrecao(msgs, 1, { estado: 'APROVADA', alcance: 'GERAL', por: 'G' })[1].correcao.estado, 'APROVADA');
   const r = await responderAda({ db: {}, pergunta: pergunta('x', { mensagens: [{ autor: 'usuario', texto: 'CT-e 7118' }, { autor: 'ia', nome: 'IA (ADA)', texto: 'ok' }, { autor: 'usuario', texto: 'está errado', correcao: { estado: 'PENDENTE' } }] }), ia: {}, chamar: modelo('Confere [E1].'), executar: ferramentas() });
-  assert.match(r.texto, /^Registrei sua correção/);
-  assert.equal(r.status, 'AGUARDANDO_HUMANO');
+  assert.match(r.texto, /Correção registrada/);
+  assert.equal(r.status, 'RESPONDIDA');
 });
 
 test('contagem por vencimento: entende a pergunta #22, pagina e aplica as regras do Diagnostico', async () => {
