@@ -33,6 +33,11 @@ export const MAPA_SUPABASE_ADA = {
     tabelas: ['lotacao_cargas', 'transporte_autorizacoes', 'entrega_pendencias', 'tracking_rows', 'importacoes_registro'],
     ligacoes: ['entrega_pendencias.fatura_id = faturas.id', 'entrega_pendencias.chave = fatura_detalhes.chave_cte'],
   },
+  TRATATIVAS: {
+    finalidade: 'Central de solicitacoes: casos abertos, em analise ou finalizados por transportadora, fatura ou CT-e.',
+    tabelas: ['tratativas', 'tratativa_historico'],
+    ligacoes: ['tratativas.id = tratativa_historico.tratativa_id'],
+  },
 };
 
 export const DESCRICOES_TABELAS_ADA = {
@@ -63,4 +68,5 @@ export const CONHECIMENTO_MAPA_SUPABASE_ADA = `MAPA DO SUPABASE DA ADA:
 - Tabela de frete: transportadoras -> origens -> rotas/cotacoes/generalidades.
 - Provisao: provisao_ctes_snapshots -> provisao_ctes_snapshot_itens.
 - Operacao: lotacao_cargas, transporte_autorizacoes, entrega_pendencias, tracking_rows e importacoes_registro.
+- Tratativas (central de solicitacoes): usar buscar_tratativa (protocolo TRT-NNN, fatura, cte ou transportadora); historico em tratativa_historico.
 Escolha primeiro o dominio, depois consulte. Uma linha vazia nao prova ausencia. Informe tabela, filtros e data da evidencia. Nao consulte senhas, tokens, sessoes, dados bancarios, backups, temporarias ou lixeiras.`;

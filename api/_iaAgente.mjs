@@ -55,9 +55,11 @@ export const TABELAS = {
   fatura_boleto_controle: 'Controle de boletos das faturas.',
   canal_transportadora_parametrizacoes: 'Parametrizacao de canal por transportadora (ex.: aceita canal invertido).',
   ibge_municipios: 'Municipios IBGE.',
+  tratativas: 'Central de solicitacoes: protocolo (TRT-NNN), tipo (FATURA|CTE|DIST|LOTACAO|CUSTO_ADICIONAL|TRANSPORTADORA|SISTEMA|OUTRO), transportadora, cte, dist, fatura, nf_op, causa_raiz, descricao, impacto_financeiro, prioridade, responsavel_nome, area_responsavel, status (ABERTO|EM_ANALISE|AGUARDANDO_OPERACAO|AGUARDANDO_TRANSPORTADORA|AGUARDANDO_AUDITORIA|CORRIGIDO|CANCELADO|FINALIZADO), prazo, aberto_por_nome, data_abertura, data_conclusao, observacoes.',
+  tratativa_historico: 'Historico de acoes de uma tratativa (tratativa_id, acao, status_anterior, status_novo, comentario, user_name, data_hora).',
   ...DESCRICOES_TABELAS_ADA,
 };
-const TABELAS_PEQUENAS = new Set(['auditor_robo_config', 'auditor_robo_transportadoras', 'transportadoras', 'robo_faturas_transportadoras', 'auditoria_carteiras', 'canal_transportadora_parametrizacoes', 'origem_equivalencias']);
+const TABELAS_PEQUENAS = new Set(['auditor_robo_config', 'auditor_robo_transportadoras', 'transportadoras', 'robo_faturas_transportadoras', 'auditoria_carteiras', 'canal_transportadora_parametrizacoes', 'origem_equivalencias', 'tratativas', 'tratativa_historico']);
 const OPERADORES = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'ilike', 'in', 'is']);
 const STATUS_ROBO_AUDITA = ['RECEBIDA', 'PRE_AUDITADA_VERUM', 'REAUDITADA_CENTRAL', 'COM_DIVERGENCIA'];
 const ROBO_DATA_INICIO = '2026-10-13';
@@ -88,6 +90,7 @@ Regras do negocio que voce deve conhecer:
 - Transportadora com "opera lotacao": DIST primeiro, depois tabela, depois fracionado.
 - peso_cubado da base e calculado com fator 300 fixo.
 - Fatura tratada e documento fechado: reimportacao so preenche campos vazios.
+- Central de solicitacoes (tratativas): use buscar_tratativa para consultar solicitacoes por protocolo (TRT-NNN), fatura, CT-e ou transportadora. Campos-chave: protocolo, tipo, transportadora, cte, fatura, descricao, causa_raiz, impacto_financeiro, status, responsavel_nome, historico de acoes. Quando o usuario mencionar uma solicitacao ou o contexto vier de uma tratativa pre-preenchida, consulte-a antes de responder para ter o quadro completo.
 
 ${CONHECIMENTO_COMPLETO_ADA}
 
@@ -166,6 +169,23 @@ export const FERRAMENTAS = [
           contar: { type: 'boolean', description: 'true = devolve tambem o total de linhas que batem com o filtro.' },
         },
         required: ['tabela'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'buscar_tratativa',
+      description: 'Busca tratativas (central de solicitacoes) por protocolo, fatura, CT-e ou transportadora. Devolve os dados e o historico de acoes. Use quando o usuario mencionar um protocolo TRT-NNN, uma solicitacao aberta ou o contexto vier de uma tratativa.',
+      parameters: {
+        type: 'object',
+        properties: {
+          protocolo: { type: 'string', description: 'Ex.: TRT-001 (formato exato).' },
+          fatura: { type: 'string', description: 'Numero da fatura.' },
+          cte: { type: 'string', description: 'Numero ou parte da chave do CT-e.' },
+          transportadora: { type: 'string', description: 'Parte do nome da transportadora.' },
+          status: { type: 'string', description: 'Filtrar por status: ABERTO | EM_ANALISE | AGUARDANDO_OPERACAO | AGUARDANDO_TRANSPORTADORA | AGUARDANDO_AUDITORIA | CORRIGIDO | CANCELADO | FINALIZADO.' },
+        },
       },
     },
   },
@@ -280,6 +300,26 @@ export async function diagnosticarFatura(db, { numero_fatura: numero, transporta
   return { encontrada: true, config_robo: cfgRobo || '(sem config: padrao ativo 6h/12h/19h)', faturas: resultado, outras_com_mesmo_numero: Math.max(faturas.length - 5, 0) };
 }
 
+export async function buscarTratativa(db, { protocolo, fatura, cte, transportadora, status }) {
+  let q = db.from('tratativas').select('*');
+  if (protocolo) q = q.eq('protocolo', String(protocolo).trim().toUpperCase());
+  else if (fatura) { const f = String(fatura || '').trim(); q = q.eq('fatura', f); }
+  else if (cte) { const c = digitos(String(cte || '')); q = c.length === 44 ? q.eq('cte', c) : q.ilike('cte', `%${c}%`); }
+  else if (transportadora) q = q.ilike('transportadora', `%${String(transportadora).replace(/[%,()]/g, '')}%`);
+  if (status) q = q.eq('status', status);
+  q = q.order('created_at', { ascending: false }).limit(10);
+  const { data: lista, error } = await q;
+  if (error) return { erro: error.message };
+  if (!lista?.length) return { encontrada: false, observacao: 'Nenhuma tratativa encontrada com os filtros informados.' };
+  const resultado = [];
+  for (const t of lista.slice(0, 5)) {
+    // eslint-disable-next-line no-await-in-loop
+    const { data: hist } = await db.from('tratativa_historico').select('acao,status_anterior,status_novo,comentario,user_name,data_hora').eq('tratativa_id', t.id).order('data_hora', { ascending: false }).limit(10);
+    resultado.push({ ...t, historico: hist || [] });
+  }
+  return { encontradas: lista.length, tratativas: resultado };
+}
+
 export async function buscarCte(db, { chave_ou_numero: valor, transportadora }) {
   const d = digitos(valor);
   if (!d) return { erro: 'Informe chave ou numero.' };
@@ -343,6 +383,7 @@ export async function executarFerramenta(db, nome, args) {
   if (nome === 'faturas_por_vencimento') return faturasPorVencimento((_n, a) => consultarTabela(db, a), args);
   if (nome === 'diagnosticar_fatura') return diagnosticarFatura(db, args);
   if (nome === 'buscar_cte') return buscarCte(db, args);
+  if (nome === 'buscar_tratativa') return buscarTratativa(db, args);
   if (nome === 'descrever_tabela') return descreverTabela(db, args);
   if (nome === 'consultar_tabela') return consultarTabela(db, args);
   return { erro: `Ferramenta desconhecida: ${nome}` };

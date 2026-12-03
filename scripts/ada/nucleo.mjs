@@ -206,8 +206,8 @@ ${CONHECIMENTO_MAPA_SUPABASE_ADA}
 Ao terminar, responda SOMENTE JSON: {"resposta":"...","avaliacao":{"tipo":"DUVIDA","prioridade":"MEDIA","precisa_humano":false,"acao_sugerida":"","resumo":"..."}}`;
 const TABELAS_ADA = TABELAS_ADA_PRIORITARIAS.filter((t) => TABELAS[t]);
 // Mesmas ferramentas da nuvem, com descricao enxuta (prompt menor = resposta mais rapida na CPU).
-export const FERRAMENTAS_ADA = FERRAMENTAS.filter((f) => ['consultar_tabela', 'descrever_tabela', 'faturas_por_vencimento'].includes(f.function.name)).map((f) => {
-  if (f.function.name === 'faturas_por_vencimento') return f;
+export const FERRAMENTAS_ADA = FERRAMENTAS.filter((f) => ['consultar_tabela', 'descrever_tabela', 'faturas_por_vencimento', 'buscar_tratativa'].includes(f.function.name)).map((f) => {
+  if (['faturas_por_vencimento', 'buscar_tratativa'].includes(f.function.name)) return f;
   const props = { ...f.function.parameters.properties, tabela: { type: 'string', enum: TABELAS_ADA } };
   const description = f.function.name === 'consultar_tabela'
     ? `Consulta somente leitura (max 50 linhas), sempre com filtro. ${TABELAS_ADA.map((t) => `${t} = ${TABELAS[t].split(':')[0].slice(0, 60)}`).join(' | ')}`
