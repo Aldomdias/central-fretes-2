@@ -7,6 +7,7 @@
 //  - NAO_EXPEDIDA: sem CT-e e Status Pedido PEC/PGC/NFE/ESP/SEP (ainda nao saiu do CD) (informativo)
 //  - SEM_TRANSPORTADORA: sem documento e "Transportadora nao cadastrada no SAP" (informativo)
 //  - CTE_MES_SEGUINTE: CT-e (pela chave) emitido depois da competencia: e' do mes seguinte (informativo)
+//  - MERCADO_LIVRE: NF sem CT-e da transportadora Mercado Livre (informativo; nao provisionar)
 //  - SEM_CTE: tracking nao traz nenhum documento de frete
 // CTE_FORA_BASE + SEM_CTE sao candidatos a provisao. Frete estimado = % frete real da transportadora
 // (CT-es da base contados uma vez / valor NF); sem historico, frete do tracking (se plausivel) ou % geral.
@@ -22,9 +23,10 @@ export const SITUACOES_TRACKING = {
   NAO_EXPEDIDA: 'Ainda não expedida',
   SEM_TRANSPORTADORA: 'Transportadora não cadastrada',
   CTE_MES_SEGUINTE: 'CT-e emitido após o mês',
+  MERCADO_LIVRE: 'Mercado Livre sem CT-e (informativo)',
 };
 
-export const CORES_TRACKING = { COM_CTE: '#15803d', CTE_FORA_BASE: '#c2410c', SEM_CTE: '#b91c1c', NFSE: '#0369a1', RETIRA: '#7c2d12', NAO_EXPEDIDA: '#a16207', SEM_TRANSPORTADORA: '#64748b', CTE_MES_SEGUINTE: '#0f766e' };
+export const CORES_TRACKING = { COM_CTE: '#15803d', CTE_FORA_BASE: '#c2410c', SEM_CTE: '#b91c1c', NFSE: '#0369a1', RETIRA: '#7c2d12', NAO_EXPEDIDA: '#a16207', SEM_TRANSPORTADORA: '#64748b', CTE_MES_SEGUINTE: '#0f766e', MERCADO_LIVRE: '#475569' };
 
 // Entram no "a provisionar".
 export const SITUACOES_PENDENTES = new Set(['CTE_FORA_BASE', 'SEM_CTE']);
@@ -48,6 +50,7 @@ const NAO_EXPEDIDOS = new Set(['PEC', 'PGC', 'NFE', 'ESP', 'SEP']);
 const ehNfse = (v) => /servi/i.test(String(v || ''));
 // Tracking sem transportadora definida no SAP (ex.: retira/frota): nao e' frete a provisionar.
 const SEM_TRANSP = /n[aã]o cadastrada|sem transportadora/i;
+const MERCADO_LIVRE = /\bmercado\s+livre\b/i;
 
 // Agrupa as linhas do tracking por NF (chave da NF; sem ela, numero + transportadora).
 export function agruparNfsTracking(linhas = []) {
@@ -137,6 +140,7 @@ export function classificarNfsTracking(nfs = [], valorCtePorChave = new Map(), f
     else if (chaves.length) situacao = 'CTE_FORA_BASE';
     else if (nf.nfse) situacao = 'NFSE';
     else if (SEM_TRANSP.test(nf.transportadora)) situacao = 'SEM_TRANSPORTADORA';
+    else if (MERCADO_LIVRE.test(nf.transportadora)) situacao = 'MERCADO_LIVRE';
     else situacao = 'SEM_CTE';
     let freteBase = 0;
     naBase.forEach((c) => { if (!contados.has(c)) { contados.add(c); freteBase += Number(valorCtePorChave.get(c) || 0); } });

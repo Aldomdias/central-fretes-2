@@ -70,6 +70,7 @@ export function gerarLaudoProvisaoHtml(d) {
         lin('Cliente retira (sem frete, informativo)', tt.RETIRA || z, false),
         lin('CT-e emitido após o mês (competência seguinte, informativo)', tt.CTE_MES_SEGUINTE || z, false),
         lin('Transportadora não cadastrada no SAP (informativo)', tt.SEM_TRANSPORTADORA || z, false),
+        lin('Mercado Livre sem CT-e (informativo, fora da provisão)', tt.MERCADO_LIVRE || z, false),
       ], ['A PROVISIONAR (sem CT-e + fora da base)', int(tt.pendente.qtd), pct(tt.pendente.qtd, tt.geral.qtd), brl(tt.pendente.valor_nf), brl(tt.pendente.estimado)])}
       <h3>Transportadoras com mais NFs pendentes</h3>
       ${tabela([{ t: 'Transportadora (tracking)' }, { t: 'NFs', dir: 1 }, { t: 'Pendentes', dir: 1 }, { t: '% pendente', dir: 1 }, { t: 'Frete estimado', dir: 1 }],
@@ -77,7 +78,7 @@ export function gerarLaudoProvisaoHtml(d) {
   }
   const fora = d.foraTomador?.qtd ? `
       <h2>CT-es fora da provisão</h2>
-      <p class="nota">EBAZAR e tomadores fora do grupo (só entram CPX, ITR, GP Pneus, GRIP e Cantu) ou sem tomador.</p>
+      <p class="nota">EBAZAR, CP Comercial, CPS LOG e tomadores fora do grupo (só entram CPX, ITR, GP Pneus, GRIP e Cantu) ou sem tomador.</p>
       ${tabela([{ t: 'Tomador' }, { t: 'CT-es', dir: 1 }, { t: 'Valor', dir: 1 }], d.foraTomador.porTomador.slice(0, 15).map((x) => [esc(x.nome), int(x.qtd), brl(x.valor)]), ['Total', int(d.foraTomador.qtd), brl(d.foraTomador.valor)])}` : '';
 
   return `<!doctype html>
@@ -130,9 +131,9 @@ export function gerarLaudoProvisaoHtml(d) {
       • Competência = data de emissão do CT-e.<br>
       • Lançado = CT-e com partida própria no SAP (CNPJ do emitente + número + série). Data de lançamento até o fim do mês = lançado no mês.<br>
       • Provisão = CT-es lançados depois do mês + CT-es não lançados, pelo valor do CT-e.<br>
-      • Só CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fica fora.<br>
+      • Só CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fica fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}<br>
       • Empresa pelo CNPJ do tomador, pela empresa do lançamento SAP, pelo nome do tomador ou pela filial emitente da NF; centro de custo conforme a empresa.<br>
-      ${d.tracking ? '• Tracking: NF sem CT-e = sem chave de CT-e e não achada pela chave da NF na base; NFS-e, cliente retira (Tipo NF = Retira), NF ainda não expedida (PEC/PGC/NFE/ESP/SEP), CT-e do mês seguinte e “transportadora não cadastrada no SAP” ficam fora do total.<br>' : ''}
+      ${d.tracking ? '• Tracking: NF sem CT-e = sem chave de CT-e e não achada pela chave da NF na base; NFS-e, Mercado Livre, cliente retira (Tipo NF = Retira), NF ainda não expedida (PEC/PGC/NFE/ESP/SEP), CT-e do mês seguinte e “transportadora não cadastrada no SAP” ficam fora do total.<br>' : ''}
     </div>
     <div class="rodape">Central de Fretes · Auditoria de Fretes</div>
   </div>
@@ -156,7 +157,7 @@ export function corpoEmailProvisao(d) {
   </table>
   <p style="font-size:14px;margin:16px 0 4px"><b>Por empresa / centro de custo</b></p>
   ${tabelaEmpresas(d.porEmpresa || [], Boolean(d.tracking))}
-  <p style="font-size:12px;color:#64748b;margin-top:10px">Competência = emissão do CT-e. Lançado = partida própria no SAP. Só tomadores do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fora.</p>
+  <p style="font-size:12px;color:#64748b;margin-top:10px">Competência = emissão do CT-e. Lançado = partida própria no SAP. Só tomadores do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}</p>
   <p style="font-size:14px;margin-top:18px">Atenciosamente,<br>Auditoria de Fretes</p>
 </div>`;
 }
