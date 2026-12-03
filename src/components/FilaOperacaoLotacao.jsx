@@ -10,6 +10,7 @@ import {
   responderQuestionamentoComViagem,
 } from '../services/lotacaoFilaOperacaoService';
 import { decidirAutorizacao, fonteAutorizacao, listarAutorizacoes } from '../services/transporteAutorizacoesService';
+import { isStatusAguardandoOperacao } from '../services/lotacaoPendenciaFlow';
 
 const dinheiro = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const data = (v) => (v ? new Date(v).toLocaleDateString('pt-BR') : '-');
@@ -97,12 +98,12 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
       const [qs, ex, auts, pends] = await Promise.all([
         listarQuestionamentosLotacaoPendentes(),
         listarExcedentesLegadosPendentes(),
-        listarAutorizacoes({ canal: 'LOTACAO', status: 'PENDENTE' }),
+        listarAutorizacoes({ canal: 'LOTACAO' }),
         listarPendenciasExcedenteAuditoria(),
       ]);
       const lista = [
         ...qs.map(linhaQuestionamento),
-        ...auts.filter((a) => fonteAutorizacao(a) !== 'GESTAO').map(linhaAutorizacao),
+        ...auts.filter((a) => fonteAutorizacao(a) !== 'GESTAO' && isStatusAguardandoOperacao(a.status)).map(linhaAutorizacao),
         ...ex.map(linhaLegado),
         ...pends.map(linhaPendencia),
       ].sort((a, b) => new Date(a.abertoEm || 0) - new Date(b.abertoEm || 0));
