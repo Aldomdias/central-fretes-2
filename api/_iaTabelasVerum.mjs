@@ -3,6 +3,7 @@
 // se mudar a regra la, mudar aqui tambem.
 import * as XLSX from 'xlsx';
 import { montarXlsxVerum } from '../src/utils/verumXlsx.js';
+import { CONHECIMENTO_VERUM_ADA, POLITICA_CONFIANCA_ADA } from './_adaConhecimentoFretes.mjs';
 
 export const LOTE_LINHAS = 40;
 export const EXTENSOES_PLANILHA = ['xlsx', 'xls', 'xlsb', 'xlsm', 'csv'];
@@ -131,14 +132,16 @@ export function gerarArquivosVerum(resultado, { canal = 'B2B', transportadora = 
 }
 
 export const PROMPT_TABELA = `Você normaliza tabelas de frete para o padrão Verum da Central Fretes.
-Nunca invente dados. Origem padrão: Itajaí/SC, IBGE 4208203, salvo origem explícita.
-Regra de cálculo: Maior valor.
+Nunca invente dados. Origem, canal, unidade e vigência precisam de evidência; se faltarem, gere gap.
+Regra de cálculo: taxa fixa positiva = Sem regra; taxa zero com percentual/mínimo = Maior valor.
 Faixa de peso: taxa_aplicada é o valor fixo; excesso_de_peso só na última faixa; frete_minimo 0.
 Percentual puro: pesos 0 e 999999999; taxa 0; excesso 0; percentual e mínimo conforme a rota.
 Gris, pedágio, TAS, CTRC, despacho e taxas gerais nunca entram em fretes ou rotas: coloque em generalidades.
 Preserve códigos próprios de praça; caso não existam, use UF-CAPITAL, UF-INT1 etc.
 Prazo ausente deve ser 999 e gerar gap. Não bloqueie rotas válidas por destinos faltantes.
 Não suponha vigência: use somente a informada no contexto ou documento.
+${POLITICA_CONFIANCA_ADA}
+${CONHECIMENTO_VERUM_ADA}
 Retorne exclusivamente JSON válido, sem markdown, seguindo exatamente o formato pedido.`;
 
 export function schemaPedidoTabela() {

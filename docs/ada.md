@@ -1,5 +1,9 @@
 # ADA (Assistente Digital AMD)
 
+O perfil de decisão do Aldo, a experiência consolidada do projeto e a precedência das fontes estão em
+[`docs/ada-dossie-aldo.md`](ada-dossie-aldo.md). O núcleo recebe a versão operacional desse conhecimento por
+`api/_adaPerfilAldo.mjs` e `api/_adaConhecimentoFretes.mjs`; o dossiê completo permanece legível e auditável.
+
 A ADA é mais um atendente da tela **Automação → Perguntas para a IA**. Ela roda na máquina local, sem custo por
 pergunta e sem provedor remoto. Não há migration: o campo `ia_perguntas.atendente` já aceita `ADA`.
 

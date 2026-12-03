@@ -92,7 +92,7 @@ async function baseDeConhecimento(db) {
 export function pedidoDeTabela(p) {
   if (p.categoria === 'FORMATAR_TABELA') return true;
   const doUsuario = conversaDe(p).filter((m) => m.autor === 'usuario');
-  const anexou = doUsuario.some((m) => (m.anexos || []).some((a) => /\.(xlsx?|xlsm|xlsb|csv|pdf)$/i.test(a.nome || '')));
+  const anexou = doUsuario.some((m) => (m.anexos || []).some((a) => /\.(xlsx?|xlsm|xlsb|csv|pdf|png|jpe?g|webp|bmp|tiff?)$/i.test(a.nome || '')));
   return anexou && /\btabela|\bverum\b|\bmodelo amd\b/i.test(doUsuario.map((m) => m.texto).join(' ')) && /\b(formata|coloqu|converte|converta|modelo|cadastr|confer|confir|compar|monta|monte|gera|gere)/i.test(doUsuario.map((m) => m.texto).join(' '));
 }
 

@@ -7,6 +7,9 @@
  * timeoutMs, maxPassos, limiteSaida, concorrenciaLotes, loteLinhas, conhecimento, ferramentas, prepararArgs, aoConsultar, corpoExtra.
  */
 import * as tabelasVerum from './_iaTabelasVerum.mjs';
+import { CONHECIMENTO_COMPLETO_ADA } from './_adaConhecimentoFretes.mjs';
+import { CONHECIMENTO_MAPA_SUPABASE_ADA, DESCRICOES_TABELAS_ADA, fonteSeguraParaAda } from './_adaMapaSupabase.mjs';
+import { ehEntradaTabela, normalizarEntradaTabela } from './_adaEntradaTabela.mjs';
 import { faturasPorVencimento } from '../scripts/ada/contagens.mjs';
 
 const MAX_PASSOS = 10; // idas e voltas com ferramentas por pergunta
@@ -52,6 +55,7 @@ export const TABELAS = {
   fatura_boleto_controle: 'Controle de boletos das faturas.',
   canal_transportadora_parametrizacoes: 'Parametrizacao de canal por transportadora (ex.: aceita canal invertido).',
   ibge_municipios: 'Municipios IBGE.',
+  ...DESCRICOES_TABELAS_ADA,
 };
 const TABELAS_PEQUENAS = new Set(['auditor_robo_config', 'auditor_robo_transportadoras', 'transportadoras', 'robo_faturas_transportadoras', 'auditoria_carteiras', 'canal_transportadora_parametrizacoes', 'origem_equivalencias']);
 const OPERADORES = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'ilike', 'in', 'is']);
@@ -84,6 +88,10 @@ Regras do negocio que voce deve conhecer:
 - Transportadora com "opera lotacao": DIST primeiro, depois tabela, depois fracionado.
 - peso_cubado da base e calculado com fator 300 fixo.
 - Fatura tratada e documento fechado: reimportacao so preenche campos vazios.
+
+${CONHECIMENTO_COMPLETO_ADA}
+
+${CONHECIMENTO_MAPA_SUPABASE_ADA}
 
 Ao terminar, responda SOMENTE com JSON valido:
 {"resposta":"texto para o usuario (pode ter quebras de linha, listas com -)",
@@ -303,7 +311,7 @@ export async function buscarCte(db, { chave_ou_numero: valor, transportadora }) 
 }
 
 export async function descreverTabela(db, { tabela }) {
-  if (!TABELAS[tabela]) return { erro: 'Tabela nao permitida.' };
+  if (!TABELAS[tabela] || !fonteSeguraParaAda(tabela)) return { erro: 'Tabela nao permitida.' };
   const { data, error } = await db.from(tabela).select('*').limit(1);
   if (error) return { erro: error.message };
   return { tabela, descricao: TABELAS[tabela], colunas: data?.[0] ? Object.keys(data[0]) : '(tabela vazia)', exemplo: data?.[0] || null };
@@ -311,7 +319,7 @@ export async function descreverTabela(db, { tabela }) {
 
 export async function consultarTabela(db, args) {
   const { tabela, colunas, filtros = [], ordenar_por: ordenar, decrescente, limite, contar } = args || {};
-  if (!TABELAS[tabela]) return { erro: `Tabela nao permitida. Use uma de: ${Object.keys(TABELAS).join(', ')}` };
+  if (!TABELAS[tabela] || !fonteSeguraParaAda(tabela)) return { erro: `Tabela nao permitida. Use uma fonte operacional aprovada.` };
   const lista = Array.isArray(filtros) ? filtros : [];
   if (!lista.length && !TABELAS_PEQUENAS.has(tabela)) return { erro: 'Tabela grande: informe pelo menos um filtro.' };
   const cols = String(colunas || '').split(',').map(coluna).filter(Boolean).join(',') || '*';
@@ -471,7 +479,13 @@ export async function anexosDoPedido(db, p) {
   const arquivos = [];
   for (const a of comAnexo[comAnexo.length - 1]?.anexos || []) {
     // eslint-disable-next-line no-await-in-loop
-    arquivos.push({ nome: a.nome, bytes: await baixarAnexo(db, a) });
+    const bruto = { nome: a.nome, bytes: await baixarAnexo(db, a) };
+    if (!ehEntradaTabela(a.nome)) { arquivos.push(bruto); continue; }
+    try {
+      arquivos.push(await normalizarEntradaTabela(bruto)); // eslint-disable-line no-await-in-loop
+    } catch (e) {
+      arquivos.push({ ...bruto, erroLeitura: e.message || String(e) });
+    }
   }
   return arquivos;
 }

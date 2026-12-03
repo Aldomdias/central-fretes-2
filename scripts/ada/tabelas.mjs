@@ -386,9 +386,11 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '' }) {
   const prob = (grave, t) => problemas.push({ grave, texto: t });
   const trava = (id, t) => travas.push({ id, texto: t });
   recusados.forEach((r) => {
+    const erroLeitura = arquivos.find((a) => a.nome === r.nome)?.erroLeitura;
+    if (erroLeitura) { trava('arquivo', `Não consegui ler "${r.nome}": ${erroLeitura}`); return; }
     if (r.motivo === 'grande') trava('arquivo', `"${r.nome}" passa de 40 MB. Mande só as abas de preço e de cidades, ou divida o arquivo.`);
     else if (r.motivo === 'erro') trava('arquivo', `Não consegui abrir "${r.nome}". Pode salvar como .xlsx e mandar de novo?`);
-    else trava('arquivo', `"${r.nome}" não é planilha e eu ainda não leio PDF, imagem ou Word. Tem a tabela em Excel? Se não, passe para o Claude.`);
+    else trava('arquivo', `"${r.nome}" não é um formato aceito. Use Excel/CSV, PDF ou imagem (PNG/JPG/WebP). Relações extensas de cidades devem vir em Excel/CSV.`);
   });
   abas.filter((a) => a.cortada).forEach((a) => prob(false, `Aba "${a.nome}": ${umOuMais(a.totalLinhas, 'linha', 'linhas')}; li as primeiras ${MAX_LINHAS.toLocaleString('pt-BR')} linhas. As contagens abaixo são parciais.`));
   const soTaxas = codigo === 'F6';
