@@ -17,6 +17,8 @@ import {
   atualizarSolicitacaoInfoSupabase,
   atualizarSolicitacaoSupabase,
   atualizarPendenciaAuditoriaSupabase,
+  carregarSolicitacoesSupabase,
+  carregarPendenciasAuditoriaSupabase,
   registrarEventoHistoricoSupabase,
 } from './lotacaoSupabaseService';
 
@@ -205,14 +207,11 @@ const estaAberto = (s) => {
 };
 
 // Excedentes legados (Auditoria Lotacao manual -> lotacao_solicitacoes) ainda aguardando a Operacao.
-// Carrega tudo e filtra no cliente, igual a tela da Auditoria, para nao perder itens por diferenca de status.
+// Usa carregarSolicitacoesSupabase que pagina todas as linhas (sem limite de 1000).
 export async function listarExcedentesLegadosPendentes() {
-  const { data, error } = await db()
-    .from('lotacao_solicitacoes')
-    .select('*')
-    .order('criado_em', { ascending: true });
-  if (error) throw new Error(`Excedentes de lotacao: ${error.message}`);
-  return (data || []).filter((s) => s.tipo !== 'CUSTO_ADICIONAL' && estaAberto(s.status)).map((s) => ({
+  const data = await carregarSolicitacoesSupabase();
+  if (!Array.isArray(data)) return [];
+  return data.filter((s) => s.tipo !== 'CUSTO_ADICIONAL' && estaAberto(s.status)).map((s) => ({
     tipoFila: 'EXCEDENTE_LEGADO',
     id: s.id,
     status: s.status,
@@ -222,13 +221,13 @@ export async function listarExcedentesLegadosPendentes() {
     transportadora: s.transportadora || '',
     origem: s.origem || '',
     destino: s.destino || '',
-    tipoVeiculo: s.tipo_veiculo || '',
-    valorViagem: Number(s.valor_autorizado_carga || 0),
-    saldoAnterior: Number(s.saldo_anterior || 0),
-    valorLancado: Number(s.valor_lancado || 0),
-    excedente: Number(s.excedente ?? s.valor_adicional ?? 0),
+    tipoVeiculo: s.tipoVeiculo || s.tipo_veiculo || '',
+    valorViagem: Number(s.valorAutorizadoCarga ?? s.valor_autorizado_carga ?? 0),
+    saldoAnterior: Number(s.saldoAnterior ?? s.saldo_anterior ?? 0),
+    valorLancado: Number(s.valorLancado ?? s.valor_lancado ?? 0),
+    excedente: Number(s.excedente ?? s.valorAdicional ?? s.valor_adicional ?? 0),
     observacao: s.observacao || '',
-    abertoEm: s.criado_em || '',
+    abertoEm: s.criadoEm || s.criado_em || '',
   }));
 }
 
@@ -380,13 +379,11 @@ const STATUS_PENDENCIA_FILA = ['EXCEDEU_AGUARDANDO_OPERACAO', 'PENDENTE', 'PENDE
 // Excedentes em audit_pendencias que ainda nao foram para transporte_autorizacoes.
 // Exibidos na mesma fila de Autorizacoes Lotacao — ao aprovar, gravam em lotacao_solicitacoes
 // (que o backend ja le) E atualizam audit_pendencias, mantendo a Auditoria Lotacao em sincronia.
+// Usa carregarPendenciasAuditoriaSupabase que pagina todas as linhas.
 export async function listarPendenciasExcedenteAuditoria() {
-  const { data, error } = await db()
-    .from('audit_pendencias')
-    .select('id,dist,dist_key,cte,fatura,transportadora,valor_lancado,valor_autorizado,valor_excedente,status,observation,audited_by_name,audited_at,created_at')
-    .order('created_at', { ascending: true });
-  if (error) throw new Error(`Pendencias de auditoria: ${error.message}`);
-  return (data || []).filter((p) => estaAberto(p.status)).map((p) => {
+  const data = await carregarPendenciasAuditoriaSupabase({});
+  if (!Array.isArray(data)) return [];
+  return data.filter((p) => estaAberto(p.status)).map((p) => {
     const chaveCte = digitos(p.cte).length === 44 ? digitos(p.cte) : '';
     const numeroCte = chaveCte ? semZeros(chaveCte.slice(25, 34)) : semZeros(digitos(p.cte));
     return {
