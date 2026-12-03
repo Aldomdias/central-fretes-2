@@ -222,6 +222,7 @@ export default function PerguntasIaPage({ sessao, abrir = null }) {
   const equipe = sessao?.perfil === 'GESTAO';
   const [todas, setTodas] = useState(equipe);
   const [filtroStatus, setFiltroStatus] = useState('');
+  const [filtroSolicitante, setFiltroSolicitante] = useState('');
   const [perguntas, setPerguntas] = useState([]);
   const [selecionadaId, setSelecionadaId] = useState(null);
   const [carregando, setCarregando] = useState(false);
@@ -255,7 +256,8 @@ export default function PerguntasIaPage({ sessao, abrir = null }) {
     return () => window.clearInterval(timer);
   }, [carregar, adaEmCurso]);
 
-  const filtradas = useMemo(() => perguntas.filter((p) => !filtroStatus || p.status === filtroStatus), [perguntas, filtroStatus]);
+  const solicitantes = useMemo(() => [...new Set(perguntas.map((p) => p.usuario_nome || p.usuario_id).filter(Boolean))].sort(), [perguntas]);
+  const filtradas = useMemo(() => perguntas.filter((p) => (!filtroStatus || p.status === filtroStatus) && (!filtroSolicitante || (p.usuario_nome || p.usuario_id) === filtroSolicitante)), [perguntas, filtroStatus, filtroSolicitante]);
   const contagem = useMemo(() => perguntas.reduce((acc, p) => ({ ...acc, [p.status]: (acc[p.status] || 0) + 1 }), {}), [perguntas]);
   const selecionada = perguntas.find((p) => p.id === selecionadaId) || null;
 
@@ -316,6 +318,12 @@ export default function PerguntasIaPage({ sessao, abrir = null }) {
                 <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center' }}>
                   <input type="checkbox" checked={todas} onChange={(e) => setTodas(e.target.checked)} /> todas
                 </label>
+              )}
+              {equipe && todas && solicitantes.length > 1 && (
+                <select value={filtroSolicitante} onChange={(e) => setFiltroSolicitante(e.target.value)}>
+                  <option value="">Todos os solicitantes</option>
+                  {solicitantes.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
               )}
               <select value={filtroStatus} onChange={(e) => setFiltroStatus(e.target.value)}>
                 <option value="">Todos os status ({perguntas.length})</option>

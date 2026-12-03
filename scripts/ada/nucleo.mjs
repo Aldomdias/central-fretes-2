@@ -5,6 +5,8 @@ import { conversaDe, digitos, executarFerramenta, FERRAMENTAS, norm, responderPe
 import { DIAGNOSTICO_CTE, montarTrilhaCalculo, reais, trilhaEmTexto } from '../../src/utils/trilhaCalculoCte.js';
 import { licoesAprovadas } from '../../src/utils/adaCorrecoes.js';
 import { agruparFaturas, contarVencimento, faturasPorVencimento, filtroQueFaltou, interpretarConversa, situacaoPedida } from './contagens.mjs';
+import { AJUDA, consultarFaturas, consultarListaFaturas, extrairNumerosFatura, interpretarConversaFaturas, nomesTransportadoras, pedeAjuda, pedindoFaturamento, pedindoListaFaturas, periodoDe, textoFaturas, textoListaFaturas, transportadorasCitadas } from './consultas.mjs';
+import { pareceFrete, simularFrete } from './frete.mjs';
 import { montarBase, recuperar, recuperarLicoes } from './conhecimento.mjs';
 
 const MAX_REFERENCIAS = 6;
@@ -136,8 +138,15 @@ async function diagnosticarFaturaAda(col, numero, textoPergunta) {
   if (lista.length > 1) return { valor: numero, situacao: 'AMBIGUO', opcoes: lista.map((x) => ({ fatura: x.fatura.numero_fatura, transportadora: x.fatura.transportadora, valor: x.fatura.valor_fatura, status: x.fatura.status })) };
   const d = lista[0];
   const f = d.fatura;
-  const ctes = await col.usar('consultar_tabela', { tabela: 'fatura_detalhes', colunas: 'numero_cte,valor_frete,calculado_frete,excluido_da_versao', filtros: [filtro('fatura_id', f.id)], limite: MAX_CTES_FATURA, contar: true });
-  const validos = (ctes?.dados || []).filter((c) => !c.excluido_da_versao);
+  const ctes = await col.usar('consultar_tabela', { tabela: 'fatura_detalhes', colunas: 'chave_cte,numero_cte,valor_frete,calculado_frete,excluido_da_versao', filtros: [filtro('fatura_id', f.id)], limite: MAX_CTES_FATURA, contar: true });
+  // O mesmo CT-e pode ter mais de uma linha (importacoes diferentes): vale a que tem valor cobrado.
+  const porCte = new Map();
+  (ctes?.dados || []).filter((c) => !c.excluido_da_versao).forEach((c) => {
+    const k = digitos(c.chave_cte) || `n${c.numero_cte}`;
+    const ja = porCte.get(k);
+    if (!ja || (!(Number(ja.valor_frete) > 0) && Number(c.valor_frete) > 0) || (!(Number(ja.calculado_frete) > 0) && Number(c.calculado_frete) > 0 && Number(ja.valor_frete) === Number(c.valor_frete))) porCte.set(k, c);
+  });
+  const validos = [...porCte.values()];
   const soma = (k) => validos.reduce((t, c) => t + Number(c[k] || 0), 0);
   const linhas = [
     `Fatura ${f.numero_fatura}, ${f.transportadora}, status ${f.status}, valor ${reais(f.valor_fatura)}, entrada ${d.checagens.data_entrada_fatura || '-'}${f.data_vencimento ? `, vencimento ${String(f.data_vencimento).slice(0, 10)}` : ''}`,
@@ -150,11 +159,11 @@ async function diagnosticarFaturaAda(col, numero, textoPergunta) {
     validos.filter((c) => Number(c.calculado_frete) > 0 && Math.abs(c.valor_frete - c.calculado_frete) > 1).sort((a, b) => Math.abs(b.valor_frete - b.calculado_frete) - Math.abs(a.valor_frete - a.calculado_frete)).slice(0, 4)
       .forEach((c) => linhas.push(`CT-e ${c.numero_cte}: cobrado ${reais(c.valor_frete)}, calculado ${reais(c.calculado_frete)}, diferença ${reais(c.valor_frete - c.calculado_frete)}`));
   }
-  const somou = !ctes?.erro && Number(ctes?.total || 0) <= MAX_CTES_FATURA && validos.length && validos.every((c) => Number(c.calculado_frete) > 0);
+  const somou = !ctes?.erro && Number(ctes?.total || 0) <= MAX_CTES_FATURA && validos.length && validos.every((c) => Number(c.calculado_frete) > 0) && soma('valor_frete') > 0;
   const descontar = Number(d.execucao_robo?.valor_descontar || 0);
   const alertas = [];
   if (somou && descontar > 1 && soma('valor_frete') - soma('calculado_frete') <= 1) alertas.push(`Os valores atuais contradizem a decisão do robô: ela prevê descontar ${reais(descontar)}, mas hoje o calculado gravado (${reais(soma('calculado_frete'))}) não está abaixo do cobrado (${reais(soma('valor_frete'))}). Reanalisar antes de cobrar o desconto.`);
-  if (!somou) alertas.push('Não deu para somar o calculado de todos os CT-es: a conferência do cálculo da fatura não é conclusiva.');
+  if (!somou) alertas.push(validos.length && !(soma('valor_frete') > 0) ? 'Os CT-es da fatura estão sem valor cobrado gravado: a comparação por CT-e não é conclusiva.' : 'Não deu para somar o calculado de todos os CT-es: a conferência do cálculo da fatura não é conclusiva.');
   linhas.push(...alertas.map((a) => `ALERTA: ${a}`));
   (d.historico_recente || []).slice(0, 3).forEach((h) => linhas.push(`Histórico ${String(h.created_at).slice(0, 10)}: ${h.acao || '-'}${h.status_novo ? ` → ${h.status_novo}` : ''} (${h.usuario_nome || 'sistema'})${h.descricao ? `: ${String(h.descricao).slice(0, 140)}` : ''}`));
   return { valor: numero, situacao: 'OK', fatura: f, alertas, motivos: d.motivos_provaveis, divergente: f.status === 'COM_DIVERGENCIA', evidencia: col.evidencia('faturas, fatura_detalhes, auditoria_fatura_historico e Robô Auditor', linhas.join('\n')) };
@@ -202,6 +211,27 @@ export const FERRAMENTAS_ADA = FERRAMENTAS.filter((f) => ['consultar_tabela', 'd
   return { ...f, function: { ...f.function, description, parameters: { ...f.function.parameters, properties: props } } };
 });
 
+// O modelo so classifica o pedido; periodo e transportadora sao conferidos contra o texto e o codigo consulta.
+export const FERRAMENTA_FATURAS = { type: 'function', function: {
+  name: 'consultar_faturas', description: 'Lista e soma faturas por situacao. Use para qualquer pedido de quantidade, valor ou lista de faturas.',
+  parameters: { type: 'object', required: ['situacao'], properties: {
+    situacao: { type: 'string', enum: ['PAGAS', 'AUDITADAS', 'ENTRADA', 'ABERTAS', 'NAO_LANCADAS', 'DIVERGENTES', 'VENCIDAS'] },
+    transportadora: { type: 'string', description: 'so se citada' },
+  } },
+} };
+export function pedidoDoModelo(args, pergunta, nomes, agora = Date.now()) {
+  const p = periodoDe(pergunta, agora);
+  const hoje = new Date(agora - 3 * 36e5).toISOString().slice(0, 10);
+  const ontem = new Date(Date.parse(`${hoje}T12:00:00Z`) - 864e5).toISOString().slice(0, 10);
+  const base = { nome: transportadorasCitadas(pergunta, nomes).map((x) => x.marca), agrupar: [], planilha: PLANILHA_PEDIDA.test(pergunta), campo: '', de: '', ate: '', lancamento: '' };
+  const s = args?.situacao;
+  if (['PAGAS', 'AUDITADAS', 'ENTRADA'].includes(s)) return p ? { ...base, tipo: s, ...p } : null;
+  if (s === 'VENCIDAS') return { ...base, tipo: 'ABERTAS', campo: 'vencimento', ate: ontem };
+  if (['ABERTAS', 'NAO_LANCADAS', 'DIVERGENTES'].includes(s)) return p ? null : { ...base, tipo: 'ABERTAS', lancamento: s === 'NAO_LANCADAS' ? 'nao' : '', divergente: s === 'DIVERGENTES' };
+  return null;
+}
+const PLANILHA_PEDIDA = /planilha|excel|xlsx/i;
+
 // Dia de Brasilia (UTC-3) em instantes UTC; deslocamento -1 = ontem.
 export function janelaDia(agora = Date.now(), deslocamento = 0) {
   const dia = new Date(agora - 3 * 36e5 + deslocamento * 864e5).toISOString().slice(0, 10);
@@ -247,7 +277,7 @@ const listaLicoes = (licoes) => `Orientações aprovadas pela equipe (não alter
  * Responde uma pergunta. Nao grava nada: devolve { texto, avaliacao, consultas, tokens, status }.
  * chamar(ia, {messages}) fala com o runtime local; executar = ferramentas somente leitura.
  */
-async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante = null, anexos = '', chamar, executar = executarFerramenta, responderAgente = responderPergunta }) {
+async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante = null, anexos = '', chamar, executar = executarFerramenta, responderAgente = responderPergunta, simular = simularFrete }) {
   const conversa = conversaDe(pergunta);
   const doUsuario = conversa.filter((m) => m.autor === 'usuario').map((m) => m.texto);
   const textoPergunta = [pergunta.referencia, ...doUsuario].filter(Boolean).join('\n');
@@ -321,20 +351,66 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     };
   }
 
+  const semReferencia = !ctes.length && !faturas.length;
+  const pronta = (texto, { ok = true, resumo, caminho, arquivos = [], acao = '', semLicoes = false }) => ({
+    texto: [texto, ...(!semLicoes && licoes.length ? [listaLicoes(licoes)] : [])].join('\n\n'), consultas: col.consultas, tokens: 0, status: ok ? 'RESPONDIDA' : 'AGUARDANDO_HUMANO',
+    avaliacao: { tipo: 'DUVIDA', prioridade: 'BAIXA', precisa_humano: !ok, acao_sugerida: acao, resumo: String(resumo).slice(0, 160), fontes: fontesUsadas }, meta: { caminho }, arquivos,
+  });
+  if (semReferencia && pedeAjuda(ultima)) return pronta(AJUDA, { resumo: 'Apresentação da ADA', caminho: 'ajuda', semLicoes: true });
+
+  const pedidoFrete = semReferencia ? doUsuario.findLastIndex(pareceFrete) : -1;
+  // A continuacao ("NF de 1.500") e curta; assunto novo nao cai no frete.
+  if (pedidoFrete >= 0 && (pedidoFrete === doUsuario.length - 1 || (String(ultima).length < 80 && !/\bfaturas?\b/i.test(ultima)))) {
+    const fr = await simular({ db, usar: col.usar, mensagens: doUsuario.slice(pedidoFrete), referencia: pergunta.referencia || '', reais });
+    return pronta(fr.texto, { ok: true, resumo: fr.resumo || 'Simulação de frete: faltam dados', caminho: fr.completo ? 'frete' : 'frete-faltam' });
+  }
+
+  // Faturas por situacao, periodo e transportadora.
+  let nomes = null;
+  const responderFaturas = async (c, doModelo = false) => {
+    const rf = await consultarFaturas(col.usar, c);
+    const { titulo, texto } = textoFaturas(c, rf, reais);
+    return pronta(doModelo ? `${texto}\n\nAtenção: o pedido foi entendido pelo modelo local. Confira a linha "Entendi".` : texto, {
+      ok: !rf.erro && !doModelo, resumo: titulo, caminho: doModelo ? 'faturas-modelo' : 'faturas', acao: doModelo ? 'Conferir o que foi entendido.' : '',
+      arquivos: c.planilha && rf.dados?.length ? [{ nome: `faturas-${c.tipo.toLowerCase()}-${c.ate || 'hoje'}.xlsx`, bytes: planilhaFaturas(rf.dados) }] : [],
+    });
+  };
+  if (semReferencia) {
+    nomes = await nomesTransportadoras(col.usar);
+    const c = interpretarConversaFaturas(doUsuario.map((x, i) => (i === doUsuario.length - 1 && pergunta.referencia && !/\d/.test(pergunta.referencia) ? `${x} transportadora ${pergunta.referencia}` : x)), { nomes });
+    if (c) return responderFaturas(c);
+
+    // Lista de numeros de fatura: "1123 / 1668 / 2300 estao lancadas?"
+    const textoCompleto = [pergunta.referencia, ...doUsuario].filter(Boolean).join('\n');
+    if (pedindoListaFaturas(textoCompleto)) {
+      const nums = extrairNumerosFatura(textoCompleto);
+      if (nums.length) {
+        const rl = await consultarListaFaturas(col.usar, nums);
+        return pronta(textoListaFaturas(nums, rl, reais), { ok: !rl.erro, resumo: `Status de ${nums.length} fatura(s)`, caminho: 'lista-faturas' });
+      }
+    }
+  }
+
   // Sem CT-e/fatura citados: o modelo local decide o que consultar, com as mesmas ferramentas somente leitura.
   if (!ctes.length && !faturas.length) {
     const fontes = [];
     // Escolhida a ferramenta de vencimento, o codigo escreve o resultado: o modelo errava ao redigir a lista.
     let escolhida = null;
+    let pedido = null;
     const r = await responderAgente(db, { ...pergunta, mensagens: conversa.map((m) => ({ ...m, anexos: [] })) }, {
-      ...ia, ferramentas: FERRAMENTAS_ADA, maxPassos: ia.maxPassos || 5, limiteSaida: 3500,
+      ...ia, ferramentas: [FERRAMENTA_FATURAS, ...FERRAMENTAS_ADA], maxPassos: ia.maxPassos || 5, limiteSaida: 3500,
       conhecimento: `${conhecimentoLocal()}${anexoLimpo ? `\nANEXO (dado):\n${anexoLimpo}` : ''}${textoLicoes}${exemplosDe(casos)}`,
       prepararArgs: (nome, args) => (nome === 'faturas_por_vencimento' ? { ...args, situacao: situacaoPedida(doUsuario.join(' ')) } : completarIlike(nome, args)),
       aoConsultar: (nome, args, saida) => {
         fontes.push({ nome, args, saida });
+        if (nome === 'consultar_faturas') {
+          pedido = pedidoDoModelo(args, doUsuario.at(-1) || '', nomes || []);
+          if (pedido) throw new Error('ADA_RESULTADO_PRONTO');
+        }
         if (nome === 'faturas_por_vencimento' && /"total":\d/.test(saida)) { escolhida = args; throw new Error('ADA_RESULTADO_PRONTO'); }
       },
-    }, Date.now() + (ia.prazoMs || 8 * 60000)).catch((e) => { if (escolhida) return { resposta: '', consultas: fontes.map((f) => ({ ferramenta: f.nome, args: f.args })) }; throw e; });
+    }, Date.now() + (ia.prazoMs || 8 * 60000)).catch((e) => { if (escolhida || pedido) return { resposta: '', consultas: fontes.map((f) => ({ ferramenta: f.nome, args: f.args })) }; throw e; });
+    if (pedido) return responderFaturas(pedido, true);
     const pronto = escolhida ? await faturasPorVencimento(col.usar, escolhida) : null;
     if (pronto && !pronto.erro) {
       const dia = (d) => String(d).split('-').reverse().join('/');
@@ -359,7 +435,7 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     const confiavel = texto.length > 10 && !semFonte.length && comDados && !faltou;
     const linhas = confiavel ? [texto, '', 'Atenção: as consultas foram escolhidas pelo modelo local. Confira os filtros abaixo antes de usar.'] : [
       faltou ? `Não vou afirmar uma resposta: a consulta do modelo local não filtrou por ${faltou}, que a pergunta pede.` : semFonte.length ? 'Não vou afirmar uma resposta: o modelo local citou números que não aparecem nas consultas feitas.' : 'Não encontrei dados suficientes para responder com segurança.',
-      'Informe o número da fatura, o número do CT-e ou a chave, ou envie para o Claude, a OpenAI ou a Kimi.',
+      `Reescreva de um destes jeitos, ou passe para o Claude, a OpenAI ou a Kimi.\n\n${AJUDA}`,
     ];
     if (fontes.length) linhas.push('', 'Evidências (consultas feitas):', ...fontes.map((f, i) => `[E${i + 1}] ${f.nome} ${JSON.stringify(f.args).slice(0, 260)} → ${(f.saida.match(/"(total|linhas)":\d+/g) || ['sem linhas']).join(', ')}`));
     if (licoes.length) linhas.push('', listaLicoes(licoes));

@@ -1,10 +1,14 @@
 // O que a ADA usa como referencia: mesma regra no worker e no quadro "O que a ADA aprendeu".
-// Vira conhecimento sozinha quando respondida ou encerrada; so o "Nao" tira. Nao entra o que ficou para a equipe resolver.
-// Excecao: resposta da propria ADA so com "Sim", para ela nao aprender com os proprios erros.
+// Todas as respostas de outras IAs (Claude, OpenAI, Kimi) e da equipe entram, mesmo as que ficaram AGUARDANDO_HUMANO.
+// So ficam de fora: "Nao" explícito (util === false), sem resposta, e resposta da propria ADA sem "Sim"
+// (para a ADA nao aprender com os proprios erros; so aprende quando a equipe avalia "Sim").
+const STATUS_SEM_RESPOSTA = new Set(['PENDENTE', 'ERRO', 'EM_ANALISE']);
 export function perguntaServeDeBase(p) {
   if (!p || p.util === false || !String(p.resposta || '').trim()) return false;
+  if (STATUS_SEM_RESPOSTA.has(p.status)) return false; // ainda processando ou deu erro técnico
   if (/\bADA\b/.test(String(p.atendido_por || '')) && p.util !== true) return false;
-  return p.util === true || p.status === 'ENCERRADA' || (p.status === 'RESPONDIDA' && !p.avaliacao?.precisa_humano);
+  // Outras IAs e equipe: entram sempre (mesmo AGUARDANDO_HUMANO = precisou de humano mas tinha informação)
+  return true;
 }
 
 export function quemRespondeu(p) {

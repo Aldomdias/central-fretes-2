@@ -51,6 +51,7 @@ function conectar() {
   const url = lerEnv('VITE_SUPABASE_URL') || lerEnv('SUPABASE_URL');
   const chave = lerEnv('VITE_SUPABASE_ANON_KEY');
   if (!url || !chave) throw new Error('Sem VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY no .env');
+  process.env.ADA_SB_URL = url; process.env.ADA_SB_CHAVE = chave; // motor de frete, com o mesmo acesso
   return createClient(url, chave, { auth: { persistSession: false } });
 }
 
@@ -87,10 +88,18 @@ async function baseDeConhecimento(db) {
   return error ? [] : data || [];
 }
 
+// "Formatar tabela", ou tabela anexada em outro assunto com pedido de conferir, converter ou cadastrar.
+export function pedidoDeTabela(p) {
+  if (p.categoria === 'FORMATAR_TABELA') return true;
+  const doUsuario = conversaDe(p).filter((m) => m.autor === 'usuario');
+  const anexou = doUsuario.some((m) => (m.anexos || []).some((a) => /\.(xlsx?|xlsm|xlsb|csv|pdf)$/i.test(a.nome || '')));
+  return anexou && /\btabela|\bverum\b|\bmodelo amd\b/i.test(doUsuario.map((m) => m.texto).join(' ')) && /\b(formata|coloqu|converte|converta|modelo|cadastr|confer|confir|compar|monta|monte|gera|gere)/i.test(doUsuario.map((m) => m.texto).join(' '));
+}
+
 // Atende UMA pergunta (ja travada). Separado do laco para teste com banco/runtime simulados.
 export async function atenderPergunta(db, p, ia, { responder = responderAda, chamar = chamarModelo, formatar = formatarTabela, anexosDe = anexosDoPedido, montar = montarTabelaAmd, subir = subirArquivos } = {}) {
   let mensagens = conversaDe(p);
-  if (p.categoria === 'FORMATAR_TABELA') {
+  if (pedidoDeTabela(p)) {
     if (process.env.ADA_FORMATAR_TABELA !== '1') {
       // Triagem em codigo, sem o modelo: reconhece, confere e pede o que falta.
       const texto = mensagens.filter((m) => m.autor === 'usuario').map((m) => m.texto).join('\n');
@@ -133,7 +142,7 @@ export async function rodada(db, ia, { noAr = runtimeNoAr, atender = atenderPerg
       .eq('id', p.id).eq('status', p.status).eq('atendente', 'ADA').select('id').maybeSingle();
     if (!travada) continue;
     // A triagem de tabela nao usa o modelo: funciona mesmo com o runtime fora.
-    const precisaModelo = p.categoria !== 'FORMATAR_TABELA' || process.env.ADA_FORMATAR_TABELA === '1';
+    const precisaModelo = !pedidoDeTabela(p) || process.env.ADA_FORMATAR_TABELA === '1';
     const falhar = (status, erro) => db.from('ia_perguntas').update({ status, erro: String(erro).slice(0, 500), em_analise_desde: null, atualizado_em: agoraIso() }).eq('id', p.id);
     // eslint-disable-next-line no-await-in-loop
     if (precisaModelo && !await noAr(ia)) { await falhar('ERRO', MSG_RUNTIME_FORA); log(`#${p.numero}: runtime fora do ar`); continue; }

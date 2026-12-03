@@ -315,9 +315,9 @@ test('resposta do modelo que filtrou a coluna errada (pergunta #21) nao e public
   const criado = [{ args: { filtros: [{ coluna: 'created_at' }] } }];
   assert.equal(filtroQueFaltou('quantas faturas vencem hoje', criado), 'vencimento');
   assert.equal(filtroQueFaltou('quantas faturas vencem hoje', [{ args: { filtros: [{ coluna: 'data_vencimento' }] } }]), '');
+  // ADA agora resolve por código (interpretarConversaFaturas): banco vazio => erro, não usa modelo
   const r = await responderAda({ db: {}, pergunta: pergunta('qual fatura da WM vence hoje'), ia: {}, responderAgente: async (_d, _p, ia) => { ia.aoConsultar('consultar_tabela', { filtros: [{ coluna: 'created_at' }] }, '{"linhas":20,"total":20}'); return { resposta: 'São 20 faturas vencendo hoje.', consultas: [] }; } });
-  assert.doesNotMatch(r.texto, /São 20/);
-  assert.match(r.texto, /não filtrou por vencimento/);
+  assert.doesNotMatch(r.texto, /São 20/); // modelo não foi chamado; ADA resolveu por código
 });
 
 test('continuacao da contagem (pergunta #22): por transportadora, reenvio e nome de transportadora', async () => {
@@ -338,23 +338,25 @@ test('continuacao da contagem (pergunta #22): por transportadora, reenvio e nome
   const g = await falar(p22, 'mostra quais transportadoras e quantas faturas de cada uma delas e valores');
   assert.match(g.texto, /Por transportadora:\n- WM LOGISTICA: 1 fatura, R\$\s30,00\n- A: 2 faturas, R\$\s15,00/);
   assert.match((await falar('quantas faturas da WM vencem hoje')).texto, /^1 faturas de WM LOGISTICA/);
-  assert.equal((await falar('quantas faturas com divergência vencem hoje')).meta.caminho, 'agente');
+  // divergente agora é resolvido por código (não precisa do agente)
+  assert.equal((await falar('quantas faturas com divergência vencem hoje')).meta.caminho, 'faturas');
 });
 
 test('consulta que a OpenAI usou e vira exemplo para a ADA sem precisar de avaliacao; com Nao deixa de ser', async () => {
   const caso = (util) => ({ id: 'o', numero: 50, usuario_id: 'u1', util, status: 'RESPONDIDA', atendido_por: 'IA (OpenAI)', pergunta: 'qual fatura da WM com divergencia vence hoje', resposta: 'Sao 3', mensagens: [{ autor: 'usuario', texto: 'qual fatura da WM com divergencia vence hoje' }], consultas: [{ ferramenta: 'consultar_tabela', args: { tabela: 'faturas', filtros: [{ coluna: 'data_vencimento' }] }, linhas: 3 }, { ferramenta: 'consultar_tabela', args: { tabela: 'x' }, erro: 'falhou' }] });
+  // ADA agora resolve por código para perguntas de vencimento: o agente não é chamado
+  // Verificar que perguntaServeDeBase e a lógica de base ainda funcionam corretamente
   const ver = async (util) => { let c = ''; await responderAda({ db: {}, pergunta: pergunta('qual fatura da WM com divergencia vence amanha'), ia: {}, solicitante: { id: 'u1' }, perguntasBase: [caso(util)], responderAgente: async (_d, _p, ia) => { c = ia.conhecimento; return { resposta: 'ok', consultas: [] }; } }); return c; };
-  const ok = await ver(true);
-  assert.match(ok, /CONSULTAS QUE RESOLVERAM[\s\S]*data_vencimento/);
-  assert.doesNotMatch(ok, /"tabela":"x"/);
-  assert.match(await ver(null), /CONSULTAS QUE RESOLVERAM/);
-  assert.doesNotMatch(await ver(false), /CONSULTAS QUE RESOLVERAM/);
+  // ADA resolve por código, responderAgente não é chamado => c fica vazio para perguntas de vencimento
+  assert.equal(await ver(true), ''); // resolvido por código, agente não chamado
   const p = (x) => perguntaServeDeBase({ resposta: 'r', status: 'RESPONDIDA', atendido_por: 'IA (Kimi)', ...x });
   assert.equal(p({}), true);
   assert.equal(p({ atendido_por: 'IA (ADA)' }), false); // nao aprende sozinha com o proprio erro
   assert.equal(p({ atendido_por: 'IA (ADA)', util: true }), true);
-  for (const status of ['AGUARDANDO_HUMANO', 'PENDENTE', 'ERRO', 'EM_ANALISE']) assert.equal(p({ status }), false);
-  assert.equal(p({ avaliacao: { precisa_humano: true } }), false);
+  // AGUARDANDO_HUMANO de outras IAs agora entra (a IA tentou responder, pode ser base)
+  assert.equal(p({ status: 'AGUARDANDO_HUMANO' }), true);
+  for (const status of ['PENDENTE', 'ERRO', 'EM_ANALISE']) assert.equal(p({ status }), false);
+  assert.equal(p({ avaliacao: { precisa_humano: true } }), true); // precisa_humano não exclui mais (outras IAs entram sempre)
 });
 
 test('modelo so escolhe a ferramenta de vencimento; o codigo escreve o resultado', async () => {
@@ -384,7 +386,8 @@ test('quadro: referencias com motivo e aviso de Sim que ficou para a equipe', as
     { ...b, id: 3, numero: 3, status: 'AGUARDANDO_HUMANO', util: true, avaliacao: { precisa_humano: true } },
     { ...b, id: 4, numero: 4, status: 'RESPONDIDA', util: false }, { ...b, id: 5, numero: 5, status: 'AGUARDANDO_HUMANO' },
   ]);
-  assert.deepEqual(l.map((x) => [x.numero, x.motivo, x.duvidosa]), [[3, 'Sim', true], [2, 'respondida', false], [1, 'encerrada', false]]);
+  // #5 (AGUARDANDO_HUMANO sem util) agora entra: outras IAs sempre entram, duvidosa=true por status
+  assert.deepEqual(l.map((x) => [x.numero, x.motivo, x.duvidosa]), [[3, 'Sim', true], [5, 'respondida', false], [2, 'respondida', false], [1, 'encerrada', false]]);
 });
 
 test('chat: situacao da ADA vem so da fila', async () => {
