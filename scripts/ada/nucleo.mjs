@@ -322,6 +322,34 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     };
   }
 
+  // Saudacoes e conversa simples: ADA responde direto, sem chamar o modelo local.
+  const ulmNorm = ultima.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+  const CHITCHAT = /^(oi|ol[aá]|e a[ií]|eai|hey|hi|bom\s+dia|boa\s+tarde|boa\s+noite|bom\s+final|como\s+(vai|voce|vc|esta|estas|ta|tas)|tudo\s+(bem|bom|certo|ok|otimo)|qual\s+(seu\s+nome|e\s+seu\s+nome|[ée]\s+voc[eê])|quem\s+[eé]\s+(voc[eê]|vc)|voc[eê]\s+[eé]\s+a\s+ada|me\s+apresente|se\s+apresente|em\s+que\s+(posso|pode)\s+(ajudar|te\s+ajudar|lhe\s+ajudar)|pode\s+me\s+ajudar|o\s+que\s+(voc[eê]\s+faz|voc[eê]\s+sabe|posso\s+perguntar)|valeu|obrigad[ao]|obg|thanks|tchau|ate\s+mais|flw|abraco)\b/i;
+  if (CHITCHAT.test(ulmNorm)) {
+    const h = new Date().getHours();
+    const cumprimento = h >= 5 && h < 12 ? 'Bom dia' : h >= 12 && h < 18 ? 'Boa tarde' : 'Boa noite';
+    const nome = solicitante?.nome || '';
+    const nomeStr = nome ? `, ${nome.split(' ')[0]}` : '';
+
+    let resposta;
+    if (/bom\s*dia/.test(ulmNorm)) resposta = `${cumprimento}${nomeStr}! 😊 Como posso ajudar hoje?`;
+    else if (/boa\s*tarde/.test(ulmNorm)) resposta = `${cumprimento}${nomeStr}! Em que posso ajudar?`;
+    else if (/boa\s*noite/.test(ulmNorm)) resposta = `${cumprimento}${nomeStr}! Ainda trabalhando? Como posso ajudar?`;
+    else if (/como\s+(vai|voce|vc|esta|estas|ta|tas)|tudo\s+(bem|bom|certo|ok|otimo)/.test(ulmNorm)) resposta = `Estou funcionando bem, obrigada${nomeStr}! 🤖 Pode me perguntar sobre CT-es, faturas ou transportadoras.`;
+    else if (/qual\s+(seu\s+nome|e\s+seu\s+nome|[ée]\s+voc[eê])|quem\s+[eé]|se\s+apresente|me\s+apresente|voc[eê]\s+[eé]\s+a\s+ada/.test(ulmNorm)) resposta = `Sou a **ADA** — Assistente Digital AMD Log. 🤖\nConsulto CT-es, faturas e transportadoras, e ajudo na auditoria de fretes. Para cadastrar ou alterar registros, use o OpenAI, Kimi ou Claude.`;
+    else if (/em\s+que\s+(posso|pode)\s+(ajudar|te\s+ajudar|lhe\s+ajudar)|pode\s+me\s+ajudar|o\s+que\s+(voc[eê]\s+faz|voc[eê]\s+sabe|posso\s+perguntar)/.test(ulmNorm)) resposta = `Posso ajudar com:\n- **CT-e**: verificar cálculo, divergência, status\n- **Faturas**: conferir valores, vencimento, histórico\n- **Transportadoras**: conferir dados\n- **Simulação** de frete por rota\n\nSó me perguntar!`;
+    else if (/valeu|obrigad[ao]|obg|thanks/.test(ulmNorm)) resposta = `De nada${nomeStr}! Fico à disposição. 😊`;
+    else if (/tchau|ate\s+mais|flw|abraco/.test(ulmNorm)) resposta = `Até mais${nomeStr}! Bom trabalho! 👋`;
+    else resposta = `${cumprimento}${nomeStr}! Em que posso ajudar?`;
+
+    return {
+      texto: resposta,
+      consultas: [], tokens: 0, status: 'RESPONDIDA',
+      avaliacao: { tipo: 'DUVIDA', prioridade: 'BAIXA', precisa_humano: false, acao_sugerida: '', resumo: 'Saudação respondida localmente' },
+      meta: { caminho: 'chitchat' },
+    };
+  }
+
   const refs = extrairReferencias(pergunta);
   const col = criarColetor(db, executar);
   const casos = recuperar(montarBase(perguntasBase, solicitante, pergunta.id), `${pergunta.referencia || ''} ${ultima}`);
