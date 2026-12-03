@@ -28,14 +28,14 @@ export function decidirCorrecao(mensagens, indice, { estado, alcance = '', por =
 // Correcoes que esperam a gestao.
 export const correcoesPendentes = (perguntas = []) => perguntas.filter((p) => (Array.isArray(p.mensagens) ? p.mensagens : []).some((m) => m?.correcao?.estado === 'PENDENTE'));
 
-// Correcoes APROVADAS de uma lista de perguntas, com o contexto da conversa ate ali.
+// Correcoes ativas (PENDENTE ou APROVADA) de uma lista de perguntas — RECUSADA e ignorada.
 export function licoesAprovadas(perguntas = []) {
   return perguntas.flatMap((p) => (Array.isArray(p.mensagens) ? p.mensagens : []).flatMap((m, indice) => {
-    if (m?.autor !== 'usuario' || m.correcao?.estado !== 'APROVADA' || !String(m.texto || '').trim()) return [];
+    if (m?.autor !== 'usuario' || !['PENDENTE', 'APROVADA'].includes(m.correcao?.estado) || !String(m.texto || '').trim()) return [];
     const c = m.correcao;
     return [{
       pergunta: p, indice, numero: p.numero, texto: String(m.texto).split('A ADA não resolveu.')[0].trim(), autor: m.nome || '', em: String(c.decidido_em || m.em || '').slice(0, 10),
-      aprovador: c.decidido_por || '', alcance: c.alcance, transportadora: c.alcance === 'TRANSPORTADORA' ? c.transportadora : '', diagnostico: c.diagnostico || '',
+      aprovador: c.estado === 'APROVADA' ? (c.decidido_por || '') : '', alcance: c.alcance, transportadora: c.alcance === 'TRANSPORTADORA' ? c.transportadora : '', diagnostico: c.diagnostico || '',
       contexto: [p.referencia, ...p.mensagens.slice(0, indice + 1).filter((x) => x.autor === 'usuario').map((x) => x.texto)].filter(Boolean).join(' '),
     }];
   }));

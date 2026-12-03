@@ -275,7 +275,7 @@ const ACAO = {
 };
 const listaCasos = (casos) => `Referências de casos já resolvidos (valem na data; o cadastro pode ter mudado):\n${casos.map((c) => `- Pergunta #${c.numero}, respondida por ${c.autor} em ${c.em || '-'}${c.receitas.length ? ' (com consultas registradas)' : ''}: ${limparInstrucoes(String(c.resposta).replace(/\s+/g, ' ').slice(0, 300)).limpo}${String(c.resposta).length > 300 ? '…' : ''}`).join('\n')}`;
 
-const listaLicoes = (licoes) => `Orientações aprovadas pela equipe (não alteram os valores apurados):\n${licoes.map((l) => `- ${l.limpo} (pergunta #${l.numero}, por ${l.autor || '-'}, aprovada por ${l.aprovador || '-'} em ${l.em || '-'}${l.transportadora ? `, só ${l.transportadora}` : ''})`).join('\n')}`;
+const listaLicoes = (licoes) => `Orientações da equipe (não alteram os valores apurados; pendentes ainda aguardam revisão):\n${licoes.map((l) => `- ${l.limpo} (pergunta #${l.numero}, por ${l.autor || '-'}${l.aprovador ? `, aprovada por ${l.aprovador}` : ', pendente de revisão'} em ${l.em || '-'}${l.transportadora ? `, só ${l.transportadora}` : ''})`).join('\n')}`;
 
 /**
  * Responde uma pergunta. Nao grava nada: devolve { texto, avaliacao, consultas, tokens, status }.
@@ -517,14 +517,28 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   };
 }
 
-// Correcao na ultima mensagem: registra para revisao da gestao mas nao bloqueia a conversa.
+// Correcao na ultima mensagem: absorve imediatamente e confirma o que entendeu.
 export async function responderAda(opcoes) {
   const r = await analisarAda(opcoes);
-  const correcao = conversaDe(opcoes.pergunta).filter((m) => m.autor === 'usuario').at(-1)?.correcao;
-  if (!correcao || correcao.estado !== 'PENDENTE') return r;
-  // Nao bloqueia: a conversa continua normalmente; a correcao fica registrada para a gestao revisar no historico.
-  return {
-    ...r,
-    texto: `${r.texto}\n\n_(Correção registrada — a gestão revisa antes de ela orientar as próximas respostas.)_`,
-  };
+  const conversa = conversaDe(opcoes.pergunta);
+  const ultimaMsg = conversa.filter((m) => m.autor === 'usuario').at(-1);
+  if (!ultimaMsg?.correcao || ultimaMsg.correcao.estado !== 'PENDENTE') return r;
+
+  // Chama o modelo para confirmar em voz propria o que absorveu da correcao.
+  const textoCorrecao = String(ultimaMsg.texto || '').split('A ADA não resolveu.')[0].trim();
+  const ultimaRespostaAda = conversa.filter((m) => m.autor === 'ia').at(-1)?.texto || '';
+  let textoConfirmacao = `Entendi! Registrei a correção e vou levar isso em conta nas próximas respostas.`;
+  try {
+    const payload = await opcoes.chamar(
+      { ...opcoes.ia, corpoExtra: { ...(opcoes.ia?.corpoExtra || {}), max_tokens: 120 } },
+      { messages: [
+        { role: 'system', content: 'Você é a ADA, assistente de fretes. Seja direta e concisa.' },
+        { role: 'user', content: `Minha última resposta foi: "${ultimaRespostaAda.slice(0, 300)}"\n\nO usuário me corrigiu dizendo: "${textoCorrecao}"\n\nEm 1-2 frases, comece com "Entendi!" e diga objetivamente o que você entendeu ser a correção.` },
+      ] },
+    );
+    const bruto = limparModelo(payload?.choices?.[0]?.message?.content || '');
+    if (bruto.length > 10) textoConfirmacao = /^entendi/i.test(bruto) ? bruto : `Entendi! ${bruto}`;
+  } catch (_) { /* modelo indisponivel: usa texto padrao */ }
+
+  return { ...r, texto: textoConfirmacao };
 }
