@@ -14,9 +14,24 @@ import { avaliarCteParaBase } from '../services/cteBasePolicy';
 import { FLAGS_CP_PADRAO, grupoCpDaNf, grupoCpDoCte, GRUPOS_CP, textoGruposCp } from '../utils/provisaoGruposCp';
 import { classificarProvisao, cnpj14, resumirProvisao, serieDaChave, SITUACOES_PROVISAO } from '../utils/lancamentosCteSap';
 import {
-  agruparNfsTracking, carregarCentrosCusto, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
+  agruparNfsTracking, carregarCentrosCusto, construirCanalPorCte, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
   resumirTracking, SITUACOES_TRACKING,
 } from '../utils/provisaoTracking';
+
+// Enriquece CT-es com canal efetivo (sub-canal do tracking para B2C, B2B para ATACADO)
+// e classifica o grupo (b2c_b2b ou intercompany).
+function enriquecerCanalCtes(ctes, canalPorCte) {
+  return ctes.map((c) => {
+    const original = c.canal || '';
+    const ehB2cB2b = original === 'B2C' || original === 'ATACADO';
+    const chave = String(c.chave_cte || '').replace(/\D/g, '');
+    let canal;
+    if (original === 'ATACADO') canal = 'B2B';
+    else if (original === 'B2C') canal = (canalPorCte.size > 0 ? canalPorCte.get(chave) : null) || 'B2C';
+    else canal = original;
+    return { ...c, canal, grupo_provisao: ehB2cB2b ? 'b2c_b2b' : 'intercompany' };
+  });
+}
 
 // Numero do CT-e com a serie (da chave de acesso), ex.: 18484198-30.
 const numeroSerie = (c) => { const serie = serieDaChave(c.chave_cte); return serie ? `${c.numero_cte}-${serie}` : String(c.numero_cte || ''); };
@@ -112,6 +127,8 @@ export default function ProvisaoCtesPainel() {
   const [avisoHistorico, setAvisoHistorico] = useState('');
   const [centros, setCentros] = useState(carregarCentrosCusto);
   const [editarCc, setEditarCc] = useState(false);
+  const [canalOverrides, setCanalOverrides] = useState(() => { try { return JSON.parse(window.localStorage.getItem('provisao_canal_overrides') || '{}'); } catch { return {}; } });
+  const guardarCanalOverrides = (o) => { try { window.localStorage.setItem('provisao_canal_overrides', JSON.stringify(o)); } catch {} };
   const [metaPct, setMetaPct] = useState(95);
   const [corteMeta, setCorteMeta] = useState('');
   const [janelaEntrada, setJanelaEntrada] = useState(3);
@@ -335,7 +352,18 @@ export default function ProvisaoCtesPainel() {
   const nfsPendentes = incluirTracking ? nfsPendentesCarregadas : [];
   const nfsNfse = incluirTracking ? nfsNfseCarregadas : [];
 
-  const porEmpresa = useMemo(() => (itens ? resumirPorEmpresa(itens.filter((c) => c.provisao), nfsPendentes, centrosAtivos) : []), [itens, nfsPendentes, centrosAtivos]);
+  const canalPorCte = useMemo(() => (nfs ? construirCanalPorCte(nfs) : new Map()), [nfs]);
+
+  const porEmpresa = useMemo(() => {
+    if (!itens) return [];
+    const enriched = enriquecerCanalCtes(itens.filter((c) => c.provisao), canalPorCte);
+    return resumirPorEmpresa(enriched, nfsPendentes, centrosAtivos);
+  }, [itens, nfsPendentes, centrosAtivos, canalPorCte]);
+
+  const porEmpresaInterco = useMemo(() => porEmpresa.filter((e) => e.grupo === 'intercompany'), [porEmpresa]);
+  const porEmpresaB2c = useMemo(() => porEmpresa.filter((e) => e.grupo === 'b2c_b2b'), [porEmpresa]);
+  // Canal com override do usuario (para display e export)
+  const canalComOverride = (e) => { const ov = canalOverrides[`${e.empresa}|${e.canal}`]; return ov !== undefined ? ov : e.canal; };
 
   // Meta de lancamento: no calculo usa todos os CT-es; na provisao salva parte da meta guardada e refaz a
   // conta na tela quando mudam meta/corte/janela (o que esta salvo no historico nao e' alterado).
@@ -420,12 +448,20 @@ export default function ProvisaoCtesPainel() {
       ],
       totais: ['PROVISÃO (após o mês + não lançado)', t.provisao.qtd, pctDe(t.provisao.qtd, t.geral.qtd), t.provisao.valor],
     }];
-    const empLinhas = porEmpresa.map((e) => [e.empresa, e.canal || '', e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
+    const colsInterco = [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
+      ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])];
+    const intercoLinhas = porEmpresaInterco.map((e) => [e.empresa, e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
     blocos.push({
-      titulo: 'Provisão por empresa / canal / centro de custo',
-      colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'Canal', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
-        ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])],
-      linhas: empLinhas,
+      titulo: 'Provisão Intercompany / Lotação — por empresa / CC',
+      colunas: colsInterco, linhas: intercoLinhas,
+      totais: ['Total Geral', '', somaCol(intercoLinhas, 2), somaCol(intercoLinhas, 3), ...(comTracking ? [somaCol(intercoLinhas, 4), somaCol(intercoLinhas, 5), somaCol(intercoLinhas, 6)] : [])],
+    });
+    const colsB2c = [{ titulo: 'Canal', tipo: 'centro' }, { titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
+      ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])];
+    const empLinhas = porEmpresaB2c.map((e) => [canalComOverride(e), e.empresa, e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
+    blocos.push({
+      titulo: 'Provisão B2C / B2B — por canal / empresa / CC',
+      colunas: colsB2c, linhas: empLinhas,
       totais: ['Total Geral', '', '', somaCol(empLinhas, 3), somaCol(empLinhas, 4), ...(comTracking ? [somaCol(empLinhas, 5), somaCol(empLinhas, 6), somaCol(empLinhas, 7)] : [])],
     });
     if (comTracking) {
@@ -496,7 +532,8 @@ export default function ProvisaoCtesPainel() {
     geradoEm: new Date().toLocaleString('pt-BR'),
     origem: snapshot ? `provisão salva em ${dataHoraBr(snapshot.criado_em)}${snapshot.descricao ? ` (${snapshot.descricao})` : ''}` : 'cálculo com os dados de hoje',
     total: resumo.total,
-    porEmpresa,
+    porEmpresaInterco,
+    porEmpresaB2c: porEmpresaB2c.map((e) => ({ ...e, canal: canalComOverride(e) })),
     porTransportadora: resumo.porTransportadora,
     tracking: resumoTracking,
     foraTomador,
@@ -549,7 +586,7 @@ export default function ProvisaoCtesPainel() {
     if (!resumoTracking) return;
     const tt = resumoTracking.total;
     const transp = resumoTracking.porTransportadora.map((x) => [x.nome, x.geral.qtd, x.COM_CTE.qtd, x.SEM_CTE.qtd, x.CTE_FORA_BASE.qtd, pctDe(x.pendente.qtd, x.geral.qtd), x.pendente.valor_nf, Number(((x.pct_frete || 0) * 100).toFixed(2)), x.pendente.estimado]);
-    const emp = porEmpresa.filter((e) => e.qtd_nf).map((e) => [e.empresa, e.canal || '', e.cc || 'sem CC', e.qtd_nf, e.estimado_nf]);
+    const emp = porEmpresa.filter((e) => e.qtd_nf).map((e) => [e.empresa, canalComOverride(e), e.cc || 'sem CC', e.qtd_nf, e.estimado_nf]);
     const blocos = [{
       titulo: 'Indicadores',
       colunas: [{ titulo: 'Indicador', largura: 52 }, { titulo: 'NFs', tipo: 'inteiro', largura: 12 }, { titulo: '% das NFs', tipo: 'percentual', largura: 12 }, { titulo: 'Valor NF', tipo: 'moeda', largura: 20 }, { titulo: 'Frete estimado', tipo: 'moeda', largura: 18 }],
@@ -794,26 +831,64 @@ export default function ProvisaoCtesPainel() {
                 ))}
               </div>
 
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Provisão por empresa / canal / centro de custo</div>
+              {porEmpresaInterco.length > 0 && (
+                <>
+                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Intercompany / Lotação</div>
+                  <div className="sim-analise-tabela-wrap" style={{ maxHeight: 200, overflow: 'auto', marginBottom: 12 }}>
+                    <table className="sim-analise-tabela">
+                      <thead><tr><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
+                      <tbody>
+                        {porEmpresaInterco.map((e) => (
+                          <tr key={`${e.empresa}|${e.canal}`}>
+                            <td><strong>{e.empresa}</strong></td>
+                            <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
+                            <td>{num(e.qtd)}</td>
+                            <td><strong>{dinheiro(e.valor)}</strong></td>
+                            {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
+                          </tr>
+                        ))}
+                        <tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
+                          <td>Total</td><td />
+                          <td>{num(porEmpresaInterco.reduce((a, e) => a + e.qtd, 0))}</td>
+                          <td>{dinheiro(porEmpresaInterco.reduce((a, e) => a + e.valor, 0))}</td>
+                          {resumoTracking && <><td>{num(porEmpresaInterco.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porEmpresaInterco.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>B2C / B2B — por canal</div>
+              <div style={{ fontSize: 12, color: '#64748b', marginBottom: 6 }}>Canal editável: clique para renomear ou atribuir subcanal (Pneu Store, Magazine Luiza, etc.).</div>
               <div className="sim-analise-tabela-wrap" style={{ maxHeight: 260, overflow: 'auto', marginBottom: 12 }}>
                 <table className="sim-analise-tabela">
-                  <thead><tr><th>Empresa</th><th>Canal</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
+                  <thead><tr><th>Canal</th><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
                   <tbody>
-                    {porEmpresa.map((e) => (
-                      <tr key={`${e.empresa}|${e.canal}`}>
-                        <td><strong>{e.empresa}</strong></td>
-                        <td>{e.canal || '-'}</td>
-                        <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
-                        <td>{num(e.qtd)}</td>
-                        <td><strong>{dinheiro(e.valor)}</strong></td>
-                        {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
-                      </tr>
-                    ))}
+                    {porEmpresaB2c.map((e) => {
+                      const ovKey = `${e.empresa}|${e.canal}`;
+                      const canalVal = canalOverrides[ovKey] !== undefined ? canalOverrides[ovKey] : e.canal;
+                      return (
+                        <tr key={`${e.empresa}|${e.canal}`}>
+                          <td>
+                            <input
+                              value={canalVal}
+                              style={{ width: 130, fontSize: 12, border: '1px solid #cbd5e1', borderRadius: 4, padding: '2px 6px' }}
+                              onChange={(evt) => { const novo = { ...canalOverrides, [ovKey]: evt.target.value }; setCanalOverrides(novo); guardarCanalOverrides(novo); }}
+                            />
+                          </td>
+                          <td><strong>{e.empresa}</strong></td>
+                          <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
+                          <td>{num(e.qtd)}</td>
+                          <td><strong>{dinheiro(e.valor)}</strong></td>
+                          {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
+                        </tr>
+                      );
+                    })}
                     <tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
-                      <td>Total Geral</td><td /><td />
-                      <td>{num(porEmpresa.reduce((a, e) => a + e.qtd, 0))}</td>
-                      <td>{dinheiro(porEmpresa.reduce((a, e) => a + e.valor, 0))}</td>
-                      {resumoTracking && <><td>{num(porEmpresa.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porEmpresa.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
+                      <td>Total</td><td /><td />
+                      <td>{num(porEmpresaB2c.reduce((a, e) => a + e.qtd, 0))}</td>
+                      <td>{dinheiro(porEmpresaB2c.reduce((a, e) => a + e.valor, 0))}</td>
+                      {resumoTracking && <><td>{num(porEmpresaB2c.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porEmpresaB2c.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
                     </tr>
                   </tbody>
                 </table>

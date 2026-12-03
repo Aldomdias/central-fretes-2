@@ -219,15 +219,36 @@ export function guardarCentrosCusto(mapa) {
   try { window.localStorage.setItem(CHAVE_CC, JSON.stringify(mapa)); } catch { /* localStorage indisponivel */ }
 }
 
+// Canais que vao na secao B2C/B2B; os demais (LOTACAO, INTERCOMPANY, etc.) vao em Intercompany/Lotacao.
+export const CANAIS_B2C_B2B = new Set(['B2C', 'ATACADO', 'B2B']);
+
+// Mapa chave_cte -> canal a partir das NFs classificadas do tracking (canal Verum/OMS).
+export function construirCanalPorCte(nfs = []) {
+  const mapa = new Map();
+  for (const nf of nfs) {
+    if (!nf.canal) continue;
+    const chaves = Array.isArray(nf.chaves_cte) ? nf.chaves_cte : [...(nf.chaves_cte || [])];
+    for (const chave of chaves) {
+      if (chave && !mapa.has(chave)) mapa.set(chave, nf.canal);
+    }
+  }
+  return mapa;
+}
+
 // Provisao (CT-es) + estimativa do tracking, por empresa e canal.
+// CT-es devem vir enriquecidos com `canal` (efetivo) e `grupo_provisao` via enriquecerCanalCtes().
 export function resumirPorEmpresa(ctesProvisao = [], nfsPendentes = [], centros = {}) {
   const mapa = new Map();
-  const pegar = (emp, canal) => {
+  const pegar = (emp, canal, grupo) => {
     const k = `${emp || '(sem empresa)'}|${canal || ''}`;
-    if (!mapa.has(k)) mapa.set(k, { empresa: emp || '(sem empresa)', canal: canal || '', cc: centros[emp] || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
+    if (!mapa.has(k)) mapa.set(k, { empresa: emp || '(sem empresa)', canal: canal || '', cc: centros[emp] || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0, grupo: grupo || 'b2c_b2b' });
     return mapa.get(k);
   };
-  ctesProvisao.forEach((c) => { const e = pegar(c.empresa, c.canal); e.qtd += 1; e.valor += Number(c.valor_cte || 0); });
-  nfsPendentes.forEach((n) => { const e = pegar(n.empresa, n.canal); e.qtd_nf += 1; e.estimado_nf += Number(n.frete_estimado || 0); });
+  ctesProvisao.forEach((c) => {
+    const grupo = c.grupo_provisao || (CANAIS_B2C_B2B.has(c.canal) ? 'b2c_b2b' : 'intercompany');
+    const e = pegar(c.empresa, c.canal, grupo);
+    e.qtd += 1; e.valor += Number(c.valor_cte || 0);
+  });
+  nfsPendentes.forEach((n) => { const e = pegar(n.empresa, n.canal, 'b2c_b2b'); e.qtd_nf += 1; e.estimado_nf += Number(n.frete_estimado || 0); });
   return [...mapa.values()].sort((a, b) => b.valor - a.valor || String(a.canal).localeCompare(String(b.canal)));
 }

@@ -19,9 +19,19 @@ function tabela(colunas, linhas, total = null) {
   return `<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;border:1px solid #e2e8f0;margin:6px 0 4px">${`<tr>${th}</tr>`}${tr}${tt}</table>`;
 }
 
-function tabelaEmpresas(porEmpresa, comTracking) {
-  const cols = [{ t: 'Empresa' }, { t: 'Canal' }, { t: 'Centro de custo' }, { t: 'CT-es', dir: 1 }, { t: 'Valor CT-e', dir: 1 }, ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : [])];
-  const linhas = porEmpresa.map((e) => [`<b>${esc(e.empresa)}</b>`, esc(e.canal || ''), e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>', int(e.qtd), brl(e.valor),
+// Intercompany/Lotacao: so empresa e CC, sem canal.
+function tabelaEmpresasInterco(porEmpresa, comTracking) {
+  const cols = [{ t: 'Empresa' }, { t: 'Centro de custo' }, { t: 'CT-es', dir: 1 }, { t: 'Valor CT-e', dir: 1 }, ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : [])];
+  const linhas = porEmpresa.map((e) => [`<b>${esc(e.empresa)}</b>`, e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>', int(e.qtd), brl(e.valor),
+    ...(comTracking ? [int(e.qtd_nf), brl(e.estimado_nf), `<b>${brl(e.valor + e.estimado_nf)}</b>`] : [])]);
+  const s = porEmpresa.reduce((a, e) => ({ q: a.q + e.qtd, v: a.v + e.valor, qn: a.qn + e.qtd_nf, en: a.en + e.estimado_nf }), { q: 0, v: 0, qn: 0, en: 0 });
+  return tabela(cols, linhas, ['Total Geral', '', int(s.q), brl(s.v), ...(comTracking ? [int(s.qn), brl(s.en), brl(s.v + s.en)] : [])]);
+}
+
+// B2C/B2B: canal (com override do usuario) + empresa + CC.
+function tabelaEmpresasB2c(porEmpresa, comTracking) {
+  const cols = [{ t: 'Canal' }, { t: 'Empresa' }, { t: 'Centro de custo' }, { t: 'CT-es', dir: 1 }, { t: 'Valor CT-e', dir: 1 }, ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : [])];
+  const linhas = porEmpresa.map((e) => [esc(e.canal || ''), `<b>${esc(e.empresa)}</b>`, e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>', int(e.qtd), brl(e.valor),
     ...(comTracking ? [int(e.qtd_nf), brl(e.estimado_nf), `<b>${brl(e.valor + e.estimado_nf)}</b>`] : [])]);
   const s = porEmpresa.reduce((a, e) => ({ q: a.q + e.qtd, v: a.v + e.valor, qn: a.qn + e.qtd_nf, en: a.en + e.estimado_nf }), { q: 0, v: 0, qn: 0, en: 0 });
   return tabela(cols, linhas, ['Total Geral', '', '', int(s.q), brl(s.v), ...(comTracking ? [int(s.qn), brl(s.en), brl(s.v + s.en)] : [])]);
@@ -34,7 +44,7 @@ function totaisGerais(d) {
 }
 
 /**
- * d: { competencia, geradoEm, origem, total, porEmpresa, porTransportadora, tracking, foraTomador }
+ * d: { competencia, geradoEm, origem, total, porEmpresaInterco, porEmpresaB2c, porTransportadora, tracking, foraTomador }
  */
 export function gerarLaudoProvisaoHtml(d) {
   const t = d.total;
@@ -115,8 +125,8 @@ export function gerarLaudoProvisaoHtml(d) {
     </div>
     <div class="cards"><div class="card destaque"><div class="rot">TOTAL A PROVISIONAR${d.tracking ? ' (CT-es + estimado das NFs sem CT-e)' : ''}</div><div class="val" style="color:#5b21b6">${brl(g.total)}</div></div></div>
 
-    <h2>Provisão por empresa / centro de custo</h2>
-    ${tabelaEmpresas(d.porEmpresa || [], Boolean(d.tracking))}
+    ${(d.porEmpresaInterco || []).length ? `<h2>Intercompany / Lotação — por empresa / CC</h2>${tabelaEmpresasInterco(d.porEmpresaInterco, Boolean(d.tracking))}` : ''}
+    ${(d.porEmpresaB2c || []).length ? `<h2>B2C / B2B — por canal / empresa / CC</h2>${tabelaEmpresasB2c(d.porEmpresaB2c, Boolean(d.tracking))}` : ''}
 
     <h2>Situação dos CT-es emitidos</h2>
     ${situacoes}
@@ -155,8 +165,8 @@ export function corpoEmailProvisao(d) {
     ${d.tracking ? linhaKpi('NFs do tracking sem CT-e (frete estimado)', `${int(d.tracking.total.pendente.qtd)} · ${brl(g.estimado)}`, '#b91c1c') : ''}
     <tr><td style="padding:8px 12px;font-size:14px;font-weight:700;background:#ede9fe">Total a provisionar</td><td style="padding:8px 12px;font-size:15px;font-weight:800;color:#5b21b6;text-align:right;background:#ede9fe">${brl(g.total)}</td></tr>
   </table>
-  <p style="font-size:14px;margin:16px 0 4px"><b>Por empresa / centro de custo</b></p>
-  ${tabelaEmpresas(d.porEmpresa || [], Boolean(d.tracking))}
+  ${(d.porEmpresaInterco || []).length ? `<p style="font-size:14px;margin:16px 0 4px"><b>Intercompany / Lotação</b></p>${tabelaEmpresasInterco(d.porEmpresaInterco, Boolean(d.tracking))}` : ''}
+  ${(d.porEmpresaB2c || []).length ? `<p style="font-size:14px;margin:16px 0 4px"><b>B2C / B2B — por canal</b></p>${tabelaEmpresasB2c(d.porEmpresaB2c, Boolean(d.tracking))}` : ''}
   <p style="font-size:12px;color:#64748b;margin-top:10px">Competência = emissão do CT-e. Lançado = partida própria no SAP. Só tomadores do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}</p>
   <p style="font-size:14px;margin-top:18px">Atenciosamente,<br>Auditoria de Fretes</p>
 </div>`;
