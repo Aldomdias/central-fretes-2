@@ -428,7 +428,9 @@ export default function CteOrigemDestinoPage() {
   const [erro, setErro] = useState('');
   const [progresso, setProgresso] = useState(0);
   const [busca, setBusca] = useState('');
+  const [filtroUfOrigem, setFiltroUfOrigem] = useState('');
   const [filtroOrigem, setFiltroOrigem] = useState('');
+  const [filtroUfDestino, setFiltroUfDestino] = useState('');
   const [filtroDestino, setFiltroDestino] = useState('');
   const [ordenacao, setOrdenacao] = useState({ campo: 'valorCte', direcao: 'desc' });
   const [canaisSelecionados, setCanaisSelecionados] = useState(null);
@@ -476,15 +478,27 @@ export default function CteOrigemDestinoPage() {
 
   const analiseAtiva = useMemo(() => montarAnaliseOrigemDestino(rowsDoGrupoFiltradas), [rowsDoGrupoFiltradas]);
 
-  const origensDisponiveis = useMemo(() => {
-    const set = new Set(analiseAtiva.linhas.map((item) => `${item.origem} - ${item.ufOrigem}`));
+  const ufsOrigemDisponiveis = useMemo(() => {
+    const set = new Set(analiseAtiva.linhas.map((item) => item.ufOrigem).filter((uf) => uf && uf !== '-'));
     return [...set].sort();
   }, [analiseAtiva.linhas]);
 
-  const destinosDisponiveis = useMemo(() => {
-    const set = new Set(analiseAtiva.linhas.map((item) => `${item.destino} - ${item.ufDestino}`));
+  const ufsDestinoDisponiveis = useMemo(() => {
+    const set = new Set(analiseAtiva.linhas.map((item) => item.ufDestino).filter((uf) => uf && uf !== '-'));
     return [...set].sort();
   }, [analiseAtiva.linhas]);
+
+  const origensDisponiveis = useMemo(() => {
+    const linhas = filtroUfOrigem ? analiseAtiva.linhas.filter((item) => item.ufOrigem === filtroUfOrigem) : analiseAtiva.linhas;
+    const set = new Set(linhas.map((item) => `${item.origem} - ${item.ufOrigem}`));
+    return [...set].sort();
+  }, [analiseAtiva.linhas, filtroUfOrigem]);
+
+  const destinosDisponiveis = useMemo(() => {
+    const linhas = filtroUfDestino ? analiseAtiva.linhas.filter((item) => item.ufDestino === filtroUfDestino) : analiseAtiva.linhas;
+    const set = new Set(linhas.map((item) => `${item.destino} - ${item.ufDestino}`));
+    return [...set].sort();
+  }, [analiseAtiva.linhas, filtroUfDestino]);
 
   const transportadorasDisponiveis = useMemo(() => {
     const set = new Set();
@@ -493,7 +507,9 @@ export default function CteOrigemDestinoPage() {
   }, [analiseAtiva.linhas]);
 
   useEffect(() => {
+    setFiltroUfOrigem('');
     setFiltroOrigem('');
+    setFiltroUfDestino('');
     setFiltroDestino('');
     setFiltroTransportadora('');
     setExpandidas(new Set());
@@ -523,8 +539,14 @@ export default function CteOrigemDestinoPage() {
     if (termo) {
       linhas = linhas.filter((item) => `${item.origem} ${item.ufOrigem} ${item.destino} ${item.ufDestino} ${item.nomesTransportadoras}`.toUpperCase().includes(termo));
     }
+    if (filtroUfOrigem) {
+      linhas = linhas.filter((item) => item.ufOrigem === filtroUfOrigem);
+    }
     if (filtroOrigem) {
       linhas = linhas.filter((item) => `${item.origem} - ${item.ufOrigem}` === filtroOrigem);
+    }
+    if (filtroUfDestino) {
+      linhas = linhas.filter((item) => item.ufDestino === filtroUfDestino);
     }
     if (filtroDestino) {
       linhas = linhas.filter((item) => `${item.destino} - ${item.ufDestino}` === filtroDestino);
@@ -553,7 +575,7 @@ export default function CteOrigemDestinoPage() {
       if (typeof va === 'string') return sinal * va.localeCompare(vb);
       return sinal * ((va || 0) - (vb || 0));
     });
-  }, [analiseAtiva.linhas, busca, filtroOrigem, filtroDestino, filtroTransportadora, ordenacao]);
+  }, [analiseAtiva.linhas, busca, filtroUfOrigem, filtroOrigem, filtroUfDestino, filtroDestino, filtroTransportadora, ordenacao]);
 
   function toggleOrdenacao(campoOrd) {
     setOrdenacao((atual) => ({
@@ -693,12 +715,28 @@ export default function CteOrigemDestinoPage() {
           style={{ padding: 8, borderRadius: 8, border: '1px solid #ccc', minWidth: 260 }}
         />
         <select
+          value={filtroUfOrigem}
+          onChange={(e) => { setFiltroUfOrigem(e.target.value); setFiltroOrigem(''); }}
+          style={{ padding: 8, borderRadius: 8, border: '1px solid #ccc', minWidth: 110 }}
+        >
+          <option value="">UF origem</option>
+          {ufsOrigemDisponiveis.map((uf) => <option key={uf} value={uf}>{uf}</option>)}
+        </select>
+        <select
           value={filtroOrigem}
           onChange={(e) => setFiltroOrigem(e.target.value)}
           style={{ padding: 8, borderRadius: 8, border: '1px solid #ccc', minWidth: 220 }}
         >
           <option value="">Todas as origens</option>
           {origensDisponiveis.map((origem) => <option key={origem} value={origem}>{origem}</option>)}
+        </select>
+        <select
+          value={filtroUfDestino}
+          onChange={(e) => { setFiltroUfDestino(e.target.value); setFiltroDestino(''); }}
+          style={{ padding: 8, borderRadius: 8, border: '1px solid #ccc', minWidth: 110 }}
+        >
+          <option value="">UF destino</option>
+          {ufsDestinoDisponiveis.map((uf) => <option key={uf} value={uf}>{uf}</option>)}
         </select>
         <select
           value={filtroDestino}
@@ -716,8 +754,8 @@ export default function CteOrigemDestinoPage() {
           <option value="">Todas as transportadoras</option>
           {transportadorasDisponiveis.map((t) => <option key={t} value={t}>{t}</option>)}
         </select>
-        {(filtroOrigem || filtroDestino || filtroTransportadora) ? (
-          <button type="button" onClick={() => { setFiltroOrigem(''); setFiltroDestino(''); setFiltroTransportadora(''); }} style={{ fontSize: 12 }}>
+        {(filtroUfOrigem || filtroOrigem || filtroUfDestino || filtroDestino || filtroTransportadora) ? (
+          <button type="button" onClick={() => { setFiltroUfOrigem(''); setFiltroOrigem(''); setFiltroUfDestino(''); setFiltroDestino(''); setFiltroTransportadora(''); }} style={{ fontSize: 12 }}>
             Limpar filtros
           </button>
         ) : null}
