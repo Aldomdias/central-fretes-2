@@ -219,15 +219,15 @@ export function guardarCentrosCusto(mapa) {
   try { window.localStorage.setItem(CHAVE_CC, JSON.stringify(mapa)); } catch { /* localStorage indisponivel */ }
 }
 
-// Provisao (CT-es) + estimativa do tracking, por empresa.
+// Provisao (CT-es) + estimativa do tracking, por empresa e canal.
 export function resumirPorEmpresa(ctesProvisao = [], nfsPendentes = [], centros = {}) {
   const mapa = new Map();
-  const pegar = (emp) => {
-    const k = emp || '(sem empresa)';
-    if (!mapa.has(k)) mapa.set(k, { empresa: k, cc: centros[emp] || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
+  const pegar = (emp, canal) => {
+    const k = `${emp || '(sem empresa)'}|${canal || ''}`;
+    if (!mapa.has(k)) mapa.set(k, { empresa: emp || '(sem empresa)', canal: canal || '', cc: centros[emp] || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
     return mapa.get(k);
   };
-  ctesProvisao.forEach((c) => { const e = pegar(c.empresa); e.qtd += 1; e.valor += Number(c.valor_cte || 0); });
-  nfsPendentes.forEach((n) => { const e = pegar(n.empresa); e.qtd_nf += 1; e.estimado_nf += Number(n.frete_estimado || 0); });
-  return [...mapa.values()].sort((a, b) => b.valor - a.valor);
+  ctesProvisao.forEach((c) => { const e = pegar(c.empresa, c.canal); e.qtd += 1; e.valor += Number(c.valor_cte || 0); });
+  nfsPendentes.forEach((n) => { const e = pegar(n.empresa, n.canal); e.qtd_nf += 1; e.estimado_nf += Number(n.frete_estimado || 0); });
+  return [...mapa.values()].sort((a, b) => b.valor - a.valor || String(a.canal).localeCompare(String(b.canal)));
 }

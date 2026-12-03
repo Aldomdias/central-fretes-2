@@ -420,13 +420,13 @@ export default function ProvisaoCtesPainel() {
       ],
       totais: ['PROVISÃO (após o mês + não lançado)', t.provisao.qtd, pctDe(t.provisao.qtd, t.geral.qtd), t.provisao.valor],
     }];
-    const empLinhas = porEmpresa.map((e) => [e.empresa, e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
+    const empLinhas = porEmpresa.map((e) => [e.empresa, e.canal || '', e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
     blocos.push({
-      titulo: 'Provisão por empresa / centro de custo',
-      colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
+      titulo: 'Provisão por empresa / canal / centro de custo',
+      colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'Canal', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
         ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])],
       linhas: empLinhas,
-      totais: ['Total Geral', '', somaCol(empLinhas, 2), somaCol(empLinhas, 3), ...(comTracking ? [somaCol(empLinhas, 4), somaCol(empLinhas, 5), somaCol(empLinhas, 6)] : [])],
+      totais: ['Total Geral', '', '', somaCol(empLinhas, 3), somaCol(empLinhas, 4), ...(comTracking ? [somaCol(empLinhas, 5), somaCol(empLinhas, 6), somaCol(empLinhas, 7)] : [])],
     });
     if (comTracking) {
       const tt = resumoTracking.total;
@@ -549,7 +549,7 @@ export default function ProvisaoCtesPainel() {
     if (!resumoTracking) return;
     const tt = resumoTracking.total;
     const transp = resumoTracking.porTransportadora.map((x) => [x.nome, x.geral.qtd, x.COM_CTE.qtd, x.SEM_CTE.qtd, x.CTE_FORA_BASE.qtd, pctDe(x.pendente.qtd, x.geral.qtd), x.pendente.valor_nf, Number(((x.pct_frete || 0) * 100).toFixed(2)), x.pendente.estimado]);
-    const emp = porEmpresa.filter((e) => e.qtd_nf).map((e) => [e.empresa, e.cc || 'sem CC', e.qtd_nf, e.estimado_nf]);
+    const emp = porEmpresa.filter((e) => e.qtd_nf).map((e) => [e.empresa, e.canal || '', e.cc || 'sem CC', e.qtd_nf, e.estimado_nf]);
     const blocos = [{
       titulo: 'Indicadores',
       colunas: [{ titulo: 'Indicador', largura: 52 }, { titulo: 'NFs', tipo: 'inteiro', largura: 12 }, { titulo: '% das NFs', tipo: 'percentual', largura: 12 }, { titulo: 'Valor NF', tipo: 'moeda', largura: 20 }, { titulo: 'Frete estimado', tipo: 'moeda', largura: 18 }],
@@ -567,7 +567,7 @@ export default function ProvisaoCtesPainel() {
       totais: ['TOTAL A VERIFICAR / PROVISIONAR', tt.pendente.qtd, pctDe(tt.pendente.qtd, tt.geral.qtd), tt.pendente.valor_nf, tt.pendente.estimado],
     }];
     if (emp.length) {
-      blocos.push({ titulo: 'Por empresa / centro de custo', colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado', tipo: 'moeda' }], linhas: emp, totais: ['Total Geral', '', somaCol(emp, 2), somaCol(emp, 3)] });
+      blocos.push({ titulo: 'Por empresa / canal / centro de custo', colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'Canal', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado', tipo: 'moeda' }], linhas: emp, totais: ['Total Geral', '', '', somaCol(emp, 3), somaCol(emp, 4)] });
     }
     blocos.push({
       titulo: 'Top 15 transportadoras com NFs pendentes',
@@ -794,14 +794,15 @@ export default function ProvisaoCtesPainel() {
                 ))}
               </div>
 
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Provisão por empresa / centro de custo</div>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Provisão por empresa / canal / centro de custo</div>
               <div className="sim-analise-tabela-wrap" style={{ maxHeight: 260, overflow: 'auto', marginBottom: 12 }}>
                 <table className="sim-analise-tabela">
-                  <thead><tr><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
+                  <thead><tr><th>Empresa</th><th>Canal</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
                   <tbody>
                     {porEmpresa.map((e) => (
-                      <tr key={e.empresa}>
+                      <tr key={`${e.empresa}|${e.canal}`}>
                         <td><strong>{e.empresa}</strong></td>
+                        <td>{e.canal || '-'}</td>
                         <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
                         <td>{num(e.qtd)}</td>
                         <td><strong>{dinheiro(e.valor)}</strong></td>
@@ -809,7 +810,7 @@ export default function ProvisaoCtesPainel() {
                       </tr>
                     ))}
                     <tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
-                      <td>Total Geral</td><td />
+                      <td>Total Geral</td><td /><td />
                       <td>{num(porEmpresa.reduce((a, e) => a + e.qtd, 0))}</td>
                       <td>{dinheiro(porEmpresa.reduce((a, e) => a + e.valor, 0))}</td>
                       {resumoTracking && <><td>{num(porEmpresa.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porEmpresa.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}

@@ -20,11 +20,11 @@ function tabela(colunas, linhas, total = null) {
 }
 
 function tabelaEmpresas(porEmpresa, comTracking) {
-  const cols = [{ t: 'Empresa' }, { t: 'Centro de custo' }, { t: 'CT-es', dir: 1 }, { t: 'Valor CT-e', dir: 1 }, ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : [])];
-  const linhas = porEmpresa.map((e) => [`<b>${esc(e.empresa)}</b>`, e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>', int(e.qtd), brl(e.valor),
+  const cols = [{ t: 'Empresa' }, { t: 'Canal' }, { t: 'Centro de custo' }, { t: 'CT-es', dir: 1 }, { t: 'Valor CT-e', dir: 1 }, ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : [])];
+  const linhas = porEmpresa.map((e) => [`<b>${esc(e.empresa)}</b>`, esc(e.canal || ''), e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>', int(e.qtd), brl(e.valor),
     ...(comTracking ? [int(e.qtd_nf), brl(e.estimado_nf), `<b>${brl(e.valor + e.estimado_nf)}</b>`] : [])]);
   const s = porEmpresa.reduce((a, e) => ({ q: a.q + e.qtd, v: a.v + e.valor, qn: a.qn + e.qtd_nf, en: a.en + e.estimado_nf }), { q: 0, v: 0, qn: 0, en: 0 });
-  return tabela(cols, linhas, ['Total Geral', '', int(s.q), brl(s.v), ...(comTracking ? [int(s.qn), brl(s.en), brl(s.v + s.en)] : [])]);
+  return tabela(cols, linhas, ['Total Geral', '', '', int(s.q), brl(s.v), ...(comTracking ? [int(s.qn), brl(s.en), brl(s.v + s.en)] : [])]);
 }
 
 function totaisGerais(d) {
