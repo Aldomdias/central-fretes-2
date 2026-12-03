@@ -13,7 +13,7 @@ function useMicrofone(setTexto) {
     if (gravando) { rec.current?.stop(); return; }
     const r = new Rec();
     r.lang = 'pt-BR';
-    r.continuous = false;
+    r.continuous = true;
     r.interimResults = false;
     r.onresult = (e) => {
       const transcrito = Array.from(e.results).map((x) => x[0].transcript).join(' ');
@@ -26,7 +26,8 @@ function useMicrofone(setTexto) {
     setGravando(true);
   };
 
-  return { gravando, toggleMic, disponivel };
+  const pararMic = () => { rec.current?.stop(); };
+  return { gravando, toggleMic, pararMic, disponivel };
 }
 import {
   avaliarResposta,
@@ -146,7 +147,7 @@ export function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada, chat =
   const [atendente, setAtendente] = useState(pergunta.atendente || 'CLAUDE');
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
-  const { gravando, toggleMic, disponivel: micDisponivel } = useMicrofone(setTexto);
+  const { gravando, toggleMic, pararMic, disponivel: micDisponivel } = useMicrofone(setTexto);
   const dono = String(pergunta.usuario_id || '') === String(sessao?.id || '');
   const mensagens = pergunta.mensagens?.length ? pergunta.mensagens : [{ autor: 'usuario', nome: pergunta.usuario_nome, texto: pergunta.pergunta, em: pergunta.criado_em }];
   const av = pergunta.avaliacao || {};
@@ -159,6 +160,7 @@ export function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada, chat =
   const correcao = temResposta && (correcaoManual ?? pareceCorrecao(texto));
 
   const executar = async (acao) => {
+    pararMic();
     setOcupado(true);
     setErro('');
     try {

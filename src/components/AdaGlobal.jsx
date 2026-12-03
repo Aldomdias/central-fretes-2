@@ -11,15 +11,44 @@ import { EM_CURSO } from '../utils/adaCorrecoes';
 const ASSUNTOS = CATEGORIAS_PERGUNTA.filter((c) => !c.interna && atendentesDaCategoria(c.chave).some((a) => a.chave === 'ADA'));
 const emCurso = (p) => EM_CURSO.includes(p?.status);
 
+function useMicrofone(setTexto) {
+  const [gravando, setGravando] = useState(false);
+  const rec = useRef(null);
+  const Rec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  const disponivel = Boolean(Rec);
+  useEffect(() => () => rec.current?.stop(), []);
+  const toggleMic = () => {
+    if (!Rec) return;
+    if (gravando) { rec.current?.stop(); return; }
+    const r = new Rec();
+    r.lang = 'pt-BR';
+    r.continuous = true;
+    r.interimResults = false;
+    r.onresult = (e) => {
+      const transcrito = Array.from(e.results).map((x) => x[0].transcript).join(' ');
+      setTexto((prev) => (prev ? `${prev} ${transcrito}` : transcrito));
+    };
+    r.onend = () => setGravando(false);
+    r.onerror = () => setGravando(false);
+    r.start();
+    rec.current = r;
+    setGravando(true);
+  };
+  const pararMic = () => { rec.current?.stop(); };
+  return { gravando, toggleMic, pararMic, disponivel };
+}
+
 function NovaConversa({ sessao, onCriada, textoRef }) {
   const [categoria, setCategoria] = useState('GERAL');
   const [texto, setTexto] = useState('');
   const [arquivos, setArquivos] = useState([]);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
+  const { gravando, toggleMic, pararMic, disponivel: micDisponivel } = useMicrofone(setTexto);
   const pedeAnexo = ASSUNTOS.find((c) => c.chave === categoria)?.pedeAnexo;
   const enviar = async () => {
     if (ocupado || !texto.trim()) return;
+    pararMic();
     setOcupado(true);
     setErro('');
     try {
@@ -39,15 +68,28 @@ function NovaConversa({ sessao, onCriada, textoRef }) {
           {ASSUNTOS.map((c) => <option key={c.chave} value={c.chave}>{c.label}</option>)}
         </select>
       </label>
-      <textarea
-        ref={textoRef}
-        rows={4}
-        value={texto}
-        aria-label="Pergunta para a ADA"
-        placeholder="Ex.: Por que a fatura 123456 divergiu? Enter envia, Shift+Enter quebra a linha"
-        onChange={(e) => setTexto(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); enviar(); } }}
-      />
+      <div style={{ position: 'relative' }}>
+        <textarea
+          ref={textoRef}
+          rows={4}
+          value={texto}
+          aria-label="Pergunta para a ADA"
+          placeholder="Ex.: Por que a fatura 123456 divergiu? Enter envia, Shift+Enter quebra a linha"
+          onChange={(e) => setTexto(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); enviar(); } }}
+          style={{ width: '100%', paddingRight: micDisponivel ? 36 : undefined }}
+        />
+        {micDisponivel && (
+          <button type="button" title={gravando ? 'Parar gravação' : 'Falar'} onClick={toggleMic} style={{ position: 'absolute', right: 6, bottom: 6, background: gravando ? '#e53e3e' : 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, padding: '3px 6px', cursor: 'pointer', color: gravando ? '#fff' : 'var(--muted)', lineHeight: 1 }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="23" />
+              <line x1="8" y1="23" x2="16" y2="23" />
+            </svg>
+          </button>
+        )}
+      </div>
       <SeletorArquivos arquivos={arquivos} onChange={setArquivos} rotulo={pedeAnexo ? 'Anexar tabela (obrigatório)' : 'Anexar arquivos'} />
       {erro && <div role="alert" style={{ color: '#c53030' }}>{erro}</div>}
       <button type="submit" className="btn-primary" style={{ justifySelf: 'end' }} disabled={ocupado || !texto.trim()}>{ocupado ? 'Enviando...' : 'Enviar'}</button>

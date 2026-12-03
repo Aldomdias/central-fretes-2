@@ -11,7 +11,7 @@ function useMicrofone(setTexto) {
     if (gravando) { rec.current?.stop(); return; }
     const r = new Rec();
     r.lang = 'pt-BR';
-    r.continuous = false;
+    r.continuous = true;
     r.interimResults = false;
     r.onresult = (e) => {
       const transcrito = Array.from(e.results).map((x) => x[0].transcript).join(' ');
@@ -23,7 +23,8 @@ function useMicrofone(setTexto) {
     rec.current = r;
     setGravando(true);
   };
-  return { gravando, toggleMic, disponivel };
+  const pararMic = () => { rec.current?.stop(); };
+  return { gravando, toggleMic, pararMic, disponivel };
 }
 import {
   CATEGORIAS_PERGUNTA,
@@ -180,7 +181,7 @@ function NovaPergunta({ sessao, onCriada }) {
   const [arquivos, setArquivos] = useState([]);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
-  const { gravando, toggleMic, disponivel: micDisponivel } = useMicrofone(setTexto);
+  const { gravando, toggleMic, pararMic, disponivel: micDisponivel } = useMicrofone(setTexto);
   const cat = CATEGORIAS_PERGUNTA.find((c) => c.chave === categoria);
   const dica = cat?.dicaReferencia || '';
   const placeholders = {
@@ -190,6 +191,7 @@ function NovaPergunta({ sessao, onCriada }) {
 
   const enviar = async (e) => {
     e.preventDefault();
+    pararMic();
     setSalvando(true);
     setErro('');
     try {
