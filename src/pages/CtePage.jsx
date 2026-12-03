@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import BaseCtesStatus, { invalidarStatusBaseCtes } from '../components/BaseCtesStatus';
+import CteIaModal from '../components/CteIaModal';
 import AmdProcessingOverlay from '../components/AmdProcessingOverlay';
 import { parseRealizadoCtesFile } from '../utils/realizadoCtes';
 import { lerCteXml } from '../utils/cteXml';
@@ -2303,6 +2304,7 @@ function ValidacaoUpload({ validacao }) {
 }
 
 export default function CtePage({ transportadoras = [], somenteImportacao = false }) {
+  const [iaModalAberto, setIaModalAberto] = useState(false);
   const [filtros, setFiltros] = useState({
     transportadoraRealizada: '',
     origem: '',
@@ -3261,7 +3263,21 @@ export default function CtePage({ transportadoras = [], somenteImportacao = fals
           <p>Base online · Supabase ({TABELA})</p>
           <BaseCtesStatus />
         </div>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => setIaModalAberto(true)}
+          style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 6 }}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 2a7 7 0 0 1 7 7c0 3.17-2.1 5.86-5 6.72V17a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-1.28C7.1 14.86 5 12.17 5 9a7 7 0 0 1 7-7z" />
+            <line x1="9" y1="21" x2="15" y2="21" />
+            <line x1="10" y1="17" x2="14" y2="17" />
+          </svg>
+          Pedir à IA
+        </button>
       </div>
+      <CteIaModal aberto={iaModalAberto} onFechar={() => setIaModalAberto(false)} />
       </>}
 
       {erro && (
