@@ -15,7 +15,7 @@ import { FLAGS_CP_PADRAO, grupoCpDaNf, grupoCpDoCte, GRUPOS_CP, textoGruposCp } 
 import { classificarProvisao, cnpj14, resumirProvisao, serieDaChave, SITUACOES_PROVISAO } from '../utils/lancamentosCteSap';
 import { resolverAliquotaIcmsUfContexto } from '../utils/icmsUfMatrix';
 import {
-  agruparNfsTracking, carregarCentrosCusto, carregarCentrosCanal, construirCanalPorCte, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
+  agruparNfsTracking, carregarCentrosCusto, carregarCentrosCanal, construirCanalPorCte, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resolverLabelCanal, resumirPorEmpresa,
   resumirTracking, SITUACOES_TRACKING,
 } from '../utils/provisaoTracking';
 
@@ -438,12 +438,12 @@ export default function ProvisaoCtesPainel() {
   const porEmpresaB2c = useMemo(() => porEmpresa.filter((e) => e.grupo === 'b2c_b2b'), [porEmpresa]);
   // Canal com override do usuario (para display e export)
   const canalComOverride = (e) => { const ov = canalOverrides[`${e.empresa}|${e.canal}`]; return ov !== undefined ? ov : e.canal; };
-  // Agrega B2C/B2B somente por canal; preserva CC do canal quando disponivel.
+  // Agrega B2C/B2B somente por canal; preserva CC e label de exibicao.
   const porCanalB2c = useMemo(() => {
     const mapa = new Map();
     for (const e of porEmpresaB2c) {
       const canal = canalComOverride(e);
-      if (!mapa.has(canal)) mapa.set(canal, { canal, cc: e.cc || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
+      if (!mapa.has(canal)) mapa.set(canal, { canal, label: resolverLabelCanal(canal), cc: e.cc || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
       const r = mapa.get(canal);
       r.qtd += e.qtd; r.valor += e.valor; r.qtd_nf += e.qtd_nf; r.estimado_nf += e.estimado_nf;
       if (!r.cc && e.cc) r.cc = e.cc;
@@ -1041,11 +1041,12 @@ export default function ProvisaoCtesPainel() {
               </div>
               <div className="sim-analise-tabela-wrap" style={{ marginBottom: 12 }}>
                 <table className="sim-analise-tabela">
-                  <thead><tr><th>Canal</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
+                  <thead><tr><th>Canal</th>{porCanalB2c.some((e) => e.cc) && <th>Centro de custo</th>}<th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
                   <tbody>
                     {porCanalB2c.map((e) => (
                       <tr key={e.canal}>
-                        <td><strong>{e.canal}</strong></td>
+                        <td><strong>{e.label || e.canal}</strong></td>
+                        {porCanalB2c.some((x) => x.cc) && <td style={{ color: e.cc ? undefined : '#b91c1c', fontSize: 12 }}>{e.cc || 'sem CC'}</td>}
                         <td>{num(e.qtd)}</td>
                         <td><strong>{dinheiro(e.valor)}</strong></td>
                         {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
