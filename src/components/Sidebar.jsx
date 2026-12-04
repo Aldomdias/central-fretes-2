@@ -59,6 +59,7 @@ export const MENU_GRUPOS = [
       { chave: 'faturas', label: 'Auditoria fretes' },
       { chave: 'gestao-auditoria-fretes', label: 'Gestao auditoria' },
       { chave: 'financeiro-auditoria', label: 'Central financeira' },
+      { chave: 'metas', label: 'Metas' },
       { chave: 'tratativas', label: 'Tratativas' },
       { chave: 'gestao-base-cte', label: 'Base CT-e' },
       { chave: 'avaliacao-prazos', label: 'Prazos' },
@@ -124,6 +125,7 @@ const ICONS = {
   'perguntas-ia': 'M8 10h8M8 14h5m-7 6l3-3h9a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v9a2 2 0 002 2h1v3z',
   'ada-monitor': 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
   'minha-senha': 'M7 11V8a5 5 0 0110 0v3m-11 0h12v10H6V11zm6 4v3',
+  metas: 'M12 2a10 10 0 100 20A10 10 0 0012 2zm0 6a4 4 0 100 8 4 4 0 000-8zm0 2a2 2 0 100 4 2 2 0 000-4z',
 };
 
 function Icon({ chave }) {
