@@ -4935,7 +4935,7 @@ export async function calcularSavingPosAprovacaoAgregado(filtros = {}) {
   const dadosCompletos = Array.isArray(data) ? data : [];
   const linhas = dadosCompletos.map((row) => ({
     competencia: row.competencia ? String(row.competencia).slice(0, 10) : '',
-    rota: row.rota || 'Sem rota',
+    rota: (row.rota || 'Sem rota').replace(/â†'/g, '→'),
     faixa: row.faixa || 'Sem faixa',
     ctesBase: Number(row.ctes_base || 0),
     ctesAtual: Number(row.ctes_atual || 0),

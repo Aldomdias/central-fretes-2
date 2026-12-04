@@ -175,13 +175,21 @@ export async function calcularSavingSimuladoPorRota(tabela, tabelas = [], { rota
   onProgress?.({ pct: 5, etapa: 'Buscando CT-es carregados' });
   const { janela, origem, realizados } = await buscarContextoRealizado(tabela);
   const canalPadrao = tabela.canal || '';
-  const rotaNorm = rota.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  // O banco armazena a seta "→" como "â†'" (UTF-8 mal interpretado como Latin-1).
+  // Normaliza ambos os lados: corrige o encoding da seta, strip de diacríticos e lowercase.
+  function normRotaStr(s) {
+    return s
+      .replace(/â†'/g, '→')
+      .normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .toLowerCase()
+      .replace(/\s*→\s*/g, '→')
+      .trim();
+  }
+  const rotaNorm = normRotaStr(rota);
   const faixaNorm = faixa.toLowerCase().trim();
   const realizadosDaRota = filtrarPorCompetencia(realizados, competencia).filter((row) => {
     const classificado = classificarRotaFaixaCte(row, { canalPadrao });
-    const rNorm = classificado.rota.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-    const fNorm = classificado.faixa.toLowerCase().trim();
-    return rNorm === rotaNorm && fNorm === faixaNorm;
+    return normRotaStr(classificado.rota) === rotaNorm && classificado.faixa.toLowerCase().trim() === faixaNorm;
   });
   if (!realizadosDaRota.length) throw new Error(`Nenhum CT-e encontrado para essa rota/faixa${competencia && competencia !== 'TODAS' ? ` em ${competencia}` : ''}.`);
   return simularContraMalha({ tabela, tabelas, realizados: realizadosDaRota, origem, janela, onProgress });
