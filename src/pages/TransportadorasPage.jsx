@@ -2186,22 +2186,29 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
   }, [transportadora?.id]);
 
   const enviar = async (event) => {
-    const arquivo = event.target.files?.[0];
-    if (!arquivo) return;
+    const arquivos = Array.from(event.target.files || []);
+    if (!arquivos.length) return;
     event.target.value = '';
     setCarregando(true);
-    setFeedback('Enviando arquivo...');
-    try {
-      await enviarTabelaFisica(transportadora.id, transportadora.nome, arquivo, {
-        observacao,
-        enviadoPor: sessaoNome || '',
-      });
-      setObservacao('');
-      await carregar();
-      setFeedback(`"${arquivo.name}" salvo com sucesso.`);
-    } catch (error) {
-      setFeedback(error.message || 'Erro ao enviar arquivo.');
-      setCarregando(false);
+    const erros = [];
+    for (const arquivo of arquivos) {
+      setFeedback(`Enviando "${arquivo.name}"...`);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await enviarTabelaFisica(transportadora.id, transportadora.nome, arquivo, {
+          observacao,
+          enviadoPor: sessaoNome || '',
+        });
+      } catch (error) {
+        erros.push(`${arquivo.name}: ${error.message}`);
+      }
+    }
+    setObservacao('');
+    await carregar();
+    if (erros.length) {
+      setFeedback(`Erro: ${erros.join(' | ')}`);
+    } else {
+      setFeedback(`${arquivos.length === 1 ? `"${arquivos[0].name}" salvo` : `${arquivos.length} arquivos salvos`} com sucesso.`);
     }
   };
 
@@ -2278,7 +2285,7 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
                 style={{ flex: 1, minWidth: 160, fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4 }}
                 disabled={carregando}
               />
-              <input ref={inputRef} type="file" hidden accept=".pdf,.xls,.xlsx,.xlsm,.csv,.zip,.rar,.doc,.docx" onChange={enviar} />
+              <input ref={inputRef} type="file" hidden multiple accept=".pdf,.xls,.xlsx,.xlsm,.csv,.zip,.rar,.doc,.docx" onChange={enviar} />
               <button
                 type="button"
                 className="btn-primary"
