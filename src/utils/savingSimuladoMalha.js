@@ -175,21 +175,39 @@ export async function calcularSavingSimuladoPorRota(tabela, tabelas = [], { rota
   onProgress?.({ pct: 5, etapa: 'Buscando CT-es carregados' });
   const { janela, origem, realizados } = await buscarContextoRealizado(tabela);
   const canalPadrao = tabela.canal || '';
-  // O banco armazena a seta "→" como "â†'" (UTF-8 mal interpretado como Latin-1).
-  // Normaliza ambos os lados: corrige o encoding da seta, strip de diacríticos e lowercase.
-  function normRotaStr(s) {
-    return s
-      .replace(/â†'/g, '→')
-      .normalize('NFD').replace(/[̀-ͯ]/g, '')
-      .toLowerCase()
-      .replace(/\s*→\s*/g, '→')
-      .trim();
+  // O SQL agrupa por chave IBGE (cidade+UF em MAIÚSCULAS), mas o rota_label pode ter
+  // sufixos entre parênteses (ex: "TABOQUINHAS(ITACARE)") que não aparecem no CT-e
+  // individual. Comparar pela chave cidade|UF, removendo parênteses, dos dois lados.
+  function buildRotaKey(cidadeOrig, ufOrig, cidadeDest, ufDest) {
+    const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s*\(.*?\)\s*/g, '').trim().toUpperCase();
+    return [norm(cidadeOrig), norm(ufOrig), norm(cidadeDest), norm(ufDest)].join('|');
   }
-  const rotaNorm = normRotaStr(rota);
+  function rotaKeyFromLabel(rotaStr) {
+    const fixSeta = rotaStr.replace(/â†'/g, '→');
+    const idx = fixSeta.indexOf('→');
+    if (idx === -1) return fixSeta.toUpperCase();
+    const parseParteRota = (parte) => {
+      const s = parte.trim();
+      const slashIdx = s.lastIndexOf('/');
+      return slashIdx === -1 ? { cidade: s, uf: '' } : { cidade: s.slice(0, slashIdx), uf: s.slice(slashIdx + 1) };
+    };
+    const { cidade: cO, uf: uO } = parseParteRota(fixSeta.slice(0, idx));
+    const { cidade: cD, uf: uD } = parseParteRota(fixSeta.slice(idx + 1));
+    return buildRotaKey(cO, uO, cD, uD);
+  }
+  function rotaKeyFromCte(row) {
+    return buildRotaKey(
+      row.cidadeOrigem || row.cidade_origem || '',
+      row.ufOrigem || row.uf_origem || '',
+      row.cidadeDestino || row.cidade_destino || '',
+      row.ufDestino || row.uf_destino || ''
+    );
+  }
+  const rotaKeyAlvo = rotaKeyFromLabel(rota);
   const faixaNorm = faixa.toLowerCase().trim();
   const realizadosDaRota = filtrarPorCompetencia(realizados, competencia).filter((row) => {
     const classificado = classificarRotaFaixaCte(row, { canalPadrao });
-    return normRotaStr(classificado.rota) === rotaNorm && classificado.faixa.toLowerCase().trim() === faixaNorm;
+    return rotaKeyFromCte(row) === rotaKeyAlvo && classificado.faixa.toLowerCase().trim() === faixaNorm;
   });
   if (!realizadosDaRota.length) throw new Error(`Nenhum CT-e encontrado para essa rota/faixa${competencia && competencia !== 'TODAS' ? ` em ${competencia}` : ''}.`);
   return simularContraMalha({ tabela, tabelas, realizados: realizadosDaRota, origem, janela, onProgress });
