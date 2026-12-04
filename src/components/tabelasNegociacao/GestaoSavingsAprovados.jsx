@@ -3,7 +3,7 @@ import { gestaoStyles } from './GestaoStyles';
 import { formatarData } from '../../utils/tabelasNegociacaoGestao';
 import { buscarPrimeiroCteSaving, calcularSavingPosAprovacaoAgregado, listarFaixasPesoNegociacao, listarRealizadoLocalCtesParaSimulacao, listarTransportadorasRealizadoReajustes } from '../../services/freteDatabaseService';
 import { carregarCargasLotacaoSupabase } from '../../services/lotacaoSupabaseService';
-import { atualizarDataReferenciaSaving, atualizarOrigemRealizadoSaving, atualizarVinculoTransportadoraSaving, removerConfirmacaoTabelaSaving, salvarConfirmacaoTabelaSaving, salvarSavingPosAprovacaoCache } from '../../services/tabelasNegociacaoService';
+import { atualizarDataReferenciaSaving, atualizarOrigemRealizadoSaving, atualizarVinculoTransportadoraSaving, excluirTabelaNegociacao, removerConfirmacaoTabelaSaving, salvarConfirmacaoTabelaSaving, salvarSavingPosAprovacaoCache } from '../../services/tabelasNegociacaoService';
 import { normalizarTextoReajuste } from '../../utils/reajustesLocal';
 import { calcularJanelasSaving, calcularSavingLotacaoPorFluxo, calcularSavingPorRotaFaixa, MESES_BASE_SAVING_PADRAO } from '../../utils/savingsPosAprovacaoNegociacao';
 import { GRADE_FRETE_PADRAO, normalizarCanalGrade } from '../../utils/gradeFreteConfig';
@@ -372,7 +372,7 @@ function baixarEmailSavings(tabelas, negociacoes, resultados, opcoes = {}) {
   URL.revokeObjectURL(link.href);
 }
 
-export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = false, onDevolver, onSavingSalvo, onExcluir }) {
+export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = false, onDevolver, onSavingSalvo, onExcluir, onExcluido }) {
   const [resultados, setResultados] = useState({});
   const [carregando, setCarregando] = useState({});
   const [erros, setErros] = useState({});
@@ -429,6 +429,23 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
   // Confirmação de período antes de gerar laudo/e-mail: null = fechado; senão
   // guarda qual ação ('laudo' | 'email' | 'recorte') está pendente de confirmar.
   const [laudoPendente, setLaudoPendente] = useState(null);
+  const [excluindo, setExcluindo] = useState({});
+  const [erroExcluindo, setErroExcluindo] = useState({});
+
+  async function handleExcluirNegociacao(item) {
+    const nome = item.nome && item.nome !== item.transportadora ? `"${item.nome}" (${item.transportadora})` : `"${item.transportadora}"`;
+    if (!window.confirm(`Excluir a negociação ${nome}${item.origem ? ` — ${item.origem}` : ''}?\n\nIsso remove os itens e taxas dela do banco e não pode ser desfeito. A transportadora em si não será afetada.`)) return;
+    setExcluindo((prev) => ({ ...prev, [item.id]: true }));
+    setErroExcluindo((prev) => ({ ...prev, [item.id]: '' }));
+    try {
+      await excluirTabelaNegociacao(item.negociacaoId);
+      if (typeof onExcluido === 'function') onExcluido(item);
+    } catch (e) {
+      setErroExcluindo((prev) => ({ ...prev, [item.id]: e.message || 'Erro ao excluir.' }));
+    } finally {
+      setExcluindo((prev) => ({ ...prev, [item.id]: false }));
+    }
+  }
 
   const negociacoesAprovadas = useMemo(() => {
     return (tabelas || [])
@@ -1735,17 +1752,17 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
                             Devolver
                           </button>
                         ) : null}
-                        {typeof onExcluir === 'function' ? (
-                          <button
-                            type="button"
-                            className="sim-tab"
-                            style={{ padding: '3px 8px', fontSize: 11, color: '#c1121f', borderColor: '#fca5a5' }}
-                            onClick={() => onExcluir(item)}
-                            title="Exclui esta negociação e todos os seus itens/taxas do banco. Não pode ser desfeito."
-                          >
-                            Excluir
-                          </button>
-                        ) : null}
+                        <button
+                          type="button"
+                          className="sim-tab"
+                          style={{ padding: '3px 8px', fontSize: 11, color: '#c1121f', borderColor: '#fca5a5' }}
+                          onClick={() => handleExcluirNegociacao(item)}
+                          disabled={Boolean(excluindo[item.id])}
+                          title="Exclui só esta negociação (itens e taxas). A transportadora não é afetada."
+                        >
+                          {excluindo[item.id] ? 'Excluindo…' : 'Excluir'}
+                        </button>
+                        {erroExcluindo[item.id] ? <span style={{ fontSize: 10, color: '#c1121f' }}>{erroExcluindo[item.id]}</span> : null}
                       </div>
                     </td>
                   </tr>
@@ -1936,17 +1953,17 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
                         Descartar
                       </button>
                     ) : null}
-                    {typeof onExcluir === 'function' ? (
-                      <button
-                        type="button"
-                        className="sim-tab"
-                        style={{ padding: '3px 8px', fontSize: 11, color: '#c1121f', borderColor: '#fca5a5', marginLeft: 8 }}
-                        onClick={() => onExcluir(item)}
-                        title="Exclui esta negociação e todos os seus itens/taxas do banco. Não pode ser desfeito."
-                      >
-                        Excluir negociação
-                      </button>
-                    ) : null}
+                    <button
+                      type="button"
+                      className="sim-tab"
+                      style={{ padding: '3px 8px', fontSize: 11, color: '#c1121f', borderColor: '#fca5a5', marginLeft: 8 }}
+                      onClick={() => handleExcluirNegociacao(item)}
+                      disabled={Boolean(excluindo[item.id])}
+                      title="Exclui só esta negociação (itens e taxas). A transportadora não é afetada."
+                    >
+                      {excluindo[item.id] ? 'Excluindo…' : 'Excluir negociação'}
+                    </button>
+                    {erroExcluindo[item.id] ? <span style={{ fontSize: 11, color: '#c1121f' }}>{erroExcluindo[item.id]}</span> : null}
                   </div>
                   {confirmMalhaResultados[`${item.id}${sufixoCompetencia()}`] ? (
                     <span style={{ fontSize: 11, color: '#64748b', textAlign: 'right' }}>

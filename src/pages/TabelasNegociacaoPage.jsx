@@ -3171,6 +3171,7 @@ export default function TabelasNegociacaoPage() {
         onDescontinuar={handleDescontinuarNegociacao}
         onSavingSalvo={handleSavingSalvo}
         onExcluir={excluirTabela}
+        onExcluido={carregar}
         onAprovarGestor={handleAprovarGestor}
         onRecusarGestor={handleRecusarGestor}
         onDevolverGestor={handleDevolverGestor}

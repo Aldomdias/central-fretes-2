@@ -63,6 +63,7 @@ export default function GestaoShell({
   onDescontinuar,
   onSavingSalvo,
   onExcluir,
+  onExcluido,
   onAprovarGestor,
   onRecusarGestor,
   onDevolverGestor,
@@ -187,6 +188,7 @@ export default function GestaoShell({
           onDevolver={onDevolverGestor}
           onSavingSalvo={onSavingSalvo}
           onExcluir={onExcluir}
+          onExcluido={onExcluido}
         />
       ) : null}
 
