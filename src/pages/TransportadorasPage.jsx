@@ -2299,13 +2299,13 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
                     style={{ fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4, minWidth: 140 }}
                     disabled={carregando}
                   >
-                    <option value="">Origem (opcional)</option>
+                    <option value="">Origem *</option>
                     {origensUnicas.map((o) => <option key={o} value={o}>{o}</option>)}
                   </select>
                 ) : (
                   <input
                     type="text"
-                    placeholder="Origem (opcional)"
+                    placeholder="Origem *"
                     value={origemUpload}
                     onChange={(e) => setOrigemUpload(e.target.value)}
                     style={{ fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4, minWidth: 140 }}
@@ -2335,7 +2335,8 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
                   type="button"
                   className="btn-primary"
                   style={{ fontSize: 13 }}
-                  disabled={carregando}
+                  disabled={carregando || !origemUpload.trim()}
+                  title={!origemUpload.trim() ? 'Selecione a origem antes de anexar' : undefined}
                   onClick={() => inputRef.current?.click()}
                 >
                   {carregando ? 'Enviando...' : '＋ Anexar arquivo'}
