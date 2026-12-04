@@ -372,7 +372,7 @@ function baixarEmailSavings(tabelas, negociacoes, resultados, opcoes = {}) {
   URL.revokeObjectURL(link.href);
 }
 
-export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = false, onDevolver, onSavingSalvo }) {
+export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = false, onDevolver, onSavingSalvo, onExcluir }) {
   const [resultados, setResultados] = useState({});
   const [carregando, setCarregando] = useState({});
   const [erros, setErros] = useState({});
@@ -1923,6 +1923,17 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
                         title="Remove a confirmação por tabela e volta a usar só o histórico"
                       >
                         Descartar
+                      </button>
+                    ) : null}
+                    {typeof onExcluir === 'function' ? (
+                      <button
+                        type="button"
+                        className="sim-tab"
+                        style={{ padding: '3px 8px', fontSize: 11, color: '#c1121f', borderColor: '#fca5a5', marginLeft: 8 }}
+                        onClick={() => onExcluir(item)}
+                        title="Exclui esta negociação e todos os seus itens/taxas do banco. Não pode ser desfeito."
+                      >
+                        Excluir negociação
                       </button>
                     ) : null}
                   </div>

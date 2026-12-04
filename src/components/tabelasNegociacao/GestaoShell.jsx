@@ -186,6 +186,7 @@ export default function GestaoShell({
           podeDevolver={usuarioPodeDevolverSaving(sessao)}
           onDevolver={onDevolverGestor}
           onSavingSalvo={onSavingSalvo}
+          onExcluir={onExcluir}
         />
       ) : null}
 
