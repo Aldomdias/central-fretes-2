@@ -418,6 +418,11 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
   // e sem histórico pelo valor confirmado por tabela (quando já calculado). Desligada,
   // volta a mostrar só o % histórico puro, sem nenhum valor de tabela.
   const [usarConfirmacaoTabela, setUsarConfirmacaoTabela] = useState(true);
+  // Quando ligada (junto com usarConfirmacaoTabela), o saving por tabela é contado
+  // só quando positivo — confirma que a transportadora é mais barata que o atual.
+  // Se a tabela também der negativo, o saving da rota/negociação vira 0 (não penaliza,
+  // mas também não computa ganho onde não há).
+  const [apenasDesempenhoPositivo, setApenasDesempenhoPositivo] = useState(false);
   // Laudo/e-mail: exclui o mês corrente (sempre parcial) do "Realizado no mês"
   // e da evolução mensal, usando o último mês fechado como referência.
   const [apenasMesesFechados, setApenasMesesFechados] = useState(true);
@@ -981,13 +986,17 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
     // prioridade: se o usuário confirmou a tabela toda, esse é o valor final —
     // não fica remendado por trás com a confirmação automática por rota.
     const confMalha = confirmMalhaResultados[item.id];
-    if (confMalha) return confMalha.saving;
+    if (confMalha) {
+      return apenasDesempenhoPositivo ? Math.max(0, confMalha.saving) : confMalha.saving;
+    }
     if (resultado.tipoCalculo === 'LOTACAO_FLUXO') return Number(resultado.totais?.saving || 0);
     return (resultado.linhas || []).reduce((acc, linha) => {
       if (!linha.semHistorico && linha.saving >= 0) return acc + linha.saving;
       const chave = `${item.id}||${linha.rota}||${linha.faixa}${sufixoCompetencia()}`;
       const malha = confirmRotaResultados[chave];
-      if (malha) return acc + malha.saving;
+      if (malha) {
+        return acc + (apenasDesempenhoPositivo ? Math.max(0, malha.saving) : malha.saving);
+      }
       return acc + (linha.saving ?? 0);
     }, 0);
   }
@@ -1042,7 +1051,9 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
     // do histórico puro do mês.
     if (usarConfirmacaoTabela) {
       const confMalhaMes = confirmMalhaResultados[`${item.id}${sufixoCompetencia()}`];
-      if (confMalhaMes) return confMalhaMes.saving;
+      if (confMalhaMes) {
+        return apenasDesempenhoPositivo ? Math.max(0, confMalhaMes.saving) : confMalhaMes.saving;
+      }
     }
     return (resultado.mensal || [])
       .filter((mes) => String(mes.competencia).startsWith(competenciaFiltro))
@@ -1063,7 +1074,8 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
       const chave = `${item.id}::${String(mes.competencia).slice(0, 7)}`;
       const confMes = confirmMalhaResultados[chave];
       if (!confMes) return mes;
-      return { ...mes, saving: confMes.saving, savingHistoricoPuro: Number(mes.saving || 0), confirmadoPorTabela: true };
+      const savingMes = apenasDesempenhoPositivo ? Math.max(0, confMes.saving) : confMes.saving;
+      return { ...mes, saving: savingMes, savingHistoricoPuro: Number(mes.saving || 0), confirmadoPorTabela: true };
     });
   }
   const resultadosExibidos = usarConfirmacaoTabela
@@ -1297,6 +1309,10 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#334155' }} title="Ligado: troca os negativos e as rotas sem histórico pelo valor confirmado por tabela (quando já calculado). Desligado: mostra só o % histórico puro.">
               <input type="checkbox" checked={usarConfirmacaoTabela} onChange={(e) => setUsarConfirmacaoTabela(e.target.checked)} />
               Considerar confirmação por tabela
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: usarConfirmacaoTabela ? '#334155' : '#94a3b8' }} title="Só conta o saving por tabela quando ele é positivo (transportadora mais barata que o mercado atual). Tabela negativa vira 0 — não penaliza, mas também não computa ganho onde não há. Exige 'Considerar confirmação por tabela' ligado.">
+              <input type="checkbox" checked={apenasDesempenhoPositivo} disabled={!usarConfirmacaoTabela} onChange={(e) => setApenasDesempenhoPositivo(e.target.checked)} />
+              Apenas diferença positiva
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#334155' }} title="No laudo/e-mail: ignora o mês corrente (sempre incompleto, CT-es ainda entrando) no 'Realizado no mês' e na evolução mensal, usando o último mês fechado como referência.">
               <input type="checkbox" checked={apenasMesesFechados} onChange={(e) => setApenasMesesFechados(e.target.checked)} />
