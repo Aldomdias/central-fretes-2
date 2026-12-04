@@ -1735,6 +1735,17 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
                             Devolver
                           </button>
                         ) : null}
+                        {typeof onExcluir === 'function' ? (
+                          <button
+                            type="button"
+                            className="sim-tab"
+                            style={{ padding: '3px 8px', fontSize: 11, color: '#c1121f', borderColor: '#fca5a5' }}
+                            onClick={() => onExcluir(item)}
+                            title="Exclui esta negociação e todos os seus itens/taxas do banco. Não pode ser desfeito."
+                          >
+                            Excluir
+                          </button>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
