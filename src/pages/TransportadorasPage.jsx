@@ -30,6 +30,13 @@ import {
   listarCnpjsAdicionaisTransportadora,
   removerCnpjTransportadora,
 } from '../services/transportadoraCnpjsService.js';
+import {
+  enviarTabelaFisica,
+  formatarTamanho,
+  listarTabelasFisicas,
+  removerTabelaFisica,
+  urlTabelaFisica,
+} from '../services/tabelasFisicasService.js';
 
 // Carrega vínculos (transportadora_vinculos) e carteiras de auditoria uma vez
 // e expõe lookups prontos, pra mostrar/editar isso sem sair da tela de Transportadoras.
@@ -2149,6 +2156,147 @@ function CnpjsAdicionaisTransportadoraSection({ transportadora, podeEditar }) {
   );
 }
 
+function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
+  const [itens, setItens] = useState(null);
+  const [carregando, setCarregando] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [secaoAberta, setSecaoAberta] = useState(false);
+  const [observacao, setObservacao] = useState('');
+  const inputRef = useRef(null);
+
+  const carregar = async () => {
+    if (!transportadora?.id) return;
+    setCarregando(true);
+    try {
+      const lista = await listarTabelasFisicas(transportadora.id);
+      setItens(lista);
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao carregar tabelas.');
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  useEffect(() => {
+    setItens(null);
+    setFeedback('');
+    setObservacao('');
+    setSecaoAberta(false);
+    carregar();
+  }, [transportadora?.id]);
+
+  const enviar = async (event) => {
+    const arquivo = event.target.files?.[0];
+    if (!arquivo) return;
+    event.target.value = '';
+    setCarregando(true);
+    setFeedback('Enviando arquivo...');
+    try {
+      await enviarTabelaFisica(transportadora.id, transportadora.nome, arquivo, {
+        observacao,
+        enviadoPor: sessaoNome || '',
+      });
+      setObservacao('');
+      await carregar();
+      setFeedback(`"${arquivo.name}" salvo com sucesso.`);
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao enviar arquivo.');
+      setCarregando(false);
+    }
+  };
+
+  const remover = async (item) => {
+    if (!window.confirm(`Remover "${item.nome_arquivo}"? Essa ação não pode ser desfeita.`)) return;
+    setCarregando(true);
+    try {
+      await removerTabelaFisica(item.id, item.caminho_storage);
+      await carregar();
+      setFeedback(`"${item.nome_arquivo}" removido.`);
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao remover arquivo.');
+      setCarregando(false);
+    }
+  };
+
+  const abrir = (item) => {
+    const url = urlTabelaFisica(item.caminho_storage);
+    if (url) window.open(url, '_blank');
+  };
+
+  const total = itens?.length ?? null;
+
+  return (
+    <div className="form-card" style={{ marginTop: 12, padding: 16, background: '#f8fafc', borderRadius: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div>
+          <strong style={{ fontSize: '0.9rem' }}>Tabelas físicas originais</strong>
+          {total !== null && total > 0 ? <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--muted)' }}>{total} arquivo(s)</span> : null}
+        </div>
+        <button
+          type="button"
+          className="btn-secondary"
+          style={{ fontSize: 12 }}
+          onClick={() => setSecaoAberta((v) => !v)}
+        >
+          {secaoAberta ? 'Recolher' : total ? 'Ver arquivos' : 'Anexar tabela'}
+        </button>
+      </div>
+      {secaoAberta ? (
+        <div style={{ marginTop: 12 }}>
+          <p style={{ fontSize: 12, color: 'var(--muted)', margin: '0 0 12px' }}>
+            Arquivos originais enviados pela transportadora (PDF, XLS, XLSX etc.). Use para consultar a tabela de origem ou enviar para a IA comparar com o cadastro.
+          </p>
+          {carregando && !itens ? <div style={{ fontSize: 12, color: 'var(--muted)' }}>Carregando...</div> : null}
+          {itens && itens.length === 0 && !carregando ? <div style={{ fontSize: 12, color: 'var(--muted)' }}>Nenhuma tabela física cadastrada ainda.</div> : null}
+          {itens && itens.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+              {itens.map((item) => (
+                <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: '#fff', border: '1px solid var(--border)', borderRadius: 6 }}>
+                  <span style={{ fontSize: 18 }}>{/pdf/i.test(item.tipo_mime || '') ? '📄' : /sheet|excel|xls/i.test(item.tipo_mime || '') ? '📊' : '📎'}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.nome_arquivo}</div>
+                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                      {item.enviado_em ? new Date(item.enviado_em).toLocaleDateString('pt-BR') : ''}
+                      {item.enviado_por ? ` · por ${item.enviado_por}` : ''}
+                      {item.tamanho_bytes ? ` · ${formatarTamanho(item.tamanho_bytes)}` : ''}
+                      {item.observacao ? ` · ${item.observacao}` : ''}
+                    </div>
+                  </div>
+                  <button type="button" className="btn-link inline-btn" onClick={() => abrir(item)}>Abrir</button>
+                  {podeEditar ? <button type="button" className="btn-link inline-btn" style={{ color: 'var(--danger)' }} onClick={() => remover(item)}>Remover</button> : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {podeEditar ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 4 }}>
+              <input
+                type="text"
+                placeholder="Observação (opcional)"
+                value={observacao}
+                onChange={(e) => setObservacao(e.target.value)}
+                style={{ flex: 1, minWidth: 160, fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4 }}
+                disabled={carregando}
+              />
+              <input ref={inputRef} type="file" hidden accept=".pdf,.xls,.xlsx,.xlsm,.csv,.zip,.rar,.doc,.docx" onChange={enviar} />
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ fontSize: 13 }}
+                disabled={carregando}
+                onClick={() => inputRef.current?.click()}
+              >
+                {carregando ? 'Enviando...' : '＋ Anexar arquivo'}
+              </button>
+            </div>
+          ) : null}
+          {feedback ? <div className={`mini-feedback ${feedback.includes('Erro') || feedback.includes('erro') ? 'error' : 'info'} top-space`} style={{ marginTop: 8 }}>{feedback}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function LotacaoTransportadoraSection({
   transportadora,
   podeEditar,
@@ -2659,6 +2807,7 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
         onAdicionarVinculo={(nomeCte) => adicionarVinculo(nomeCte, transportadora.nome)}
         onRemoverVinculo={removerVinculo}
       />
+      <TabelasFisicasSection transportadora={transportadora} podeEditar={podeEditar} sessaoNome={sessao?.nome} />
       {paresDuplicados.length ? (
         <div className="hint-box alert-warn top-space" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
