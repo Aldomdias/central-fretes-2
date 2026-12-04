@@ -609,6 +609,24 @@ export default function ProvisaoCtesPainel() {
         blocos,
       },
       { nome: 'Por transportadora', colunas: colsTransp, linhas: transpLinhas, totais: linhaTotal(colsTransp, Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [i, somaCol(transpLinhas, i)]))) },
+      (() => {
+        const colsEmp = [
+          { titulo: 'Empresa', tipo: 'centro', largura: 10 },
+          { titulo: 'Canal', largura: 22 },
+          { titulo: 'Centro de custo', largura: 18 },
+          { titulo: 'CT-es provisão', tipo: 'inteiro', largura: 14 },
+          { titulo: 'Valor CT-e', tipo: 'moeda', largura: 18 },
+          ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro', largura: 14 }, { titulo: 'Frete estimado NFs', tipo: 'moeda', largura: 20 }, { titulo: 'Total a provisionar', tipo: 'moeda', largura: 20 }] : []),
+        ];
+        const linhasEmp = porEmpresaB2c.map((e) => [
+          e.empresa || '(sem empresa)',
+          resolverLabelCanal(canalComOverride(e)),
+          e.cc || '',
+          e.qtd, e.valor,
+          ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : []),
+        ]);
+        return { nome: 'B2C por empresa', colunas: colsEmp, linhas: linhasEmp, totais: linhaTotal(colsEmp, { 3: somaCol(linhasEmp, 3), 4: somaCol(linhasEmp, 4), ...(comTracking ? { 5: somaCol(linhasEmp, 5), 6: somaCol(linhasEmp, 6), 7: somaCol(linhasEmp, 7) } : {}) }) };
+      })(),
       { nome: 'CT-es da provisão', colunas: COLS_CTE, linhas: linhasCte(provisao, centrosAtivos), totais: linhaTotal(COLS_CTE, { 2: `${num(provisao.length)} CT-es`, 7: t.provisao.valor }) },
     ];
     if (nfsPendentes.length) {
