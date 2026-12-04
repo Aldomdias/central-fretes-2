@@ -8,37 +8,15 @@ import { carregarParametrosRemotos, salvarPendentesEscrituracao } from '../servi
 import { carregarParametros, criarIndices } from '../utils/robos/lancamentoComum';
 import { carregarSessao } from '../utils/authLocal';
 import { montarEml } from '../utils/emailLaudoTransportador';
-import { analisarEntradaCtes, calcularMetaLancamento, recalcularMetaSalva, reconstruirItensMeta, gerarLaudoMetaHtml, ultimoDiaCompetencia } from '../utils/metaLancamentoCte';
+import { analisarEntradaCtes, calcularMetaLancamento, gerarLaudoMetaHtml, ultimoDiaCompetencia } from '../utils/metaLancamentoCte';
 import { assuntoEmailProvisao, corpoEmailProvisao, gerarLaudoProvisaoHtml, nomeLaudoProvisao } from '../utils/laudoProvisaoHtml';
 import { avaliarCteParaBase } from '../services/cteBasePolicy';
 import { FLAGS_CP_PADRAO, grupoCpDaNf, grupoCpDoCte, GRUPOS_CP, textoGruposCp } from '../utils/provisaoGruposCp';
 import { classificarProvisao, cnpj14, resumirProvisao, serieDaChave, SITUACOES_PROVISAO } from '../utils/lancamentosCteSap';
-import { resolverAliquotaIcmsUfContexto } from '../utils/icmsUfMatrix';
 import {
-  agruparNfsTracking, carregarCentrosCusto, carregarCentrosCanal, construirCanalPorCte, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resolverLabelCanal, resumirPorEmpresa,
+  agruparNfsTracking, carregarCentrosCusto, criarResolvedorEmpresa, SITUACOES_PENDENTES, classificarNfsTracking, CORES_TRACKING, guardarCentrosCusto, resumirPorEmpresa,
   resumirTracking, SITUACOES_TRACKING,
 } from '../utils/provisaoTracking';
-
-// Canais canonicos B2C/ATACADO que nao devem ser usados como sub-canal.
-const CANAIS_CANONICOS_B2C = new Set(['B2C', 'ATACADO', 'B2B', 'A DEFINIR', '']);
-
-// Enriquece CT-es com canal efetivo:
-// ATACADO -> B2B; B2C -> sub-canal de canal_original (da base) ou tracking NF, ou 'B2C'.
-function enriquecerCanalCtes(ctes, canalPorCte) {
-  return ctes.map((c) => {
-    const original = c.canal || '';
-    const ehB2cB2b = original === 'B2C' || original === 'ATACADO';
-    const chave = String(c.chave_cte || '').replace(/\D/g, '');
-    let canal;
-    if (original === 'ATACADO') canal = 'B2B';
-    else if (original === 'B2C') {
-      const subCanalBase = !CANAIS_CANONICOS_B2C.has(String(c.canal_original || '').trim().toUpperCase()) ? (c.canal_original || '').trim() : null;
-      const subCanalTracking = canalPorCte.size > 0 ? canalPorCte.get(chave) : null;
-      canal = subCanalBase || subCanalTracking || 'B2C';
-    } else canal = original;
-    return { ...c, canal, grupo_provisao: ehB2cB2b ? 'b2c_b2b' : 'intercompany' };
-  });
-}
 
 // Numero do CT-e com a serie (da chave de acesso), ex.: 18484198-30.
 const numeroSerie = (c) => { const serie = serieDaChave(c.chave_cte); return serie ? `${c.numero_cte}-${serie}` : String(c.numero_cte || ''); };
@@ -55,7 +33,7 @@ const CORES = { NO_MES: '#15803d', APOS_MES: '#c2410c', FATURA_APOS: '#c2410c', 
 const SITUACOES_SALVAS = new Set(['APOS_MES', 'NAO_LANCADO', 'PROVISAO']);
 
 // Campos do CT-e guardados no snapshot (so os que entram na provisao).
-const CAMPOS_CTE = ['chave_cte', 'numero_cte', 'transportadora', 'cnpj_transportadora', 'cnpj_tomador', 'tomador_servico', 'empresa', 'data_emissao', 'valor_cte', 'canal', 'canal_original',
+const CAMPOS_CTE = ['chave_cte', 'numero_cte', 'transportadora', 'cnpj_transportadora', 'cnpj_tomador', 'tomador_servico', 'empresa', 'data_emissao', 'valor_cte', 'canal',
   'cidade_origem', 'uf_origem', 'cidade_destino', 'uf_destino', 'situacao', 'provisao', 'estornado', 'created_at', 'data_lancamento', 'lancamento_contabil', 'numero_fatura'];
 const CAMPOS_NF = ['chave_nfe', 'nota_fiscal', 'data', 'transportadora', 'canal', 'pedido', 'origem', 'destino', 'valor_nf', 'chaves_cte', 'cte_numero',
   'situacao', 'pct_frete', 'frete_estimado', 'origem_estimativa', 'frete_tracking', 'empresa'];
@@ -126,7 +104,6 @@ export default function ProvisaoCtesPainel() {
   const [filtro, setFiltro] = useState('PROVISAO');
   const [filtroNf, setFiltroNf] = useState('PENDENTE');
   const [transportadora, setTransportadora] = useState('');
-  const [filtroCanal, setFiltroCanal] = useState('');
   const [visiveis, setVisiveis] = useState(PAGINA);
   const [visiveisNf, setVisiveisNf] = useState(PAGINA);
   const [incluirTracking, setIncluirTracking] = useState(true); // considerar tracking (liga/desliga sem recalcular)
@@ -135,36 +112,12 @@ export default function ProvisaoCtesPainel() {
   const [avisoHistorico, setAvisoHistorico] = useState('');
   const [centros, setCentros] = useState(carregarCentrosCusto);
   const [editarCc, setEditarCc] = useState(false);
-  const [canalOverrides, setCanalOverrides] = useState(() => { try { return JSON.parse(window.localStorage.getItem('provisao_canal_overrides') || '{}'); } catch { return {}; } });
-  const guardarCanalOverrides = (o) => { try { window.localStorage.setItem('provisao_canal_overrides', JSON.stringify(o)); } catch {} };
-  const [semImpostos, setSemImpostos] = useState(false);
-  const [modoImpostos, setModoImpostos] = useState('matriz'); // 'matriz' | 'fixo'
-  const [pisPct, setPisPct] = useState(1.65);
-  const [cofinsPct, setCofinsPct] = useState(7.6);
-  const [deducaoFixaPct, setDeducaoFixaPct] = useState(21.5);
   const [metaPct, setMetaPct] = useState(95);
   const [corteMeta, setCorteMeta] = useState('');
   const [janelaEntrada, setJanelaEntrada] = useState(3);
 
   // Provisao salva e' um retrato: as flags de CP / CPS LOG so valem no calculo ao vivo.
   const itens = useMemo(() => (snapshot || !itensTodos ? itensTodos : itensTodos.filter((c) => !c.grupo_cp || flagsCp[c.grupo_cp])), [itensTodos, snapshot, flagsCp]);
-  // Sem impostos: deduz ICMS + PIS + COFINS (modo matriz) ou percentual fixo de cada CT-e.
-  const itensAjustados = useMemo(() => {
-    if (!itens || !semImpostos) return itens;
-    if (modoImpostos === 'fixo') {
-      const fator = 1 - Number(deducaoFixaPct || 0) / 100;
-      if (fator >= 1) return itens;
-      return itens.map((c) => ({ ...c, valor_cte: Number(c.valor_cte || 0) * fator }));
-    }
-    const pis = Number(pisPct || 0) / 100;
-    const cofins = Number(cofinsPct || 0) / 100;
-    return itens.map((c) => {
-      const aliq = (resolverAliquotaIcmsUfContexto({ ufOrigem: c.uf_origem, ufDestino: c.uf_destino }) || 0) / 100;
-      const fator = (1 - aliq) * (1 - pis) * (1 - cofins);
-      if (fator >= 1) return c;
-      return { ...c, valor_cte: Number(c.valor_cte || 0) * fator };
-    });
-  }, [itens, semImpostos, modoImpostos, pisPct, cofinsPct, deducaoFixaPct]);
   const nfs = useMemo(() => (snapshot || !nfsTodas ? nfsTodas : nfsTodas.filter((n) => !n.grupo_cp || flagsCp[n.grupo_cp])), [nfsTodas, snapshot, flagsCp]);
   // Quanto cada grupo pesa na provisao e no "a provisionar" do tracking.
   const resumoCp = useMemo(() => {
@@ -309,7 +262,7 @@ export default function ProvisaoCtesPainel() {
           : `Nenhum CT-e não lançado em ${competenciaBr(competencia)}: fila do robô de Escrituração limpa para esta competência.`)
         : `Provisão calculada, mas não consegui gravar a fila do robô de Escrituração: ${fila.motivo}`);
       setCorteMeta('');
-      setTransportadora(''); setFiltroCanal('');
+      setTransportadora('');
       setVisiveis(PAGINA); setVisiveisNf(PAGINA);
       atualizarHistorico();
     } catch (error) {
@@ -331,14 +284,10 @@ export default function ProvisaoCtesPainel() {
       const linhasNf = linhas.filter((l) => l.tipo !== 'CTE').map((l) => l.dados);
       setNfs(cabecalho.tracking_resumo ? linhasNf : null);
       setTrackingCanceladas(cabecalho.tracking_resumo?.canceladas || 0);
-      const metaSalva = cabecalho.resumo?.meta;
-      setMetaPct(metaSalva?.meta ?? 95);
-      setCorteMeta(metaSalva?.corte || '');
-      setJanelaEntrada(metaSalva?.entrada?.janela ?? 3);
       setCompetencia(cabecalho.competencia);
       setCalculadaPara(cabecalho.competencia);
       setFiltro('PROVISAO'); setFiltroNf('PENDENTE');
-      setTransportadora(''); setFiltroCanal('');
+      setTransportadora('');
       setVisiveis(PAGINA); setVisiveisNf(PAGINA);
     } catch (e) {
       setErro(e.message || String(e));
@@ -365,141 +314,46 @@ export default function ProvisaoCtesPainel() {
   };
 
   const centrosAtivos = useMemo(() => (snapshot?.centros_custo ? { ...centros, ...snapshot.centros_custo } : centros), [centros, snapshot]);
-  const centrosCanal = useMemo(() => carregarCentrosCanal(), [calculadaPara]);
 
   const resumo = useMemo(() => {
-    if (!itensAjustados) return null;
-    if (!semImpostos && snapshot?.resumo?.total) return snapshot.resumo;
-    if (semImpostos && snapshot?.resumo?.total) {
-      // Snapshot guarda so os CT-es da provisao: recomputa valores ajustados, mas preserva
-      // as contagens gerais (emitidos, lancado no mes) que vieram do calculo original.
-      const r = resumirProvisao(itensAjustados);
-      return {
-        ...snapshot.resumo,
-        total: {
-          ...snapshot.resumo.total,
-          provisao: r.total.provisao,
-          APOS_MES: r.total.APOS_MES,
-          NAO_LANCADO: r.total.NAO_LANCADO,
-        },
-        porTransportadora: r.porTransportadora,
-      };
-    }
-    return resumirProvisao(itensAjustados);
-  }, [itensAjustados, snapshot, semImpostos]);
-
-  // Fator de deducao para NFs (mesmo modo do CT-e, sem ICMS por UF pois NFs nao tem UF confiavel).
-  const fatorNfsAjuste = useMemo(() => {
-    if (!semImpostos) return 1;
-    if (modoImpostos === 'fixo') return 1 - Number(deducaoFixaPct || 0) / 100;
-    const pis = Number(pisPct || 0) / 100;
-    const cofins = Number(cofinsPct || 0) / 100;
-    return (1 - pis) * (1 - cofins);
-  }, [semImpostos, modoImpostos, deducaoFixaPct, pisPct, cofinsPct]);
-
-  // NFs com frete_estimado ajustado pelo mesmo fator de sem impostos.
-  const nfsAjustadas = useMemo(() => {
-    if (!nfs || fatorNfsAjuste >= 1) return nfs;
-    return nfs.map((n) => ({ ...n, frete_estimado: Number(n.frete_estimado || 0) * fatorNfsAjuste }));
-  }, [nfs, fatorNfsAjuste]);
+    if (!itens) return null;
+    return snapshot?.resumo?.total ? snapshot.resumo : resumirProvisao(itens);
+  }, [itens, snapshot]);
 
   // Tracking carregado (vai no snapshot mesmo desligado) x tracking considerado (tela, laudo, e-mail, Excel).
   const resumoTrackingCarregado = useMemo(() => {
-    if (!nfsAjustadas) return null;
-    if (snapshot?.tracking_resumo && fatorNfsAjuste >= 1) return snapshot.tracking_resumo;
-    if (snapshot?.tracking_resumo) {
-      // Snapshot: ajusta os estimados no resumo salvo pelo mesmo fator.
-      const f = fatorNfsAjuste;
-      const aj = (o) => (o ? { ...o, estimado: (o.estimado || 0) * f } : o);
-      const tr = snapshot.tracking_resumo;
-      return {
-        ...tr,
-        total: { ...tr.total, pendente: aj(tr.total.pendente), SEM_CTE: aj(tr.total.SEM_CTE), CTE_FORA_BASE: aj(tr.total.CTE_FORA_BASE), NFSE: aj(tr.total.NFSE) },
-        porTransportadora: (tr.porTransportadora || []).map((t) => ({ ...t, pendente: aj(t.pendente) })),
-      };
-    }
-    return resumirTracking(nfsAjustadas, trackingCanceladas);
-  }, [nfsAjustadas, snapshot, trackingCanceladas, fatorNfsAjuste]);
-  const nfsPendentesCarregadas = useMemo(() => (nfsAjustadas || []).filter((n) => SITUACOES_PENDENTES.has(n.situacao)), [nfsAjustadas]);
-  const nfsNfseCarregadas = useMemo(() => (nfsAjustadas || []).filter((n) => n.situacao === 'NFSE'), [nfsAjustadas]);
+    if (!nfs) return null;
+    return snapshot?.tracking_resumo ? snapshot.tracking_resumo : resumirTracking(nfs, trackingCanceladas);
+  }, [nfs, snapshot, trackingCanceladas]);
+  const nfsPendentesCarregadas = useMemo(() => (nfs || []).filter((n) => SITUACOES_PENDENTES.has(n.situacao)), [nfs]);
+  const nfsNfseCarregadas = useMemo(() => (nfs || []).filter((n) => n.situacao === 'NFSE'), [nfs]);
   const resumoTracking = incluirTracking ? resumoTrackingCarregado : null;
   const nfsPendentes = incluirTracking ? nfsPendentesCarregadas : [];
   const nfsNfse = incluirTracking ? nfsNfseCarregadas : [];
 
-  const canalPorCte = useMemo(() => (nfs ? construirCanalPorCte(nfs) : new Map()), [nfs]); // usa nfs raw (nao ajustado) pois so precisa do canal
+  const porEmpresa = useMemo(() => (itens ? resumirPorEmpresa(itens.filter((c) => c.provisao), nfsPendentes, centrosAtivos) : []), [itens, nfsPendentes, centrosAtivos]);
 
-  const porEmpresa = useMemo(() => {
-    if (!itensAjustados) return [];
-    const enriched = enriquecerCanalCtes(itensAjustados.filter((c) => c.provisao), canalPorCte);
-    return resumirPorEmpresa(enriched, nfsPendentes, centrosAtivos, centrosCanal);
-  }, [itensAjustados, nfsPendentes, centrosAtivos, canalPorCte, centrosCanal]);
-
-  const porEmpresaInterco = useMemo(() => porEmpresa.filter((e) => e.grupo === 'intercompany'), [porEmpresa]);
-  const porEmpresaB2c = useMemo(() => porEmpresa.filter((e) => e.grupo === 'b2c_b2b'), [porEmpresa]);
-  // Canal com override do usuario (para display e export)
-  const canalComOverride = (e) => { const ov = canalOverrides[`${e.empresa}|${e.canal}`]; return ov !== undefined ? ov : e.canal; };
-  // Agrega B2C/B2B somente por canal; preserva CC e label de exibicao.
-  const porCanalB2c = useMemo(() => {
-    const mapa = new Map();
-    for (const e of porEmpresaB2c) {
-      const canal = canalComOverride(e);
-      if (!mapa.has(canal)) mapa.set(canal, { canal, label: resolverLabelCanal(canal), cc: e.cc || '', qtd: 0, valor: 0, qtd_nf: 0, estimado_nf: 0 });
-      const r = mapa.get(canal);
-      r.qtd += e.qtd; r.valor += e.valor; r.qtd_nf += e.qtd_nf; r.estimado_nf += e.estimado_nf;
-      if (!r.cc && e.cc) r.cc = e.cc;
-    }
-    return [...mapa.values()].sort((a, b) => b.valor - a.valor);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [porEmpresaB2c, canalOverrides]);
-
-  // Meta de lancamento: no calculo usa todos os CT-es; na provisao salva parte da meta guardada e refaz a
-  // conta na tela quando mudam meta/corte/janela (o que esta salvo no historico nao e' alterado).
-  const itensMetaSalva = useMemo(() => (snapshot ? reconstruirItensMeta(snapshot.resumo?.meta, itens || []) : null), [snapshot, itens]);
-  const metaSalvaTravada = Boolean(snapshot) && !itensMetaSalva;
+  // Meta de lancamento: no calculo usa todos os CT-es; na provisao salva usa a meta guardada no salvamento.
   const corteEfetivo = corteMeta || (calculadaPara ? ultimoDiaCompetencia(calculadaPara) : '');
   const metaLancamento = useMemo(() => {
     if (!itens || !calculadaPara) return null;
-    if (snapshot) {
-      return recalcularMetaSalva(snapshot.resumo?.meta || null, itensMetaSalva, {
-        corte: corteEfetivo, janela: janelaEntrada, meta: Number(metaPct) || 95,
-      });
-    }
+    if (snapshot) return snapshot.resumo?.meta || null;
     const m = calcularMetaLancamento(itens, calculadaPara, corteEfetivo, Number(metaPct) || 95);
     // Analise de entrada (picos + janela util): complementar, nao muda o resultado da meta.
     m.entrada = analisarEntradaCtes(itens, calculadaPara, corteEfetivo, janelaEntrada, Number(metaPct) || 95);
     return m;
-  }, [itens, itensMetaSalva, calculadaPara, snapshot, corteEfetivo, metaPct, janelaEntrada]);
+  }, [itens, calculadaPara, snapshot, corteEfetivo, metaPct, janelaEntrada]);
 
   // Ultimo snapshot da mesma competencia, para comparar com o recalculo.
   const ultimoSalvo = useMemo(() => (!snapshot && calculadaPara ? historico.find((h) => h.competencia === calculadaPara) : null), [historico, snapshot, calculadaPara]);
 
-  const itensEnriquecidos = useMemo(() => (itensAjustados ? enriquecerCanalCtes(itensAjustados, canalPorCte) : null), [itensAjustados, canalPorCte]);
-
-  const porCanal = useMemo(() => {
-    if (!itensEnriquecidos) return [];
-    const mapa = new Map();
-    for (const c of itensEnriquecidos) {
-      if (c.grupo_provisao !== 'b2c_b2b') continue;
-      const canal = c.canal || 'B2C';
-      if (!mapa.has(canal)) mapa.set(canal, { canal, geral: { qtd: 0, valor: 0 }, provisao: { qtd: 0, valor: 0 }, NAO_LANCADO: { qtd: 0, valor: 0 }, APOS_MES: { qtd: 0, valor: 0 } });
-      const g = mapa.get(canal);
-      const v = Number(c.valor_cte || 0);
-      g.geral.qtd += 1; g.geral.valor += v;
-      if (c.provisao) { g.provisao.qtd += 1; g.provisao.valor += v; }
-      if (c.situacao === 'NAO_LANCADO') { g.NAO_LANCADO.qtd += 1; g.NAO_LANCADO.valor += v; }
-      if (c.situacao === 'APOS_MES') { g.APOS_MES.qtd += 1; g.APOS_MES.valor += v; }
-    }
-    return [...mapa.values()].sort((a, b) => b.provisao.valor - a.provisao.valor);
-  }, [itensEnriquecidos]);
-
   const lista = useMemo(() => {
-    if (!itensEnriquecidos) return [];
-    return itensEnriquecidos
+    if (!itens) return [];
+    return itens
       .filter((c) => (filtro === 'PROVISAO' ? c.provisao : filtro === 'TODOS' ? true : c.situacao === filtro))
       .filter((c) => !transportadora || (c.transportadora || '(sem nome)') === transportadora)
-      .filter((c) => !filtroCanal || c.canal === filtroCanal)
       .sort((a, b) => String(a.data_emissao).localeCompare(String(b.data_emissao)));
-  }, [itensEnriquecidos, filtro, transportadora, filtroCanal]);
+  }, [itens, filtro, transportadora]);
 
   const listaNf = useMemo(() => {
     if (!nfs) return [];
@@ -555,20 +409,13 @@ export default function ProvisaoCtesPainel() {
       ],
       totais: ['PROVISÃO (após o mês + não lançado)', t.provisao.qtd, pctDe(t.provisao.qtd, t.geral.qtd), t.provisao.valor],
     }];
-    const colsInterco = [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' }];
-    const intercoLinhas = porEmpresaInterco.map((e) => [e.empresa, e.cc || 'sem CC', e.qtd, e.valor]);
+    const empLinhas = porEmpresa.map((e) => [e.empresa, e.cc || 'sem CC', e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
     blocos.push({
-      titulo: 'Provisão Intercompany / Lotação — por empresa / CC',
-      colunas: colsInterco, linhas: intercoLinhas,
-      totais: ['Total Geral', '', somaCol(intercoLinhas, 2), somaCol(intercoLinhas, 3)],
-    });
-    const colsB2c = [{ titulo: 'Canal', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
-      ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])];
-    const empLinhas = porCanalB2c.map((e) => [e.canal, e.qtd, e.valor, ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : [])]);
-    blocos.push({
-      titulo: 'Provisão B2C / B2B — por canal',
-      colunas: colsB2c, linhas: empLinhas,
-      totais: ['Total Geral', somaCol(empLinhas, 1), somaCol(empLinhas, 2), ...(comTracking ? [somaCol(empLinhas, 3), somaCol(empLinhas, 4), somaCol(empLinhas, 5)] : [])],
+      titulo: 'Provisão por empresa / centro de custo',
+      colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'CT-es', tipo: 'inteiro' }, { titulo: 'Valor CTE', tipo: 'moeda' },
+        ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado NFs', largura: 20, tipo: 'moeda' }, { titulo: 'Total a provisionar', largura: 20, tipo: 'moeda' }] : [])],
+      linhas: empLinhas,
+      totais: ['Total Geral', '', somaCol(empLinhas, 2), somaCol(empLinhas, 3), ...(comTracking ? [somaCol(empLinhas, 4), somaCol(empLinhas, 5), somaCol(empLinhas, 6)] : [])],
     });
     if (comTracking) {
       const tt = resumoTracking.total;
@@ -594,7 +441,7 @@ export default function ProvisaoCtesPainel() {
     const colsTransp = [{ titulo: 'Transportadora', largura: 44 }, { titulo: 'Emitidos', tipo: 'inteiro', largura: 11 }, { titulo: 'Valor emitido', tipo: 'moeda', largura: 18 },
       { titulo: 'Lançado no mês', tipo: 'inteiro', largura: 12 }, { titulo: 'Após o mês', tipo: 'inteiro', largura: 11 },
       { titulo: 'Não lançado', tipo: 'inteiro', largura: 11 }, { titulo: 'CT-es provisão', tipo: 'inteiro', largura: 12 }, { titulo: 'Valor provisão', tipo: 'moeda', largura: 18 }];
-    const provisao = (itensAjustados || itens || []).filter((c) => c.provisao);
+    const provisao = itens.filter((c) => c.provisao);
     const linhasNfPend = linhasNf(nfsPendentes, centrosAtivos);
     const abas = [
       {
@@ -609,24 +456,6 @@ export default function ProvisaoCtesPainel() {
         blocos,
       },
       { nome: 'Por transportadora', colunas: colsTransp, linhas: transpLinhas, totais: linhaTotal(colsTransp, Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [i, somaCol(transpLinhas, i)]))) },
-      (() => {
-        const colsEmp = [
-          { titulo: 'Empresa', tipo: 'centro', largura: 10 },
-          { titulo: 'Canal', largura: 22 },
-          { titulo: 'Centro de custo', largura: 18 },
-          { titulo: 'CT-es provisão', tipo: 'inteiro', largura: 14 },
-          { titulo: 'Valor CT-e', tipo: 'moeda', largura: 18 },
-          ...(comTracking ? [{ titulo: 'NFs sem CT-e', tipo: 'inteiro', largura: 14 }, { titulo: 'Frete estimado NFs', tipo: 'moeda', largura: 20 }, { titulo: 'Total a provisionar', tipo: 'moeda', largura: 20 }] : []),
-        ];
-        const linhasEmp = porEmpresaB2c.map((e) => [
-          e.empresa || '(sem empresa)',
-          resolverLabelCanal(canalComOverride(e)),
-          e.cc || '',
-          e.qtd, e.valor,
-          ...(comTracking ? [e.qtd_nf, e.estimado_nf, e.valor + e.estimado_nf] : []),
-        ]);
-        return { nome: 'B2C por empresa', colunas: colsEmp, linhas: linhasEmp, totais: linhaTotal(colsEmp, { 3: somaCol(linhasEmp, 3), 4: somaCol(linhasEmp, 4), ...(comTracking ? { 5: somaCol(linhasEmp, 5), 6: somaCol(linhasEmp, 6), 7: somaCol(linhasEmp, 7) } : {}) }) };
-      })(),
       { nome: 'CT-es da provisão', colunas: COLS_CTE, linhas: linhasCte(provisao, centrosAtivos), totais: linhaTotal(COLS_CTE, { 2: `${num(provisao.length)} CT-es`, 7: t.provisao.valor }) },
     ];
     if (nfsPendentes.length) {
@@ -656,17 +485,11 @@ export default function ProvisaoCtesPainel() {
     geradoEm: new Date().toLocaleString('pt-BR'),
     origem: snapshot ? `provisão salva em ${dataHoraBr(snapshot.criado_em)}${snapshot.descricao ? ` (${snapshot.descricao})` : ''}` : 'cálculo com os dados de hoje',
     total: resumo.total,
-    porEmpresaInterco,
-    porEmpresaB2c: porCanalB2c,
+    porEmpresa,
     porTransportadora: resumo.porTransportadora,
     tracking: resumoTracking,
     foraTomador,
     gruposCp: textoCp(),
-    semImpostos,
-    modoImpostos: semImpostos ? modoImpostos : undefined,
-    pisPct: semImpostos && modoImpostos === 'matriz' ? pisPct : undefined,
-    cofinsPct: semImpostos && modoImpostos === 'matriz' ? cofinsPct : undefined,
-    deducaoFixaPct: semImpostos && modoImpostos === 'fixo' ? deducaoFixaPct : undefined,
   });
 
   const baixar = (conteudo, nome, tipo) => {
@@ -675,38 +498,6 @@ export default function ProvisaoCtesPainel() {
     a.href = url; a.download = nome;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
-  };
-
-  const importarCanaisRef = useRef(null);
-
-  const exportarCanaisOverrides = async () => {
-    const linhas = porEmpresaB2c.map((e) => [e.empresa, e.canal, canalComOverride(e)]);
-    await exportarExcelMultiAbas({
-      nomeArquivo: `canais-provisao-${calculadaPara || 'edicao'}.xlsx`,
-      abas: [{ titulo: 'Canais', colunas: [{ titulo: 'Empresa', tipo: 'texto' }, { titulo: 'Canal original', tipo: 'texto' }, { titulo: 'Canal (usar)', tipo: 'texto' }], linhas }],
-    });
-  };
-
-  const importarCanaisOverrides = async (file) => {
-    if (!file) return;
-    try {
-      const { default: XS } = await import('xlsx-js-style');
-      const buf = await file.arrayBuffer();
-      const wb = XS.read(buf, { type: 'array' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rows = XS.utils.sheet_to_json(ws, { header: 1, defval: '' });
-      const novo = { ...canalOverrides };
-      for (let i = 1; i < rows.length; i++) {
-        const [empresa, canalOriginal, canalUsar] = rows[i];
-        if (empresa && canalOriginal !== undefined && canalUsar !== undefined) {
-          novo[`${String(empresa).trim()}|${String(canalOriginal).trim()}`] = String(canalUsar).trim();
-        }
-      }
-      setCanalOverrides(novo);
-      guardarCanalOverrides(novo);
-    } catch (e) {
-      setErro(`Erro ao importar canais: ${e.message}`);
-    }
   };
 
   const baixarLaudoHtml = () => {
@@ -747,7 +538,7 @@ export default function ProvisaoCtesPainel() {
     if (!resumoTracking) return;
     const tt = resumoTracking.total;
     const transp = resumoTracking.porTransportadora.map((x) => [x.nome, x.geral.qtd, x.COM_CTE.qtd, x.SEM_CTE.qtd, x.CTE_FORA_BASE.qtd, pctDe(x.pendente.qtd, x.geral.qtd), x.pendente.valor_nf, Number(((x.pct_frete || 0) * 100).toFixed(2)), x.pendente.estimado]);
-    const emp = porEmpresa.filter((e) => e.qtd_nf).map((e) => [e.empresa, canalComOverride(e), e.cc || 'sem CC', e.qtd_nf, e.estimado_nf]);
+    const emp = porEmpresa.filter((e) => e.qtd_nf).map((e) => [e.empresa, e.cc || 'sem CC', e.qtd_nf, e.estimado_nf]);
     const blocos = [{
       titulo: 'Indicadores',
       colunas: [{ titulo: 'Indicador', largura: 52 }, { titulo: 'NFs', tipo: 'inteiro', largura: 12 }, { titulo: '% das NFs', tipo: 'percentual', largura: 12 }, { titulo: 'Valor NF', tipo: 'moeda', largura: 20 }, { titulo: 'Frete estimado', tipo: 'moeda', largura: 18 }],
@@ -765,7 +556,7 @@ export default function ProvisaoCtesPainel() {
       totais: ['TOTAL A VERIFICAR / PROVISIONAR', tt.pendente.qtd, pctDe(tt.pendente.qtd, tt.geral.qtd), tt.pendente.valor_nf, tt.pendente.estimado],
     }];
     if (emp.length) {
-      blocos.push({ titulo: 'Por empresa / canal / centro de custo', colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'Canal', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado', tipo: 'moeda' }], linhas: emp, totais: ['Total Geral', '', '', somaCol(emp, 3), somaCol(emp, 4)] });
+      blocos.push({ titulo: 'Por empresa / centro de custo', colunas: [{ titulo: 'Empresa', tipo: 'centro' }, { titulo: 'CC', tipo: 'centro' }, { titulo: 'NFs sem CT-e', tipo: 'inteiro' }, { titulo: 'Frete estimado', tipo: 'moeda' }], linhas: emp, totais: ['Total Geral', '', somaCol(emp, 2), somaCol(emp, 3)] });
     }
     blocos.push({
       titulo: 'Top 15 transportadoras com NFs pendentes',
@@ -842,33 +633,6 @@ export default function ProvisaoCtesPainel() {
             <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
               <input type="checkbox" checked={incluirTracking} disabled={Boolean(progresso)} onChange={(e) => alternarTracking(e.target.checked)} /> Considerar tracking no resultado (NFs sem CT-e)
             </label>
-            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
-              <input type="checkbox" checked={semImpostos} onChange={(e) => setSemImpostos(e.target.checked)} /> Sem impostos
-            </label>
-            {semImpostos && (
-              <select value={modoImpostos} style={{ fontSize: 13, padding: '2px 6px' }} onChange={(e) => setModoImpostos(e.target.value)}>
-                <option value="matriz">Matriz ICMS + PIS/COFINS</option>
-                <option value="fixo">Dedução fixa %</option>
-              </select>
-            )}
-            {semImpostos && modoImpostos === 'matriz' && (
-              <>
-                <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
-                  PIS&nbsp;%
-                  <input type="number" min="0" max="100" step="0.01" value={pisPct} style={{ width: 70 }} onChange={(e) => setPisPct(e.target.value)} />
-                </label>
-                <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
-                  COFINS&nbsp;%
-                  <input type="number" min="0" max="100" step="0.01" value={cofinsPct} style={{ width: 70 }} onChange={(e) => setCofinsPct(e.target.value)} />
-                </label>
-              </>
-            )}
-            {semImpostos && modoImpostos === 'fixo' && (
-              <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
-                Dedução&nbsp;%
-                <input type="number" min="0" max="100" step="0.1" value={deducaoFixaPct} style={{ width: 70 }} onChange={(e) => setDeducaoFixaPct(e.target.value)} />
-              </label>
-            )}
             {itens && !snapshot && <button type="button" className="btn-secondary" disabled={Boolean(progresso)} onClick={salvar}>Salvar provisão (histórico)</button>}
             {itens && <button type="button" className="btn-secondary" onClick={exportar}>Exportar (Excel)</button>}
             {resumoTracking && <button type="button" className="btn-secondary" onClick={exportarLaudoTracking}>Laudo tracking (Excel)</button>}
@@ -885,7 +649,7 @@ export default function ProvisaoCtesPainel() {
                   <label key={k} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input
                       type="checkbox" checked={Boolean(flagsCp[k])} disabled={Boolean(progresso)}
-                      onChange={(e) => { const v = e.target.checked; setFlagsCp((f) => ({ ...f, [k]: v })); setTransportadora(''); setFiltroCanal(''); setVisiveis(PAGINA); setVisiveisNf(PAGINA); }}
+                      onChange={(e) => { const v = e.target.checked; setFlagsCp((f) => ({ ...f, [k]: v })); setTransportadora(''); setVisiveis(PAGINA); setVisiveisNf(PAGINA); }}
                     />
                     <span>
                       {g.flag}
@@ -919,10 +683,10 @@ export default function ProvisaoCtesPainel() {
               <summary style={{ cursor: 'pointer', fontWeight: 700, fontSize: 13 }}>Meta de lançamento (laudo separado)</summary>
               <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap', marginTop: 8 }}>
                 <label className="field" style={{ width: 110 }}>Meta (%)
-                  <input type="number" min="0" max="100" step="0.5" value={metaPct} disabled={metaSalvaTravada} onChange={(e) => setMetaPct(e.target.value)} />
+                  <input type="number" min="0" max="100" step="0.5" value={metaPct} disabled={Boolean(snapshot)} onChange={(e) => setMetaPct(e.target.value)} />
                 </label>
                 <label className="field" style={{ width: 170 }}>Corte (CT-es na base até)
-                  <input type="date" value={corteEfetivo} disabled={metaSalvaTravada} onChange={(e) => setCorteMeta(e.target.value)} />
+                  <input type="date" value={corteEfetivo} disabled={Boolean(snapshot)} onChange={(e) => setCorteMeta(e.target.value)} />
                 </label>
                 <button type="button" className="btn-secondary" disabled={!metaLancamento} onClick={baixarLaudoMeta}>Laudo meta (HTML)</button>
                 {metaLancamento && (
@@ -931,17 +695,10 @@ export default function ProvisaoCtesPainel() {
                     {' '}· bruto {metaLancamento.pctBruto.toFixed(1)}% · {num(metaLancamento.chegaramDepois.qtd)} CT-es chegaram depois do corte
                   </span>
                 )}
-                {snapshot && metaLancamento && (
-                  <span style={{ fontSize: 12, color: '#64748b' }}>
-                    {metaSalvaTravada
-                      ? 'Esta provisão salva não tem o detalhe por dia: use “Gerar novamente” para mudar meta, corte e janela.'
-                      : 'Provisão salva: mudar aqui só refaz a conta na tela e no laudo; o salvo no histórico não muda.'}
-                  </span>
-                )}
                 {snapshot && !metaLancamento && <span style={{ fontSize: 12, color: '#64748b' }}>Provisão salva antes da meta existir: use “Gerar novamente” para calcular.</span>}
               </div>
               {metaLancamento && (
-                <EntradaCtesPainel entrada={metaLancamento.entrada} janela={janelaEntrada} setJanela={setJanelaEntrada} bloqueado={metaSalvaTravada} />
+                <EntradaCtesPainel entrada={metaLancamento.entrada} janela={janelaEntrada} setJanela={setJanelaEntrada} bloqueado={Boolean(snapshot)} />
               )}
             </details>
           )}
@@ -1019,62 +776,25 @@ export default function ProvisaoCtesPainel() {
                 ))}
               </div>
 
-              {porEmpresaInterco.length > 0 && (
-                <>
-                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Intercompany / Lotação</div>
-                  <div className="sim-analise-tabela-wrap" style={{ maxHeight: 200, overflow: 'auto', marginBottom: 12 }}>
-                    <table className="sim-analise-tabela">
-                      <thead><tr><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th></tr></thead>
-                      <tbody>
-                        {porEmpresaInterco.map((e) => (
-                          <tr key={`${e.empresa}|${e.canal}`}>
-                            <td><strong>{e.empresa}</strong></td>
-                            <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
-                            <td>{num(e.qtd)}</td>
-                            <td><strong>{dinheiro(e.valor)}</strong></td>
-                          </tr>
-                        ))}
-                        <tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
-                          <td>Total</td><td />
-                          <td>{num(porEmpresaInterco.reduce((a, e) => a + e.qtd, 0))}</td>
-                          <td>{dinheiro(porEmpresaInterco.reduce((a, e) => a + e.valor, 0))}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-              {semImpostos && (
-                <div className="hint-box compact" style={{ marginBottom: 8, background: '#fef9c3', border: '1px solid #fde047', color: '#713f12' }}>
-                  {modoImpostos === 'fixo'
-                    ? `Valores com dedução fixa de ${deducaoFixaPct}% sobre cada CT-e.`
-                    : `Valores sem impostos: ICMS pela matriz UF origem × UF destino + PIS ${pisPct}% + COFINS ${cofinsPct}%. CT-es sem par na matriz ICMS usam apenas PIS e COFINS.`}
-                </div>
-              )}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, flexWrap: 'wrap' }}>
-                <div style={{ fontWeight: 700, fontSize: 13 }}>B2C / B2B — por canal</div>
-                <button type="button" className="btn-secondary" style={{ padding: '2px 8px', fontSize: 12 }} onClick={exportarCanaisOverrides}>Exportar canais</button>
-                <button type="button" className="btn-secondary" style={{ padding: '2px 8px', fontSize: 12 }} onClick={() => importarCanaisRef.current?.click()}>Importar canais</button>
-                <input ref={importarCanaisRef} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(ev) => { importarCanaisOverrides(ev.target.files?.[0]); ev.target.value = ''; }} />
-              </div>
-              <div className="sim-analise-tabela-wrap" style={{ marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Provisão por empresa / centro de custo</div>
+              <div className="sim-analise-tabela-wrap" style={{ maxHeight: 260, overflow: 'auto', marginBottom: 12 }}>
                 <table className="sim-analise-tabela">
-                  <thead><tr><th>Canal</th>{porCanalB2c.some((e) => e.cc) && <th>Centro de custo</th>}<th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
+                  <thead><tr><th>Empresa</th><th>CC</th><th>CT-es provisão</th><th>Valor CTE</th>{resumoTracking && <><th>NFs sem CT-e</th><th>Frete estimado NFs</th></>}</tr></thead>
                   <tbody>
-                    {porCanalB2c.map((e) => (
-                      <tr key={e.canal}>
-                        <td><strong>{e.label || e.canal}</strong></td>
-                        {porCanalB2c.some((x) => x.cc) && <td style={{ color: e.cc ? undefined : '#b91c1c', fontSize: 12 }}>{e.cc || 'sem CC'}</td>}
+                    {porEmpresa.map((e) => (
+                      <tr key={e.empresa}>
+                        <td><strong>{e.empresa}</strong></td>
+                        <td style={{ color: e.cc ? undefined : '#b91c1c' }}>{e.cc || 'sem CC'}</td>
                         <td>{num(e.qtd)}</td>
                         <td><strong>{dinheiro(e.valor)}</strong></td>
                         {resumoTracking && <><td>{num(e.qtd_nf)}</td><td>{dinheiro(e.estimado_nf)}</td></>}
                       </tr>
                     ))}
                     <tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
-                      <td>Total</td>
-                      <td>{num(porCanalB2c.reduce((a, e) => a + e.qtd, 0))}</td>
-                      <td>{dinheiro(porCanalB2c.reduce((a, e) => a + e.valor, 0))}</td>
-                      {resumoTracking && <><td>{num(porCanalB2c.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porCanalB2c.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
+                      <td>Total Geral</td><td />
+                      <td>{num(porEmpresa.reduce((a, e) => a + e.qtd, 0))}</td>
+                      <td>{dinheiro(porEmpresa.reduce((a, e) => a + e.valor, 0))}</td>
+                      {resumoTracking && <><td>{num(porEmpresa.reduce((a, e) => a + e.qtd_nf, 0))}</td><td>{dinheiro(porEmpresa.reduce((a, e) => a + e.estimado_nf, 0))}</td></>}
                     </tr>
                   </tbody>
                 </table>
@@ -1101,33 +821,8 @@ export default function ProvisaoCtesPainel() {
                 </table>
               </div>
 
-              {porCanal.length > 1 && (
-                <>
-                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Por sub-canal B2C (clique para filtrar os CT-es)</div>
-                  <div className="sim-analise-tabela-wrap" style={{ maxHeight: 220, overflow: 'auto', marginBottom: 12 }}>
-                    <table className="sim-analise-tabela">
-                      <thead>
-                        <tr><th>Sub-canal</th><th>Emitidos</th><th>Após o mês</th><th>Não lançado</th><th>Provisão (qtd)</th><th>Provisão (valor)</th></tr>
-                      </thead>
-                      <tbody>
-                        {porCanal.map((g) => (
-                          <tr key={g.canal} style={filtroCanal === g.canal ? { background: '#fefce8' } : undefined}>
-                            <td><button type="button" className="btn-secondary" style={{ padding: '2px 8px' }} onClick={() => { setFiltroCanal(filtroCanal === g.canal ? '' : g.canal); setVisiveis(PAGINA); }}>{g.canal}</button></td>
-                            <td>{num(g.geral.qtd)}</td>
-                            <td style={{ color: g.APOS_MES.qtd ? '#c2410c' : undefined }}>{num(g.APOS_MES.qtd)}</td>
-                            <td style={{ color: g.NAO_LANCADO.qtd ? '#b91c1c' : undefined, fontWeight: g.NAO_LANCADO.qtd ? 700 : 400 }}>{num(g.NAO_LANCADO.qtd)}</td>
-                            <td>{num(g.provisao.qtd)}</td>
-                            <td><strong>{dinheiro(g.provisao.valor)}</strong></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>
-                {num(lista.length)} CT-e(s) · {dinheiro(valorLista)}{transportadora ? ` · ${transportadora}` : ''}{filtroCanal ? ` · ${filtroCanal}` : ''}
+                {num(lista.length)} CT-e(s) · {dinheiro(valorLista)}{transportadora ? ` · ${transportadora}` : ''}
               </div>
               <div className="sim-analise-tabela-wrap" style={{ maxHeight: 420, overflow: 'auto' }}>
                 <table className="sim-analise-tabela">

@@ -37,14 +37,22 @@ export function validarNotaPortal(dados = {}, { raizes = new Set(), filiais = ne
   }
   const numero = numeroDaNota(dados);
   const candidatas = linhasNfse.filter((l) => semZeros(l.numero_cte) === numero);
-  if (!candidatas.length) return { ok: false, motivo: `A NFS-e ${numero || '(sem número)'} não consta nesta fatura.` };
-  const bate = (v) => candidatas.find((l) => Math.abs(Number(l.valor_frete || 0) - Number(v || 0)) <= TOLERANCIA_VALOR_NFSE);
-  const linha = bate(dados.valor) || bate(dados.valorLiquido);
-  if (!linha) {
-    const fmt = (v) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
-    return { ok: false, motivo: `O valor da nota (${fmt(dados.valor)}) não bate com o da fatura (${fmt(candidatas[0].valor_frete)}).` };
+  const bate = (pool, v) => pool.filter((l) => Math.abs(Number(l.valor_frete || 0) - Number(v || 0)) <= TOLERANCIA_VALOR_NFSE);
+  if (candidatas.length) {
+    const porValor = bate(candidatas, dados.valor).concat(bate(candidatas, dados.valorLiquido));
+    const linha = porValor[0];
+    if (!linha) {
+      const fmt = (v) => `R$ ${Number(v || 0).toFixed(2).replace('.', ',')}`;
+      return { ok: false, motivo: `O valor da nota (${fmt(dados.valor)}) não bate com o da fatura (${fmt(candidatas[0].valor_frete)}).` };
+    }
+    return { ok: true, linha };
   }
-  return { ok: true, linha };
+  // Número não consta na fatura (pode ser erro de importação do DocCob): aceita se o valor casar com exatamente uma linha.
+  const porValor = bate(linhasNfse, dados.valor).concat(bate(linhasNfse, dados.valorLiquido));
+  const unicas = [...new Map(porValor.map((l) => [l.numero_cte, l])).values()];
+  if (unicas.length === 1) return { ok: true, linha: unicas[0] };
+  if (unicas.length > 1) return { ok: false, motivo: `A NFS-e ${numero || '(sem número)'} não consta nesta fatura e o valor bate com mais de uma linha — informe ao financeiro.` };
+  return { ok: false, motivo: `A NFS-e ${numero || '(sem número)'} não consta nesta fatura e o valor não bate com nenhuma linha.` };
 }
 
 /**

@@ -19,32 +19,12 @@ function tabela(colunas, linhas, total = null) {
   return `<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;border:1px solid #e2e8f0;margin:6px 0 4px">${`<tr>${th}</tr>`}${tr}${tt}</table>`;
 }
 
-// Intercompany/Lotacao: so empresa e CC, sem canal.
-function tabelaEmpresasInterco(porEmpresa, comTracking) {
+function tabelaEmpresas(porEmpresa, comTracking) {
   const cols = [{ t: 'Empresa' }, { t: 'Centro de custo' }, { t: 'CT-es', dir: 1 }, { t: 'Valor CT-e', dir: 1 }, ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : [])];
   const linhas = porEmpresa.map((e) => [`<b>${esc(e.empresa)}</b>`, e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>', int(e.qtd), brl(e.valor),
     ...(comTracking ? [int(e.qtd_nf), brl(e.estimado_nf), `<b>${brl(e.valor + e.estimado_nf)}</b>`] : [])]);
   const s = porEmpresa.reduce((a, e) => ({ q: a.q + e.qtd, v: a.v + e.valor, qn: a.qn + e.qtd_nf, en: a.en + e.estimado_nf }), { q: 0, v: 0, qn: 0, en: 0 });
   return tabela(cols, linhas, ['Total Geral', '', int(s.q), brl(s.v), ...(comTracking ? [int(s.qn), brl(s.en), brl(s.v + s.en)] : [])]);
-}
-
-// B2C/B2B: canal + CC (quando disponivel) + valores.
-function tabelaEmpresasB2c(porCanal, comTracking) {
-  const temCc = porCanal.some((e) => e.cc);
-  const cols = [
-    { t: 'Canal' },
-    ...(temCc ? [{ t: 'Centro de custo' }] : []),
-    { t: 'CT-es', dir: 1 }, { t: 'Valor CT-e', dir: 1 },
-    ...(comTracking ? [{ t: 'NFs sem CT-e', dir: 1 }, { t: 'Frete estimado NFs', dir: 1 }, { t: 'Total a provisionar', dir: 1 }] : []),
-  ];
-  const linhas = porCanal.map((e) => [
-    esc(e.label || e.canal || ''),
-    ...(temCc ? [e.cc ? esc(e.cc) : '<span style="color:#b91c1c">sem CC</span>'] : []),
-    int(e.qtd), brl(e.valor),
-    ...(comTracking ? [int(e.qtd_nf), brl(e.estimado_nf), `<b>${brl(e.valor + e.estimado_nf)}</b>`] : []),
-  ]);
-  const s = porCanal.reduce((a, e) => ({ q: a.q + e.qtd, v: a.v + e.valor, qn: a.qn + (e.qtd_nf || 0), en: a.en + (e.estimado_nf || 0) }), { q: 0, v: 0, qn: 0, en: 0 });
-  return tabela(cols, linhas, ['Total Geral', ...(temCc ? [''] : []), int(s.q), brl(s.v), ...(comTracking ? [int(s.qn), brl(s.en), brl(s.v + s.en)] : [])]);
 }
 
 function totaisGerais(d) {
@@ -54,7 +34,7 @@ function totaisGerais(d) {
 }
 
 /**
- * d: { competencia, geradoEm, origem, total, porEmpresaInterco, porEmpresaB2c, porTransportadora, tracking, foraTomador }
+ * d: { competencia, geradoEm, origem, total, porEmpresa, porTransportadora, tracking, foraTomador }
  */
 export function gerarLaudoProvisaoHtml(d) {
   const t = d.total;
@@ -90,7 +70,6 @@ export function gerarLaudoProvisaoHtml(d) {
         lin('Cliente retira (sem frete, informativo)', tt.RETIRA || z, false),
         lin('CT-e emitido após o mês (competência seguinte, informativo)', tt.CTE_MES_SEGUINTE || z, false),
         lin('Transportadora não cadastrada no SAP (informativo)', tt.SEM_TRANSPORTADORA || z, false),
-        lin('Mercado Livre sem CT-e (informativo, fora da provisão)', tt.MERCADO_LIVRE || z, false),
       ], ['A PROVISIONAR (sem CT-e + fora da base)', int(tt.pendente.qtd), pct(tt.pendente.qtd, tt.geral.qtd), brl(tt.pendente.valor_nf), brl(tt.pendente.estimado)])}
       <h3>Transportadoras com mais NFs pendentes</h3>
       ${tabela([{ t: 'Transportadora (tracking)' }, { t: 'NFs', dir: 1 }, { t: 'Pendentes', dir: 1 }, { t: '% pendente', dir: 1 }, { t: 'Frete estimado', dir: 1 }],
@@ -101,9 +80,8 @@ export function gerarLaudoProvisaoHtml(d) {
       <p class="nota">EBAZAR, CP Comercial, CPS LOG e tomadores fora do grupo (só entram CPX, ITR, GP Pneus, GRIP e Cantu) ou sem tomador.</p>
       ${tabela([{ t: 'Tomador' }, { t: 'CT-es', dir: 1 }, { t: 'Valor', dir: 1 }], d.foraTomador.porTomador.slice(0, 15).map((x) => [esc(x.nome), int(x.qtd), brl(x.valor)]), ['Total', int(d.foraTomador.qtd), brl(d.foraTomador.valor)])}` : '';
 
-  const tituloIcms = d.semImpostos ? ' — sem impostos' : '';
   return `<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><title>Laudo de provisão de fretes${tituloIcms} — ${esc(competenciaBr(d.competencia))}</title>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Laudo de provisão de fretes — ${esc(competenciaBr(d.competencia))}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body{margin:0;background:#f1f5f9;font-family:Segoe UI,Arial,sans-serif;color:#0f172a}
@@ -124,7 +102,7 @@ export function gerarLaudoProvisaoHtml(d) {
 </style></head>
 <body><div class="pagina">
   <div class="topo">
-    <h1>Laudo de provisão de fretes (CT-e)${d.semImpostos ? ' <span style="font-size:16px;background:rgba(255,255,255,.2);border-radius:6px;padding:2px 10px">sem impostos</span>' : ''}</h1>
+    <h1>Laudo de provisão de fretes (CT-e)</h1>
     <p>Competência ${esc(mesExtenso(d.competencia))} · gerado em ${esc(d.geradoEm)}${d.origem ? ` · ${esc(d.origem)}` : ''}</p>
   </div>
   <div class="conteudo">
@@ -136,8 +114,8 @@ export function gerarLaudoProvisaoHtml(d) {
     </div>
     <div class="cards"><div class="card destaque"><div class="rot">TOTAL A PROVISIONAR${d.tracking ? ' (CT-es + estimado das NFs sem CT-e)' : ''}</div><div class="val" style="color:#5b21b6">${brl(g.total)}</div></div></div>
 
-    ${(d.porEmpresaInterco || []).length ? `<h2>Intercompany / Lotação — por empresa / CC</h2>${tabelaEmpresasInterco(d.porEmpresaInterco, false)}` : ''}
-    ${(d.porEmpresaB2c || []).length ? `<h2>B2C / B2B — por canal / empresa / CC</h2>${tabelaEmpresasB2c(d.porEmpresaB2c, Boolean(d.tracking))}` : ''}
+    <h2>Provisão por empresa / centro de custo</h2>
+    ${tabelaEmpresas(d.porEmpresa || [], Boolean(d.tracking))}
 
     <h2>Situação dos CT-es emitidos</h2>
     ${situacoes}
@@ -151,10 +129,10 @@ export function gerarLaudoProvisaoHtml(d) {
     <div class="criterios">
       • Competência = data de emissão do CT-e.<br>
       • Lançado = CT-e com partida própria no SAP (CNPJ do emitente + número + série). Data de lançamento até o fim do mês = lançado no mês.<br>
-      • Provisão = CT-es lançados depois do mês + CT-es não lançados, pelo valor do CT-e.${d.semImpostos ? (d.modoImpostos === 'fixo' ? ` <b>Valores com dedução fixa de ${Number(d.deducaoFixaPct || 21.5).toFixed(1)}% sobre cada CT-e.</b>` : ` <b>Valores sem impostos: ICMS pela matriz UF origem × UF destino + PIS ${Number(d.pisPct || 1.65).toFixed(2)}% + COFINS ${Number(d.cofinsPct || 7.6).toFixed(2)}%.</b>`) : ''}<br>
+      • Provisão = CT-es lançados depois do mês + CT-es não lançados, pelo valor do CT-e.<br>
       • Só CT-es com tomador do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fica fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}<br>
       • Empresa pelo CNPJ do tomador, pela empresa do lançamento SAP, pelo nome do tomador ou pela filial emitente da NF; centro de custo conforme a empresa.<br>
-      ${d.tracking ? '• Tracking: NF sem CT-e = sem chave de CT-e e não achada pela chave da NF na base; NFS-e, Mercado Livre, cliente retira (Tipo NF = Retira), NF ainda não expedida (PEC/PGC/NFE/ESP/SEP), CT-e do mês seguinte e “transportadora não cadastrada no SAP” ficam fora do total.<br>' : ''}
+      ${d.tracking ? '• Tracking: NF sem CT-e = sem chave de CT-e e não achada pela chave da NF na base; NFS-e, cliente retira (Tipo NF = Retira), NF ainda não expedida (PEC/PGC/NFE/ESP/SEP), CT-e do mês seguinte e “transportadora não cadastrada no SAP” ficam fora do total.<br>' : ''}
     </div>
     <div class="rodape">Central de Fretes · Auditoria de Fretes</div>
   </div>
@@ -176,8 +154,8 @@ export function corpoEmailProvisao(d) {
     ${d.tracking ? linhaKpi('NFs do tracking sem CT-e (frete estimado)', `${int(d.tracking.total.pendente.qtd)} · ${brl(g.estimado)}`, '#b91c1c') : ''}
     <tr><td style="padding:8px 12px;font-size:14px;font-weight:700;background:#ede9fe">Total a provisionar</td><td style="padding:8px 12px;font-size:15px;font-weight:800;color:#5b21b6;text-align:right;background:#ede9fe">${brl(g.total)}</td></tr>
   </table>
-  ${(d.porEmpresaInterco || []).length ? `<p style="font-size:14px;margin:16px 0 4px"><b>Intercompany / Lotação</b></p>${tabelaEmpresasInterco(d.porEmpresaInterco, false)}` : ''}
-  ${(d.porEmpresaB2c || []).length ? `<p style="font-size:14px;margin:16px 0 4px"><b>B2C / B2B — por canal</b></p>${tabelaEmpresasB2c(d.porEmpresaB2c, Boolean(d.tracking))}` : ''}
+  <p style="font-size:14px;margin:16px 0 4px"><b>Por empresa / centro de custo</b></p>
+  ${tabelaEmpresas(d.porEmpresa || [], Boolean(d.tracking))}
   <p style="font-size:12px;color:#64748b;margin-top:10px">Competência = emissão do CT-e. Lançado = partida própria no SAP. Só tomadores do grupo (CPX, ITR, GP Pneus, GRIP, Cantu); EBAZAR fora.${d.gruposCp ? ` ${esc(d.gruposCp)}.` : ''}</p>
   <p style="font-size:14px;margin-top:18px">Atenciosamente,<br>Auditoria de Fretes</p>
 </div>`;
