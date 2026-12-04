@@ -43,7 +43,7 @@ export const MODULOS_SISTEMA = [
   { chave: 'gestao-auditoria-fretes', label: 'Gestao da Auditoria', grupo: 'Auditoria' },
   { chave: 'financeiro-auditoria', label: 'Central Financeira', grupo: 'Financeiro' },
   { chave: 'prazo-pagamento', label: 'Prazo de Pagamento', grupo: 'Financeiro' },
-  { chave: 'metas', label: 'Metas operacionais', grupo: 'Auditoria' },
+  { chave: 'metas', label: 'Metas operacionais', grupo: 'Metas' },
   { chave: 'tratativas', label: 'Tratativas', grupo: 'Auditoria' },
   { chave: 'importar-descontos-obtidos', label: 'Importar Descontos Obtidos', grupo: 'Financeiro' },
   { chave: 'painel-descontos-obtidos', label: 'Central de Controle (produtividade e descontos)', grupo: 'Financeiro' },
