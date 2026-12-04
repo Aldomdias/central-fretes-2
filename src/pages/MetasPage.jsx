@@ -48,7 +48,7 @@ function MetaEnvioFinanceiroPainel({ faturas, duplicada }) {
   const [mes, setMes] = useState(mesPadrao);
   const [meta, setMeta] = useState(69);
   const [antecedencia, setAntecedencia] = useState(10);
-  const [base, setBase] = useState('VENCIMENTO');
+  const [base, setBase] = useState('LANCAMENTO');
   const [aviso, setAviso] = useState('');
   const [exportando, setExportando] = useState(false);
 

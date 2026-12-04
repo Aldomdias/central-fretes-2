@@ -21,7 +21,11 @@ function diaBrasilia(v) {
   return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - 3 * 36e5).toISOString().slice(0, 10);
 }
 
-export const BASES_META_ENVIO = { VENCIMENTO: 'Com vencimento no mês', EMISSAO: 'Emitidas no mês' };
+export const BASES_META_ENVIO = {
+  LANCAMENTO: 'Lançadas no mês (data envio ao financeiro)',
+  VENCIMENTO: 'Com vencimento no mês',
+  EMISSAO: 'Emitidas no mês',
+};
 const CAMPO_BASE = { VENCIMENTO: 'data_vencimento', EMISSAO: 'data_emissao' };
 
 // Retorna a data de envio ao financeiro: a menor entre data_envio_erp e lancamento_financeiro_em.
@@ -45,8 +49,8 @@ export function calcularMetaEnvioFinanceiro(
   const porAuditor = new Map();
 
   for (const f of faturas) {
-    const campoBase = CAMPO_BASE[base] || 'data_vencimento';
-    if (!isoDate(f[campoBase]).startsWith(mes)) continue;
+    const dataFiltro = base === 'LANCAMENTO' ? dataEnvioFinanceiro(f) : isoDate(f[CAMPO_BASE[base] || 'data_vencimento']);
+    if (!dataFiltro.startsWith(mes)) continue;
     const sit = situacaoPagamento(f);
     if (sit === 'CANCELADA') { somar(fora.canceladas, f); continue; }
     if (sit === 'BAIXADA') { somar(fora.baixadas, f); continue; }
@@ -103,7 +107,7 @@ export function calcularMetaEnvioFinanceiro(
 
 export function gerarLaudoEnvioFinanceiroHtml(m, { geradoEm = new Date().toLocaleString('pt-BR') } = {}) {
   const cor = m.atingiu ? '#15803d' : '#b91c1c';
-  const baseTxt = { VENCIMENTO: 'com vencimento', EMISSAO: 'emitidas' }[m.base] || 'com vencimento';
+  const baseTxt = { LANCAMENTO: 'lançadas ao financeiro', VENCIMENTO: 'com vencimento', EMISSAO: 'emitidas' }[m.base] || 'lançadas ao financeiro';
   const tabela = (cols, linhas, total) =>
     `<table><thead><tr>${cols.map((c) => `<th class="${c.d ? 'd' : ''}">${esc(c.t)}</th>`).join('')}</tr></thead><tbody>${linhas.map((l) => `<tr>${l.map((v, i) => `<td class="${cols[i].d ? 'd' : ''}">${v}</td>`).join('')}</tr>`).join('')}${total ? `<tr class="tot">${total.map((v, i) => `<td class="${cols[i].d ? 'd' : ''}">${v}</td>`).join('')}</tr>` : ''}</tbody></table>`;
 
