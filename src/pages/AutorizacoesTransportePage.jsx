@@ -60,6 +60,8 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
   const [form, setForm] = useState({ chave: '', pedido: '', valor: '', observacao: '' });
   // Lotacao: questionamentos "informar DIST" e excedentes antigos da Auditoria Lotacao entram na mesma fila.
   const [totalFilaOperacao, setTotalFilaOperacao] = useState(0);
+  // Forca remonte do FilaOperacaoLotacao quando o botao Atualizar e clicado na pagina externa.
+  const [filaLotacaoKey, setFilaLotacaoKey] = useState(0);
 
   // Recarrega a fila e, de quebra, busca no tracking o pedido (Marketplace) e a
   // chave da NF que faltarem nos itens — quem autoriza precisa ver isso.
@@ -74,6 +76,7 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
       setItens(canal === 'SUPRIMENTOS' ? lista : lista.filter((item) => fonteAutorizacao(item) !== 'GESTAO'));
       setCanaisReais(await buscarCanalPorCte(lista.filter((item) => item.status === 'PENDENTE').map((item) => item.chave_cte)));
       if (avisar) setMensagem(preenchidos ? `${preenchidos} item(ns) atualizado(s) com pedido/chave da NF.` : 'Fila atualizada — nada novo pra completar.');
+      if (canal === 'LOTACAO') setFilaLotacaoKey((k) => k + 1);
     } catch (error) {
       setErro(error.message || String(error));
     } finally {
@@ -286,7 +289,7 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
       {erro && <div className="hint-box compact error-text">{erro}</div>}
       {mensagem && <div className="hint-box compact">{mensagem}</div>}
 
-      {aba === 'fila' && canal === 'LOTACAO' && <FilaOperacaoLotacao usuario={sessao} onTotal={setTotalFilaOperacao} />}
+      {aba === 'fila' && canal === 'LOTACAO' && <FilaOperacaoLotacao key={filaLotacaoKey} usuario={sessao} onTotal={setTotalFilaOperacao} />}
 
       {aba === 'fila' && canal !== 'LOTACAO' && (
         <div className="table-card">
