@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { carregarPrazosPagamentoSupabase } from '../services/lotacaoSupabaseService';
+import { carregarPrazosPagamentoSupabase, carregarTransportadorasGrupoPrazo } from '../services/lotacaoSupabaseService';
 import { CANAIS_PARAMETRIZAVEIS, definirCanalTransportadora } from '../services/canalTransportadoraService';
 import { CANAL_A_DEFINIR } from '../utils/canalTransportadora';
 import AmdProcessingOverlay from '../components/AmdProcessingOverlay';
@@ -10,6 +10,8 @@ import {
   agruparPor,
   evolucaoMensal,
   detectarPrazosAtipicos,
+  construirMapaTransportadoras,
+  agruparPorUnificado,
 } from '../utils/prazoPagamentoEngine';
 
 const SEM_CANAL = '__SEM_CANAL__';
@@ -230,6 +232,74 @@ function TabelaPrazosAtipicos({ atipicos, excluidos, onAlternar, chaveLinha }) {
   );
 }
 
+function TabelaUnificada({ grupos }) {
+  return (
+    <div className="panel-card" style={{ marginTop: '1rem' }}>
+      <div className="panel-title">Por Transportadora — Unificado</div>
+      <p className="compact" style={{ opacity: 0.7 }}>
+        Nomes unificados pelo cadastro (campo "Nome do Grupo"). (*) = sem vínculo encontrado no cadastro.
+        "Discrepância" = Prazo Fatura − Prazo Negociado; negativo significa que a transportadora faturou
+        antes do combinado.
+      </p>
+      <div className="sim-analise-tabela-wrap">
+        <table className="sim-analise-tabela">
+          <thead>
+            <tr>
+              <th>Transportadora</th>
+              <th>Prazo Negociado</th>
+              <th>Qtd Faturas</th>
+              <th>Qtd CT-es</th>
+              <th>Valor Frete</th>
+              <th>Prazo Fatura</th>
+              <th>Prazo Real</th>
+              <th>Discrepância c/ Negociado</th>
+            </tr>
+          </thead>
+          <tbody>
+            {grupos.map((g) => {
+              const prazoFatura = g.prazoFaturaPonderado ?? g.prazoFaturaSimples;
+              const prazoReal = g.prazoRealPonderado ?? g.prazoRealSimples;
+              const disc =
+                prazoFatura != null && g.prazoNegociado != null
+                  ? prazoFatura - g.prazoNegociado
+                  : null;
+              return (
+                <tr key={g.chave}>
+                  <td>
+                    {!g.vinculada && (
+                      <span title="Sem vínculo no cadastro" style={{ color: '#e67e22', marginRight: '0.3rem', fontSize: '0.85em' }}>
+                        *
+                      </span>
+                    )}
+                    {g.chave}
+                  </td>
+                  <td>{g.prazoNegociado != null ? `${g.prazoNegociado} dias` : '—'}</td>
+                  <td>{g.qtdFaturas}</td>
+                  <td>{g.qtd}</td>
+                  <td>{fmtMoeda(g.valorTotal)}</td>
+                  <td>{fmtDias(prazoFatura)}</td>
+                  <td>{fmtDias(prazoReal)}</td>
+                  <td className={disc != null && disc < 0 ? 'negativo' : ''}>
+                    {disc != null ? `${disc > 0 ? '+' : ''}${disc.toFixed(1)}` : '—'}
+                  </td>
+                </tr>
+              );
+            })}
+            {!grupos.length && (
+              <tr>
+                <td colSpan="8">Nenhum registro no período.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p className="compact" style={{ marginTop: '0.4rem', opacity: 0.7 }}>
+        * Configure "Nome do Grupo" e "Prazo Negociado" na tela de Transportadoras para vincular e comparar.
+      </p>
+    </div>
+  );
+}
+
 function dataIso(d) {
   return d.toISOString().slice(0, 10);
 }
@@ -259,11 +329,12 @@ export default function PrazoPagamentoPage() {
   const [textoTransportadora, setTextoTransportadora] = useState('');
   const [textoTomador, setTextoTomador] = useState('');
   const [canalSelecionado, setCanalSelecionado] = useState('');
-  const [aba, setAba] = useState('geral'); // 'geral' | 'analitico'
+  const [aba, setAba] = useState('geral'); // 'geral' | 'analitico' | 'unificado'
   const [excluidos, setExcluidos] = useState(() => new Set()); // chaves de CT-es marcados como erro
   const [importandoCanal, setImportandoCanal] = useState(false);
   const [progressoImportCanal, setProgressoImportCanal] = useState(null); // { feito, total }
   const [mensagemCanal, setMensagemCanal] = useState('');
+  const [mapaTransportadoras, setMapaTransportadoras] = useState(() => new Map());
 
   const carregar = async (f) => {
     setCarregando(true);
@@ -271,9 +342,13 @@ export default function PrazoPagamentoPage() {
     setErro('');
     setFiltroAtivo(null);
     try {
-      const { rows, truncado: cortado } = await carregarPrazosPagamentoSupabase({ ...f, onProgress: setProgresso });
+      const [{ rows, truncado: cortado }, listaTransp] = await Promise.all([
+        carregarPrazosPagamentoSupabase({ ...f, onProgress: setProgresso }),
+        carregarTransportadorasGrupoPrazo(),
+      ]);
       setLinhas(normalizarLinhasPrazo(rows));
       setTruncado(cortado);
+      setMapaTransportadoras(construirMapaTransportadoras(listaTransp));
       setBuscou(true);
     } catch (e) {
       setErro(e.message || String(e));
@@ -367,6 +442,10 @@ export default function PrazoPagamentoPage() {
   const porGrupoTomador = useMemo(() => agruparPor(linhasFiltradas, 'grupo_tomador'), [linhasFiltradas]);
   const porMes = useMemo(() => evolucaoMensal(linhasFiltradas), [linhasFiltradas]);
   const porCanal = useMemo(() => agruparPor(linhasFiltradas, 'canal'), [linhasFiltradas]);
+  const porTransportadoraUnificada = useMemo(
+    () => agruparPorUnificado(linhasFiltradas, mapaTransportadoras),
+    [linhasFiltradas, mapaTransportadoras]
+  );
 
   const gap = indicadores.prazoRealPonderado != null && indicadores.prazoFaturaPonderado != null
     ? indicadores.prazoRealPonderado - indicadores.prazoFaturaPonderado
@@ -391,6 +470,27 @@ export default function PrazoPagamentoPage() {
     }));
     const ws = XLSX.utils.json_to_sheet(linhasExport);
     XLSX.utils.book_append_sheet(wb, ws, 'Detalhe');
+
+    // Aba unificada por grupo de transportadora
+    const linhasUnif = porTransportadoraUnificada.map((g) => {
+      const prazoFatura = g.prazoFaturaPonderado ?? g.prazoFaturaSimples;
+      const prazoReal = g.prazoRealPonderado ?? g.prazoRealSimples;
+      const disc = prazoFatura != null && g.prazoNegociado != null ? prazoFatura - g.prazoNegociado : null;
+      return {
+        'Transportadora (Unificado)': g.chave,
+        Vinculada: g.vinculada ? 'Sim' : 'Não (*)',
+        'Prazo Negociado (dias)': g.prazoNegociado ?? '',
+        'Qtd Faturas': g.qtdFaturas,
+        'Qtd CT-es': g.qtd,
+        'Valor Frete': g.valorTotal,
+        'Prazo Fatura (dias)': prazoFatura != null ? Number(prazoFatura.toFixed(1)) : '',
+        'Prazo Real (dias)': prazoReal != null ? Number(prazoReal.toFixed(1)) : '',
+        'Discrepância c/ Negociado (dias)': disc != null ? Number(disc.toFixed(1)) : '',
+      };
+    });
+    const wsUnif = XLSX.utils.json_to_sheet(linhasUnif);
+    XLSX.utils.book_append_sheet(wb, wsUnif, 'Por Transp. Unificado');
+
     const wsResumo = XLSX.utils.json_to_sheet(
       [
         { Indicador: 'Qtd CT-es', Valor: indicadores.qtd },
@@ -621,6 +721,9 @@ export default function PrazoPagamentoPage() {
             <button className={aba === 'analitico' ? 'btn-primary' : 'btn-secondary'} onClick={() => setAba('analitico')}>
               Visão Analítica
             </button>
+            <button className={aba === 'unificado' ? 'btn-primary' : 'btn-secondary'} onClick={() => setAba('unificado')}>
+              Unificado
+            </button>
           </div>
 
           <div className="summary-cards-row" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '1rem' }}>
@@ -714,6 +817,10 @@ export default function PrazoPagamentoPage() {
             chaveLinha={chaveLinha}
           />
         </>
+      )}
+
+      {buscou && !carregando && aba === 'unificado' && (
+        <TabelaUnificada grupos={porTransportadoraUnificada} />
       )}
     </div>
   );

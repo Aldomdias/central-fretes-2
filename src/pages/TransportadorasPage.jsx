@@ -344,13 +344,22 @@ function TransportadoraModal({ open, initialValue, onSave, onClose }) {
   const novoFormulario = (value) => ({
     ...(value || { nome: '', status: 'Ativa', origens: [] }),
     cnpjTexto: formatarCnpj(value?.cnpj),
+    nome_grupo: value?.nome_grupo ?? '',
+    prazo_pagamento_negociado: value?.prazo_pagamento_negociado ?? '',
   });
   const [form, setForm] = useState(novoFormulario(initialValue));
   React.useEffect(() => setForm(novoFormulario(initialValue)), [initialValue, open]);
 
   const salvar = () => {
     const cnpj = normalizarCnpj(form.cnpjTexto);
-    onSave({ ...form, cnpj, cnpjRaiz: obterRaizCnpj(cnpj) });
+    const prazo = form.prazo_pagamento_negociado !== '' ? Number(form.prazo_pagamento_negociado) : null;
+    onSave({
+      ...form,
+      cnpj,
+      cnpjRaiz: obterRaizCnpj(cnpj),
+      nome_grupo: form.nome_grupo.trim() || null,
+      prazo_pagamento_negociado: Number.isFinite(prazo) && prazo >= 0 ? prazo : null,
+    });
   };
 
   return (
@@ -360,6 +369,25 @@ function TransportadoraModal({ open, initialValue, onSave, onClose }) {
         <div className="field"><label>CNPJ</label><input value={form.cnpjTexto} onChange={(e) => setForm((f) => ({ ...f, cnpjTexto: e.target.value }))} placeholder="00.000.000/0000-00" /></div>
         <div className="field"><label>Raiz do CNPJ (vínculos)</label><input value={obterRaizCnpj(form.cnpjTexto)} readOnly placeholder="00000000" /></div>
         <div className="field"><label>Status</label><select value={form.status} onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}><option>Ativa</option><option>Inativa</option></select></div>
+        <div className="field">
+          <label>Nome do Grupo (Relatório de Prazos)</label>
+          <input
+            value={form.nome_grupo}
+            onChange={(e) => setForm((f) => ({ ...f, nome_grupo: e.target.value }))}
+            placeholder="Ex: FL BRASIL (agrupa filiais no relatório)"
+          />
+        </div>
+        <div className="field">
+          <label>Prazo Negociado (dias)</label>
+          <input
+            type="number"
+            min="0"
+            max="365"
+            value={form.prazo_pagamento_negociado}
+            onChange={(e) => setForm((f) => ({ ...f, prazo_pagamento_negociado: e.target.value }))}
+            placeholder="Ex: 28"
+          />
+        </div>
       </div>
       <div className="actions-right gap-row top-space"><button className="btn-secondary" onClick={onClose}>Cancelar</button><button className="btn-primary" onClick={salvar}>Salvar</button></div>
     </Modal>
