@@ -38,7 +38,7 @@ export function dataEnvioFinanceiro(f) {
 
 export function calcularMetaEnvioFinanceiro(
   faturas = [],
-  { mes, meta = 69, antecedencia = 10, base = 'VENCIMENTO', hoje = diaBrasilia(new Date().toISOString()), duplicada = () => false } = {},
+  { mes, meta = 69, antecedencia = 10, limiarPrazo = 28, pctPrazoCurto = 35, base = 'LANCAMENTO', hoje = diaBrasilia(new Date().toISOString()), duplicada = () => false } = {},
 ) {
   const vazio = () => ({ qtd: 0, valor: 0 });
   const somar = (a, f) => { a.qtd += 1; a.valor += Number(f.valor_fatura || 0); };
@@ -57,8 +57,17 @@ export function calcularMetaEnvioFinanceiro(
     if (duplicada(f)) { somar(fora.duplicadas, f); continue; }
 
     const venc = isoDate(f.data_vencimento);
+    const emissao = isoDate(f.data_emissao);
     const envio = dataEnvioFinanceiro(f);
-    const limite = venc ? somarDias(venc, -antecedencia) : '';
+
+    const prazoFatura = (emissao && venc)
+      ? Math.round((Date.parse(`${venc}T12:00:00Z`) - Date.parse(`${emissao}T12:00:00Z`)) / 864e5)
+      : null;
+    const antFatura = (prazoFatura != null && prazoFatura < limiarPrazo)
+      ? Math.max(1, Math.floor(prazoFatura * pctPrazoCurto / 100))
+      : antecedencia;
+
+    const limite = venc ? somarDias(venc, -antFatura) : '';
 
     let situacao;
     if (!venc) situacao = 'SEM_DATA';
@@ -75,7 +84,7 @@ export function calcularMetaEnvioFinanceiro(
       id: f.id, numero: String(f.numero_fatura || ''),
       transportadora: (f.transportadora || '').trim() || '(sem nome)',
       auditor: (f.auditor_nome || '').trim() || 'Sem auditor',
-      emissao: isoDate(f.data_emissao), venc, limite, envio, diasAntes, situacao,
+      emissao, venc, prazoFatura, antFatura, limite, envio, diasAntes, situacao,
       valor: Number(f.valor_fatura || 0),
     };
     linhas.push(l);
@@ -95,7 +104,7 @@ export function calcularMetaEnvioFinanceiro(
   const ordenar = (m) => [...m.values()].sort((a, b) => b.total - a.total);
 
   return {
-    mes, meta, antecedencia, base, hoje,
+    mes, meta, antecedencia, limiarPrazo, pctPrazoCurto, base, hoje,
     situacoes: r, fora, total, pctMeta,
     atingiu: total.qtd > 0 && pctMeta >= meta,
     parcial: hoje.slice(0, 7) <= mes,
@@ -122,8 +131,8 @@ export function gerarLaudoEnvioFinanceiroHtml(m, { geradoEm = new Date().toLocal
   };
 
   const s = m.situacoes;
-  const colsDet = [{ t: 'Fatura' }, { t: 'Transportadora' }, { t: 'Auditor' }, { t: 'Vencimento' }, { t: `Limite (−${m.antecedencia}d)` }, { t: 'Data envio' }, { t: 'Dias antes', d: 1 }, { t: 'Valor', d: 1 }];
-  const linDet = (l) => [esc(l.numero), esc(l.transportadora), esc(l.auditor), dataBr(l.venc), dataBr(l.limite), l.envio ? dataBr(l.envio) : '(não enviado)', l.diasAntes != null ? int(l.diasAntes) : '-', brl(l.valor)];
+  const colsDet = [{ t: 'Fatura' }, { t: 'Transportadora' }, { t: 'Auditor' }, { t: 'Prazo (d)', d: 1 }, { t: 'Ant. req. (d)', d: 1 }, { t: 'Vencimento' }, { t: 'Limite' }, { t: 'Data envio' }, { t: 'Dias antes', d: 1 }, { t: 'Valor', d: 1 }];
+  const linDet = (l) => [esc(l.numero), esc(l.transportadora), esc(l.auditor), l.prazoFatura != null ? int(l.prazoFatura) : '-', int(l.antFatura), dataBr(l.venc), dataBr(l.limite), l.envio ? dataBr(l.envio) : '(não enviado)', l.diasAntes != null ? int(l.diasAntes) : '-', brl(l.valor)];
   const noPrazoList = m.linhas.filter((l) => l.situacao === 'NO_PRAZO').sort((a, b) => (a.diasAntes ?? 0) - (b.diasAntes ?? 0));
   const atrasados = m.linhas.filter((l) => l.situacao === 'COM_ATRASO').sort((a, b) => (a.diasAntes ?? 0) - (b.diasAntes ?? 0));
   const naoEnviados = m.linhas.filter((l) => l.situacao === 'NAO_ENVIADO').sort((a, b) => a.venc.localeCompare(b.venc));
@@ -200,7 +209,8 @@ export function gerarLaudoEnvioFinanceiroHtml(m, { geradoEm = new Date().toLocal
     <div class="criterios">
       • Universo: faturas ${baseTxt} no mês, excluindo canceladas/substituídas (${itemFora('canceladas', m.fora.canceladas)}), baixadas por saneamento (${itemFora('baixadas', m.fora.baixadas)}) e duplicadas (${itemFora('duplicadas', m.fora.duplicadas)}).<br>
       • Data de envio = a menor entre a data de envio ao ERP (RP) e a data de lançamento de partida SAP, quando houver.<br>
-      • No prazo = data de envio ≤ vencimento − ${m.antecedencia} dias corridos.<br>
+      • Antecedência requerida: prazo ≥ ${m.limiarPrazo} dias → ${m.antecedencia} dias fixos; prazo &lt; ${m.limiarPrazo} dias → ${m.pctPrazoCurto}% do prazo (mínimo 1 dia).<br>
+      • No prazo = data de envio ≤ vencimento − antecedência requerida.<br>
       • Percentual sobre o total do universo (${int(m.total.qtd)} faturas), incluindo as não enviadas.
     </div>
     <div class="rodape">Central de Fretes · Auditoria de Fretes · gerado em ${esc(geradoEm)}</div>
@@ -215,17 +225,22 @@ export function planilhaEnvioFinanceiro(m) {
     colunas: [
       { titulo: 'Fatura', largura: 16 }, { titulo: 'Transportadora', largura: 36 }, { titulo: 'Auditor', largura: 26 },
       { titulo: 'Emissão', largura: 12, tipo: 'data' }, { titulo: 'Vencimento', largura: 12, tipo: 'data' },
-      { titulo: `Limite (−${m.antecedencia}d)`, largura: 14, tipo: 'data' }, { titulo: 'Data envio', largura: 14, tipo: 'data' },
+      { titulo: 'Prazo (d)', largura: 10, tipo: 'inteiro' }, { titulo: 'Ant. req. (d)', largura: 12, tipo: 'inteiro' },
+      { titulo: 'Limite', largura: 14, tipo: 'data' }, { titulo: 'Data envio', largura: 14, tipo: 'data' },
       { titulo: 'Dias antes', largura: 10, tipo: 'inteiro' }, { titulo: 'Situação', largura: 26 }, { titulo: 'Valor', largura: 16, tipo: 'moeda' },
     ],
     linhas: m.linhas.map((l) => [
-      l.numero, l.transportadora, l.auditor, l.emissao, l.venc, l.limite, l.envio || '', l.diasAntes ?? '',
+      l.numero, l.transportadora, l.auditor, l.emissao, l.venc, l.prazoFatura ?? '', l.antFatura,
+      l.limite, l.envio || '', l.diasAntes ?? '',
       { NO_PRAZO: 'No prazo', COM_ATRASO: 'Enviado com atraso', NAO_ENVIADO: 'Não enviado', SEM_DATA: 'Sem data vencimento' }[l.situacao] || l.situacao,
       l.valor,
     ]),
     resumo: [
       ['Mês', mesExtenso(m.mes)], ['Base', BASES_META_ENVIO[m.base] || m.base],
-      ['Antecedência (dias)', m.antecedencia], ['Meta', pctTxt(m.meta)], ['Resultado', pctTxt(m.pctMeta)],
+      ['Antecedência prazo longo (dias)', m.antecedencia],
+      [`Limiar de prazo longo (dias)`, m.limiarPrazo],
+      [`% antecedência prazo curto`, `${m.pctPrazoCurto}%`],
+      ['Meta', pctTxt(m.meta)], ['Resultado', pctTxt(m.pctMeta)],
       ['Total', m.total.qtd], ['No prazo', m.situacoes.NO_PRAZO.qtd],
       ['Enviado com atraso', m.situacoes.COM_ATRASO.qtd], ['Não enviado', m.situacoes.NAO_ENVIADO.qtd],
     ],

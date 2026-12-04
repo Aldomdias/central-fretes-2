@@ -48,16 +48,20 @@ function MetaEnvioFinanceiroPainel({ faturas, duplicada }) {
   const [mes, setMes] = useState(mesPadrao);
   const [meta, setMeta] = useState(69);
   const [antecedencia, setAntecedencia] = useState(10);
+  const [limiarPrazo, setLimiarPrazo] = useState(28);
+  const [pctPrazoCurto, setPctPrazoCurto] = useState(35);
   const [base, setBase] = useState('LANCAMENTO');
   const [aviso, setAviso] = useState('');
   const [exportando, setExportando] = useState(false);
 
   const metaNum = Math.min(100, Math.max(0, Number(meta) || 0));
   const antNum = Math.max(0, Math.floor(Number(antecedencia) || 0));
+  const limiarNum = Math.max(1, Math.floor(Number(limiarPrazo) || 28));
+  const pctNum = Math.min(100, Math.max(1, Math.floor(Number(pctPrazoCurto) || 35)));
 
   const m = useMemo(
-    () => (aberto && mes ? calcularMetaEnvioFinanceiro(faturas, { mes, meta: metaNum, antecedencia: antNum, base, duplicada }) : null),
-    [aberto, faturas, mes, metaNum, antNum, base, duplicada],
+    () => (aberto && mes ? calcularMetaEnvioFinanceiro(faturas, { mes, meta: metaNum, antecedencia: antNum, limiarPrazo: limiarNum, pctPrazoCurto: pctNum, base, duplicada }) : null),
+    [aberto, faturas, mes, metaNum, antNum, limiarNum, pctNum, base, duplicada],
   );
 
   const baixarLaudo = () => {
@@ -105,9 +109,17 @@ function MetaEnvioFinanceiroPainel({ faturas, duplicada }) {
                 {Object.entries(BASES_META_ENVIO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             </label>
-            <label className="field">
-              Antecedência (dias)
+            <label className="field" title="Antecedência fixa para faturas com prazo ≥ limiar">
+              Ant. prazo longo (d)
               <input type="number" min="0" max="60" step="1" value={antecedencia} onChange={(e) => setAntecedencia(e.target.value)} style={{ width: 90 }} />
+            </label>
+            <label className="field" title="Prazo mínimo para usar antecedência fixa (dias entre emissão e vencimento)">
+              Limiar prazo (d)
+              <input type="number" min="1" max="90" step="1" value={limiarPrazo} onChange={(e) => setLimiarPrazo(e.target.value)} style={{ width: 90 }} />
+            </label>
+            <label className="field" title="Para prazo < limiar: antecedência = % do prazo da fatura">
+              % ant. prazo curto
+              <input type="number" min="1" max="100" step="1" value={pctPrazoCurto} onChange={(e) => setPctPrazoCurto(e.target.value)} style={{ width: 90 }} />
             </label>
             <label className="field">
               Meta (%)
@@ -131,7 +143,7 @@ function MetaEnvioFinanceiroPainel({ faturas, duplicada }) {
           </p>
           <p className="compact" style={{ margin: '4px 0 0', color: '#64748b' }}>
             Data de envio = a menor entre data de envio ao ERP (RP) e data de lançamento de partida SAP.
-            Fatura "no prazo" = enviada pelo menos {antNum} dias antes do vencimento.
+            Antecedência: prazo ≥ {limiarNum}d → {antNum} dias fixos; prazo &lt; {limiarNum}d → {pctNum}% do prazo da fatura.
           </p>
           {aviso && <p className="compact" role="status" style={{ margin: '4px 0 0' }}>{aviso}</p>}
         </>
