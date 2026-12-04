@@ -26,7 +26,7 @@ export async function listarTabelasFisicas(transportadoraId) {
   return data || [];
 }
 
-export async function enviarTabelaFisica(transportadoraId, transportadoraNome, arquivo, { observacao = '', enviadoPor = '' } = {}) {
+export async function enviarTabelaFisica(transportadoraId, transportadoraNome, arquivo, { observacao = '', enviadoPor = '', origem = '', dataDocumento = '' } = {}) {
   if (arquivo.size > LIMITE_MB * 1024 * 1024) {
     throw new Error(`O arquivo "${arquivo.name}" passa de ${LIMITE_MB} MB.`);
   }
@@ -49,6 +49,8 @@ export async function enviarTabelaFisica(transportadoraId, transportadoraNome, a
     tipo_mime: arquivo.type || null,
     observacao: observacao || null,
     enviado_por: enviadoPor || null,
+    origem: origem || null,
+    data_documento: dataDocumento || null,
   };
 
   const { data, error } = await client.from(TABELA).insert(registro).select().single();

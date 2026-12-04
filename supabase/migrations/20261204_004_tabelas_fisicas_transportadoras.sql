@@ -3,8 +3,6 @@
 -- para consulta e comparação com o cadastro do sistema ou envio para a IA.
 --
 -- PENDENTE: aplicar manualmente no Supabase.
--- PENDENTE: criar bucket "tabelas-fisicas-transportadoras" no Supabase Storage
---   (pode ser público, pois os caminhos já são opacos; ou privado com URL assinada).
 
 create table if not exists public.transportadoras_tabelas_fisicas (
   id uuid primary key default gen_random_uuid(),
@@ -26,3 +24,7 @@ alter table public.transportadoras_tabelas_fisicas enable row level security;
 
 create policy "acesso_interno" on public.transportadoras_tabelas_fisicas
   for all using (true) with check (true);
+
+insert into storage.buckets (id, name, public)
+values ('tabelas-fisicas-transportadoras', 'tabelas-fisicas-transportadoras', true)
+on conflict (id) do nothing;
