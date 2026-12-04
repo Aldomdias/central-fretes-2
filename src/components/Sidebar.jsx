@@ -47,6 +47,12 @@ export const MENU_GRUPOS = [
     ],
   },
   {
+    titulo: 'Metas',
+    itens: [
+      { chave: 'metas', label: 'Metas' },
+    ],
+  },
+  {
     titulo: 'Auditoria',
     itens: [
       { chave: 'cte', label: 'CT-e' },
@@ -59,7 +65,6 @@ export const MENU_GRUPOS = [
       { chave: 'faturas', label: 'Auditoria fretes' },
       { chave: 'gestao-auditoria-fretes', label: 'Gestao auditoria' },
       { chave: 'financeiro-auditoria', label: 'Central financeira' },
-      { chave: 'metas', label: 'Metas' },
       { chave: 'tratativas', label: 'Tratativas' },
       { chave: 'gestao-base-cte', label: 'Base CT-e' },
       { chave: 'avaliacao-prazos', label: 'Prazos' },
