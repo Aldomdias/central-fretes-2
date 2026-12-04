@@ -3670,6 +3670,124 @@ function BadgeTabelaAlternativa({ origem, style }) {
   );
 }
 
+function TabelasOrigemTab({ transportadora, origem, sessao }) {
+  const [itens, setItens] = useState(null);
+  const [carregando, setCarregando] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [dataDocumento, setDataDocumento] = useState('');
+  const inputRef = useRef(null);
+  const cidadeOrigem = origem?.cidade || '';
+
+  const carregar = async () => {
+    if (!transportadora?.id) return;
+    setCarregando(true);
+    try {
+      const todos = await listarTabelasFisicas(transportadora.id);
+      setItens(todos.filter((t) => !cidadeOrigem || t.origem === cidadeOrigem));
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao carregar tabelas.');
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  useEffect(() => {
+    setItens(null);
+    setFeedback('');
+    setDataDocumento('');
+    carregar();
+  }, [transportadora?.id, cidadeOrigem]);
+
+  const enviar = async (event) => {
+    const arquivos = Array.from(event.target.files || []);
+    if (!arquivos.length) return;
+    event.target.value = '';
+    setCarregando(true);
+    const erros = [];
+    for (const arquivo of arquivos) {
+      setFeedback(`Enviando "${arquivo.name}"...`);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await enviarTabelaFisica(transportadora.id, transportadora.nome, arquivo, {
+          enviadoPor: sessao?.nome || '',
+          origem: cidadeOrigem,
+          dataDocumento,
+        });
+      } catch (error) {
+        erros.push(`${arquivo.name}: ${error.message}`);
+      }
+    }
+    setDataDocumento('');
+    await carregar();
+    if (erros.length) {
+      setFeedback(`Erro: ${erros.join(' | ')}`);
+    } else {
+      setFeedback(`${arquivos.length === 1 ? `"${arquivos[0].name}" salvo` : `${arquivos.length} arquivos salvos`} com sucesso.`);
+    }
+  };
+
+  const remover = async (item) => {
+    if (!window.confirm(`Remover "${item.nome_arquivo}"? Essa ação não pode ser desfeita.`)) return;
+    setCarregando(true);
+    try {
+      await removerTabelaFisica(item.id, item.caminho_storage);
+      await carregar();
+      setFeedback(`"${item.nome_arquivo}" removido.`);
+    } catch (error) {
+      setFeedback(error.message || 'Erro ao remover arquivo.');
+      setCarregando(false);
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 16 }}>
+      <p style={{ fontSize: 12, color: 'var(--muted)', margin: '0 0 12px' }}>
+        Tabelas originais desta origem ({cidadeOrigem}). Arquivos PDF, XLS, XLSX etc. para consulta ou envio à IA.
+      </p>
+      {carregando && !itens ? <div style={{ fontSize: 12, color: 'var(--muted)' }}>Carregando...</div> : null}
+      {itens && itens.length === 0 && !carregando ? (
+        <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 12 }}>Nenhuma tabela original para esta origem ainda.</div>
+      ) : null}
+      {itens && itens.length > 0 ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 16 }}>
+          {itens.map((item) => (
+            <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: '#fff', border: '1px solid var(--border)', borderRadius: 6 }}>
+              <span style={{ fontSize: 18 }}>{/pdf/i.test(item.tipo_mime || '') ? '📄' : /sheet|excel|xls/i.test(item.tipo_mime || '') ? '📊' : '📎'}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {item.nome_arquivo}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                  {formatarTamanho(item.tamanho_bytes)}{item.data_documento ? ` · Vigência: ${item.data_documento}` : ''}{item.observacao ? ` · ${item.observacao}` : ''}
+                  {' · '}{new Date(item.enviado_em).toLocaleDateString('pt-BR')}
+                </div>
+              </div>
+              <button type="button" className="btn-secondary" style={{ fontSize: 11, padding: '3px 8px' }}
+                onClick={() => { const url = urlTabelaFisica(item.caminho_storage); if (url) window.open(url, '_blank'); }}>
+                Abrir
+              </button>
+              <button type="button" className="btn-danger-sm" style={{ fontSize: 11, padding: '3px 8px' }} onClick={() => remover(item)}>
+                Remover
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <label style={{ fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>Vigência:</label>
+        <input type="date" value={dataDocumento} onChange={(e) => setDataDocumento(e.target.value)}
+          style={{ fontSize: 12, padding: '4px 8px', border: '1px solid var(--border)', borderRadius: 4 }} />
+        <input ref={inputRef} type="file" multiple accept=".pdf,.xls,.xlsx,.csv,.doc,.docx" style={{ display: 'none' }} onChange={enviar} />
+        <button type="button" className="btn-secondary" disabled={carregando}
+          onClick={() => inputRef.current?.click()}>
+          {carregando ? 'Enviando...' : '+ Anexar arquivo'}
+        </button>
+      </div>
+      {feedback ? <div style={{ marginTop: 8, fontSize: 12, color: feedback.startsWith('Erro') ? 'var(--danger)' : 'var(--success)' }}>{feedback}</div> : null}
+    </div>
+  );
+}
+
 function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
   const [aba, setAba] = useState('cadastro');
   const [inconsistenciasOpen, setInconsistenciasOpen] = useState(false);
@@ -3732,7 +3850,7 @@ function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
       <button className="back-link" onClick={onBack}>← {transportadora.nome}</button>
       <div className="page-top between align-start"><div><h1 className="detail-title">{origem.cidade} —</h1><div className="detail-subtitle">{transportadora.nome} · <strong>{canalOrigemLabel(origem)}</strong> · {contagemOrigem(origem).rotas.toLocaleString('pt-BR')} rota(s) · {contagemOrigem(origem).cotacoes.toLocaleString('pt-BR')} frete(s){gruposExistentes.length ? <> · <span className="status-pill dark" title="Tabelas alternativas cadastradas nesta origem">{gruposExistentes.length} tabela(s) alternativa(s)</span></> : null}</div></div><div className="toolbar-wrap"><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => setInconsistenciasOpen(true)}>Ver inconsistências</button><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => gerarArquivosVerum(transportadora, origem)}>Gerar arquivo Verum</button><button className="btn-secondary" onClick={() => setChamadoAmdOpen(true)} title="Abrir chamado de ajuste de tabela na Central de Solicitações (AMD)">🎫 Abrir chamado AMD</button><span className="status-pill dark">{origem.status}</span></div></div>
       {feedbackChamado ? <div className="mini-feedback success top-space">{feedbackChamado}</div> : null}
-      <div className="tabs-row"><TabButton active={aba === 'cadastro'} onClick={() => setAba('cadastro')}>Cadastro</TabButton><TabButton active={aba === 'canal'} onClick={() => setAba('canal')}>Canal</TabButton><TabButton active={aba === 'generalidades'} onClick={() => setAba('generalidades')}>Generalidades</TabButton><TabButton active={aba === 'rotas'} onClick={() => setAba('rotas')}>Rotas</TabButton><TabButton active={aba === 'cotacoes'} onClick={() => setAba('cotacoes')}>Cotações</TabButton><TabButton active={aba === 'taxas'} onClick={() => setAba('taxas')}>Taxas Especiais</TabButton></div>
+      <div className="tabs-row"><TabButton active={aba === 'cadastro'} onClick={() => setAba('cadastro')}>Cadastro</TabButton><TabButton active={aba === 'canal'} onClick={() => setAba('canal')}>Canal</TabButton><TabButton active={aba === 'generalidades'} onClick={() => setAba('generalidades')}>Generalidades</TabButton><TabButton active={aba === 'rotas'} onClick={() => setAba('rotas')}>Rotas</TabButton><TabButton active={aba === 'cotacoes'} onClick={() => setAba('cotacoes')}>Cotações</TabButton><TabButton active={aba === 'taxas'} onClick={() => setAba('taxas')}>Taxas Especiais</TabButton><TabButton active={aba === 'tabelas'} onClick={() => setAba('tabelas')}>📋 Tabelas Oficiais</TabButton></div>
       {(aba === 'rotas' || aba === 'cotacoes' || aba === 'generalidades' || aba === 'taxas') ? (
         <div className="hint-box" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <strong style={{ fontSize: 12, color: '#64748b' }}>Tabela em edição:</strong>
@@ -3791,6 +3909,7 @@ function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
       {aba === 'rotas' && (origemCarregada || !origem.resumoCarregado) && <CrudTab title="Rota" secao="rotas" tipoImportacao="rotas" origem={origem} transportadora={transportadora} store={store} columns={rotasColumns} fields={rotasFields} grupoTabelaAlternativa={grupoAtivo} hint={<>Use <strong>Baixar Modelo</strong> para subir rotas no padrão do seu arquivo real. Também há <strong>Exportar</strong> e <strong>Excluir Tudo</strong>.</>} />}
       {aba === 'cotacoes' && (origemCarregada || !origem.resumoCarregado) && <CrudTab title="Cotação" secao="cotacoes" tipoImportacao="cotacoes" origem={origem} transportadora={transportadora} store={store} columns={cotacoesColumns} fields={cotacoesFields} grupoTabelaAlternativa={grupoAtivo} hint={<>Fretes/cotações aceitam importação no modelo com <strong>Rota do frete</strong>, pesos, excesso, taxa aplicada e percentual.</>} />}
       {aba === 'taxas' && (origemCarregada || !origem.resumoCarregado) && <TaxasEspeciaisTab origem={origem} transportadora={transportadora} store={store} grupoTabelaAlternativa={grupoAtivo} />}
+      {aba === 'tabelas' && <TabelasOrigemTab transportadora={transportadora} origem={origem} sessao={sessao} />}
       <InconsistenciasModal open={inconsistenciasOpen} title="Inconsistências da origem" transportadora={transportadora} origem={origem} onClose={() => setInconsistenciasOpen(false)} />
       <ModalChamadoAmdTabela
         open={chamadoAmdOpen}
