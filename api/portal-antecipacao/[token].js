@@ -262,14 +262,25 @@ function paginaErro(titulo, detalhe) {
 <body><div class="box"><h1>${esc(titulo)}</h1><p>${esc(detalhe)}</p></div></body></html>`;
 }
 
-const tagCtes = (r) => {
+const tagCtes = (r, nfseStatus) => {
   if (!r) return '<span class="tag">verificando</span>';
   const partes = [];
   if (r.total > 0) {
     const falta = r.total - r.lancados;
     partes.push(`<span class="tag ${falta > 0 ? 'falta' : 'ok'}">${r.lancados} de ${r.total} CT-es lançados</span>${falta > 0 ? `<div class="ch">faltam ${falta}</div>` : ''}`);
   }
-  if (r.nfse > 0) partes.push(`<div><span class="tag info">${r.nfse} NFS-e</span></div>`);
+  if (r.nfse > 0) {
+    if (nfseStatus) {
+      const { total, enviadas, lancadas } = nfseStatus;
+      const cls = enviadas < total ? 'falta' : lancadas === total ? 'ok' : 'info';
+      const txt = enviadas < total
+        ? `${total - enviadas} de ${total} NFS-e sem PDF`
+        : lancadas === total ? `${total} NFS-e lançadas` : `${total} NFS-e recebidas`;
+      partes.push(`<div><span class="tag ${cls}">${txt}</span></div>`);
+    } else {
+      partes.push(`<div><span class="tag info">${r.nfse} NFS-e</span></div>`);
+    }
+  }
   return partes.join('') || '<span class="tag">sem documentos</span>';
 };
 
@@ -288,17 +299,19 @@ function tagAuditoria(f, aud) {
   return partes.join(' ');
 }
 
-function linhasFaturas(lista, resumos, aud, base, comAcoes) {
+function linhasFaturas(lista, resumos, aud, base, comAcoes, nfseStatuses = new Map()) {
   if (!lista.length) return '<div class="vazio">Nenhuma fatura neste bloco.</div>';
   const linhas = lista.map((f) => {
     const r = resumos.get(String(f.id));
-    const viaPortal = (aud.xmlPortal.get(String(f.id)) || []).length;
+    const nfseStatus = nfseStatuses.get(String(f.id));
+    const viaPortal = (aud.xmlPortal.get(String(f.id)) || []).length || (nfseStatus?.enviadas > 0 ? 1 : 0);
     const falta = r ? Math.max(r.total - r.lancados, 0) : 0;
-    return `<tr data-num="${esc(String(f.numero_fatura || '').toLowerCase())}" data-venc="${esc(String(f.data_vencimento || '').slice(0, 10))}" data-valor="${Number(f.valor_fatura || 0)}" data-falta="${falta > 0 ? 1 : 0}" data-aud="${esc(auditoriaPortal(f))}" data-portal="${viaPortal ? 1 : 0}">
-      <td><strong>${esc(f.numero_fatura || '-')}</strong>${viaPortal ? '<div><span class="tag info">XML enviado por você</span></div>' : ''}</td>
+    const nfseFaltam = nfseStatus ? nfseStatus.total - nfseStatus.enviadas : -1;
+    return `<tr data-num="${esc(String(f.numero_fatura || '').toLowerCase())}" data-venc="${esc(String(f.data_vencimento || '').slice(0, 10))}" data-valor="${Number(f.valor_fatura || 0)}" data-falta="${falta > 0 ? 1 : 0}" data-aud="${esc(auditoriaPortal(f))}" data-portal="${viaPortal ? 1 : 0}" data-nfsest="${nfseFaltam > 0 ? 'falta' : nfseStatus ? 'ok' : ''}">
+      <td><strong>${esc(f.numero_fatura || '-')}</strong>${viaPortal && !nfseStatus ? '<div><span class="tag info">XML enviado por você</span></div>' : ''}</td>
       <td>${esc(dataBr(f.data_emissao))}</td><td>${esc(dataBr(f.data_vencimento))}</td>
       <td class="num">${esc(dinheiro(f.valor_fatura))}</td>
-      <td>${tagCtes(r)}</td><td>${tagAuditoria(f, aud)}</td>
+      <td>${tagCtes(r, nfseStatus)}</td><td>${tagAuditoria(f, aud)}</td>
       <td>${comAcoes ? `<a class="btn" href="${base}?fatura=${encodeURIComponent(f.id)}">Abrir fatura</a>` : `<a class="btn cinza" href="${base}?fatura=${encodeURIComponent(f.id)}">Ver</a>`}</td></tr>`;
   }).join('');
   return `${FILTROS_LISTA}<div class="tw"><table><thead><tr><th>Fatura</th><th>Emissão</th><th>Vencimento</th><th class="num">Valor</th><th>Documentos</th><th>Auditoria</th><th></th></tr></thead><tbody id="corpoLista">${linhas}</tbody></table></div><script>${SCRIPT_FILTROS}</script>`;
@@ -311,22 +324,23 @@ const FILTROS_LISTA = `<div class="filtros">
   <label>CT-es<select id="fCtes"><option value="">Todos</option><option value="1">Falta lançar</option><option value="0">Todos lançados</option></select></label>
   <label>Auditoria<select id="fAud"><option value="">Todas</option>${Object.entries(ROTULO_AUDITORIA_PORTAL).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
   <label>Enviado por você<select id="fPortal"><option value="">Todas</option><option value="1">Já enviei arquivo</option><option value="0">Ainda não enviei</option></select></label>
+  <label>NFS-e<select id="fNfse"><option value="">Todas</option><option value="falta">Faltam PDFs</option><option value="ok">Todas recebidas</option></select></label>
   <button type="button" class="btn cinza" id="fLimpar">Limpar</button>
   <span class="cont" id="fCont"></span>
 </div>`;
 
 const SCRIPT_FILTROS = `
 (function(){
-  var ids=['fNum','fDe','fAte','fCtes','fAud','fPortal'];
+  var ids=['fNum','fDe','fAte','fCtes','fAud','fPortal','fNfse'];
   var el={}; ids.forEach(function(i){el[i]=document.getElementById(i)});
   var linhas=Array.prototype.slice.call(document.querySelectorAll('#corpoLista tr'));
   var chave='portalAntecFiltros';
-  try{var salvo=JSON.parse(sessionStorage.getItem(chave)||'{}');ids.forEach(function(i){if(salvo[i]!=null)el[i].value=salvo[i]})}catch(e){}
+  try{var salvo=JSON.parse(sessionStorage.getItem(chave)||'{}');ids.forEach(function(i){if(salvo[i]!=null&&el[i])el[i].value=salvo[i]})}catch(e){}
   function brl(v){return v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'})}
   function aplicar(){
-    var num=el.fNum.value.trim().toLowerCase(),de=el.fDe.value,ate=el.fAte.value,ctes=el.fCtes.value,aud=el.fAud.value,portal=el.fPortal.value;
+    var num=el.fNum.value.trim().toLowerCase(),de=el.fDe.value,ate=el.fAte.value,ctes=el.fCtes.value,aud=el.fAud.value,portal=el.fPortal.value,nfse=el.fNfse?el.fNfse.value:'';
     var n=0,soma=0;
-    linhas.forEach(function(tr){var d=tr.dataset;var ok=(!num||d.num.indexOf(num)>=0)&&(!de||d.venc>=de)&&(!ate||(d.venc&&d.venc<=ate))&&(!ctes||d.falta===ctes)&&(!aud||d.aud===aud)&&(!portal||d.portal===portal);
+    linhas.forEach(function(tr){var d=tr.dataset;var ok=(!num||d.num.indexOf(num)>=0)&&(!de||d.venc>=de)&&(!ate||(d.venc&&d.venc<=ate))&&(!ctes||d.falta===ctes)&&(!aud||d.aud===aud)&&(!portal||d.portal===portal)&&(!nfse||d.nfsest===nfse);
       tr.style.display=ok?'':'none'; if(ok){n++;soma+=Number(d.valor||0)}});
     el.fCont.textContent=n+' de '+linhas.length+' fatura(s) · '+brl(soma);
     var v={};ids.forEach(function(i){v[i]=el[i].value});try{sessionStorage.setItem(chave,JSON.stringify(v))}catch(e){}
@@ -336,7 +350,7 @@ const SCRIPT_FILTROS = `
   aplicar();
 })();`;
 
-function paginaLista({ transportadora, blocos, resumos, aud, base, aba }) {
+function paginaLista({ transportadora, blocos, resumos, aud, base, aba, nfseStatuses = new Map() }) {
   // Só o que está disponível: faturas já enviadas para antecipação ou já antecipadas (Cessão) não aparecem.
   const abas = [['aptas', 'Aptas à antecipação (CT-e)', blocos.aptas], ['nfse', 'Faturas de NFS-e', blocos.nfse]];
   const atual = abas.find((a) => a[0] === aba) || abas[0];
@@ -352,7 +366,7 @@ function paginaLista({ transportadora, blocos, resumos, aud, base, aba }) {
   <div class="abas">${abas.map(([id, rot, l]) => `<a href="${base}?aba=${id}" class="${id === atual[0] ? 'ativa' : ''}">${esc(rot)} (${l.length})</a>`).join('')}</div>
   <div class="sec">
     ${atual[0] === 'nfse' ? '<div class="box info">Faturas com <b>nota fiscal de serviço (NFS-e)</b>. Abra a fatura e envie o <b>PDF original</b> de cada nota: ela é lida na hora e entra direto na fila de lançamento no SAP. O PDF não fica guardado, só os dados da nota.</div>' : atual[0] === 'aptas' ? '<div class="box info">Para antecipar, todos os CT-es da fatura precisam estar <b>lançados no SAP</b>. Abra a fatura, veja quais faltam e importe os XMLs originais: os já lançados ficam OK e os que faltam seguem para lançamento. Quando o laudo de auditoria de uma fatura for enviado a você, ele aparece como <b>Laudo enviado — aguardando sua resposta</b> e pode ser respondido dentro da fatura; as demais ficam como <b>Aguardando auditoria</b>. Os XMLs podem ser enviados a qualquer momento.</div>' : ''}
-    ${linhasFaturas(atual[2], resumos, aud, base, true)}
+    ${linhasFaturas(atual[2], resumos, aud, base, true, nfseStatuses)}
   </div>`;
   return layout(`Painel de antecipação — ${transportadora.nome}`, corpo, `<p>${esc(transportadora.nome)}</p><p>Atualizado em ${esc(dataHoraBr(new Date()))} · o link é sempre o mesmo, cada abertura mostra a situação do momento</p>`);
 }
@@ -492,6 +506,41 @@ function secaoNfse(fatura, nfse) {
     </div>
   </div>
   <script>${SCRIPT_NFSE}</script>`;
+}
+
+// Status das NFS-es por fatura para a lista: quantas faltam PDF, quantas foram enviadas (fila ou lançadas).
+async function carregarStatusNfseLista(db, resumos, ids) {
+  const nfComSufF = (n) => { const s = semZeros(n); return s ? `${s}-F` : ''; };
+  const docPorFatura = new Map();
+  ids.forEach((id) => {
+    const r = resumos.get(String(id));
+    const linhas = (r?.itens || []).filter((i) => i.situacao === 'NFSE');
+    if (!linhas.length) return;
+    const docs = [...new Set(linhas.map((l) => nfComSufF(l.numero_cte)).filter((d) => d && d !== '-F'))];
+    if (docs.length) docPorFatura.set(String(id), { total: linhas.length, docs });
+  });
+  if (!docPorFatura.size) return new Map();
+
+  const todosDocs = [...new Set([...docPorFatura.values()].flatMap((v) => v.docs))];
+  const [filaRows, lancRows] = await Promise.all([
+    emLotes(todosDocs, 200, async (l) => { try { const { data } = await db.from('robos_fila').select('documento,miro,descartado').eq('tipo', 'NFSE').in('documento', l); return data || []; } catch { return []; } }),
+    emLotes(todosDocs, 200, async (l) => { try { const { data } = await db.from('robos_lancamentos').select('documento,miro').eq('tipo', 'NFSE').in('documento', l); return data || []; } catch { return []; } }),
+  ]);
+
+  const filaAtiva = new Map();
+  filaRows.forEach((f) => { if (!f.descartado && !filaAtiva.has(f.documento)) filaAtiva.set(f.documento, f); });
+  const lancado = new Set(lancRows.filter((l) => l.miro).map((l) => l.documento));
+
+  const result = new Map();
+  docPorFatura.forEach((v, faturaId) => {
+    let enviadas = 0; let lancadas = 0;
+    v.docs.forEach((doc) => {
+      if (lancado.has(doc) || filaAtiva.get(doc)?.miro) { lancadas += 1; enviadas += 1; }
+      else if (filaAtiva.has(doc)) { enviadas += 1; }
+    });
+    result.set(faturaId, { total: v.total, enviadas, lancadas });
+  });
+  return result;
 }
 
 function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse }) {
@@ -768,7 +817,8 @@ export default async function handler(req, res) {
         carregarAuditoria(db, ids),
       ]);
       const blocos = classificarFaturasPortal(faturas, resumos);
-      return enviarHtml(res, 200, pagina(paginaLista({ transportadora, blocos, resumos, aud, base, aba: String(q.aba || '') })));
+      const nfseStatuses = blocos.nfse.length ? await carregarStatusNfseLista(db, resumos, blocos.nfse.map((f) => String(f.id))) : new Map();
+      return enviarHtml(res, 200, pagina(paginaLista({ transportadora, blocos, resumos, aud, base, aba: String(q.aba || ''), nfseStatuses })));
     }
 
     if (req.method === 'POST') {
