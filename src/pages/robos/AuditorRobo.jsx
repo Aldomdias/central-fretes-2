@@ -160,17 +160,25 @@ export default function AuditorRobo() {
     // Mais antigas primeiro: o que ficou para depois e o proximo da fila, nunca esquecido.
     .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))), [faturas, ativas, jaProcessadas]);
 
+  // Faturas de transportadoras ativas sem nenhum registro de execucao, independente de data de inicio.
+  // O usuario pode querer rodar o robo em faturas que entraram antes de a transportadora ser incluida na lista.
+  const semAuditoria = useMemo(() => faturas.filter((f) => ativas.has(normNome(f.transportadora))
+    && !jaProcessadas.has(String(f.id)))
+    .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))), [faturas, ativas, jaProcessadas]);
+  const qtdHistorico = semAuditoria.length - novas.length;
+
   const qtdReavaliar = useMemo(() => execucoes.filter((e) => !e.acao_executada && [DECISAO.REVISAO_AUDITOR, DECISAO.ENVIAR_LAUDO].includes(e.decisao)
     && faturas.some((f) => String(f.id) === String(e.fatura_id) && ativas.has(normNome(f.transportadora)))).length, [execucoes, faturas, ativas]);
 
-  const executarSombra = async () => {
-    const reavaliar = execucoes
+  const executarSombra = async (listaForcada = null) => {
+    const reavaliar = listaForcada ? [] : execucoes
       .filter((e) => !e.acao_executada && [DECISAO.REVISAO_AUDITOR, DECISAO.ENVIAR_LAUDO].includes(e.decisao))
       .map((e) => ({ f: faturas.find((x) => String(x.id) === String(e.fatura_id)), anterior: e }))
       .filter((x) => x.f && ativas.has(normNome(x.f.transportadora)))
       .sort((a, b) => String(a.anterior.reavaliado_em || a.anterior.executado_em).localeCompare(String(b.anterior.reavaliado_em || b.anterior.executado_em)))
       .slice(0, LIMITE_REAVALIAR);
-    const lote = novas.slice(0, LIMITE_POR_EXECUCAO);
+    const listaBase = listaForcada || novas;
+    const lote = listaBase.slice(0, LIMITE_POR_EXECUCAO);
     if (!lote.length && !reavaliar.length) { setMsg('Nada para analisar agora.'); return; }
     setRodando(true); setErro(''); setMsg('');
     pararAmd.current = false;
@@ -218,14 +226,14 @@ export default function AuditorRobo() {
           falhas.push(`${f.numero_fatura}: ${exFatura.message || exFatura}`);
         }
       }
-      setMsg(`${analisadas} nova(s) e ${reavaliadas} reavaliada(s); ${enviadas} enviada(s) para a gestao${novas.length > lote.length ? ` (restam ${novas.length - lote.length} novas, execute de novo)` : ''}${falhas.length ? `; ${falhas.length} falharam e serao tentadas de novo` : ''}. Nenhum e-mail foi enviado.`);
+      setMsg(`${analisadas} nova(s) e ${reavaliadas} reavaliada(s); ${enviadas} enviada(s) para a gestao${listaBase.length > lote.length ? ` (restam ${listaBase.length - lote.length} para analisar, execute de novo)` : ''}${falhas.length ? `; ${falhas.length} falharam e serao tentadas de novo` : ''}. Nenhum e-mail foi enviado.`);
       if (falhas.length) setErro(falhas.slice(0, 5).join(' | '));
       await registrarRodadaRobo({
         cadeia_id: globalThis.crypto.randomUUID(), origem: 'navegador', iniciado_em: new Date(inicioRodada).toISOString(),
         finalizado_em: new Date().toISOString(), duracao_ms: Date.now() - inicioRodada, calcular_nuvem: null,
-        novas_encontradas: novas.length, analisadas, reavaliadas, enviadas_gestao: enviadas, laudos, revisar,
+        novas_encontradas: listaBase.length, analisadas, reavaliadas, enviadas_gestao: enviadas, laudos, revisar,
         // O que ficou de fato pendente: todas as novas que havia menos as analisadas, mais as reavaliacoes nao feitas.
-        restantes: Math.max(novas.length - analisadas, 0) + Math.max(reavaliar.length - reavaliadas, 0), estourou_tempo: false, erros: falhas.slice(0, 50),
+        restantes: Math.max(listaBase.length - analisadas, 0) + Math.max(reavaliar.length - reavaliadas, 0), estourou_tempo: false, erros: falhas.slice(0, 50),
         faturas: resumoFaturas, executado_por: usuario,
       });
       setHistoricoVersao((v) => v + 1);
@@ -747,9 +755,18 @@ export default function AuditorRobo() {
           <span style={{ fontWeight: 400, fontSize: 12, color: '#475569' }}>
             Automatico (conforme a configuracao): {ultimaAuto ? `ultima analise em ${dataBr(ultimaAuto.executado_em)}` : 'aguardando a primeira execucao'}
           </span>
-          <button type="button" className="btn-primary audit-small-button" disabled={rodando || (!novas.length && !qtdReavaliar)} onClick={executarSombra}>
+          <button type="button" className="btn-primary audit-small-button" disabled={rodando || (!novas.length && !qtdReavaliar)} onClick={() => executarSombra(null)}>
             {rodando ? 'Trabalhando...' : 'Executar agora'}
           </button>
+          {qtdHistorico > 0 && (
+            <button
+              type="button" className="btn-secondary audit-small-button" disabled={rodando}
+              onClick={() => { if (window.confirm(`Analisar ${qtdHistorico} fatura(s) historica(s) sem auditoria (anteriores ao inicio configurado de cada transportadora)?\n\nO robo vai analisar essas faturas da mesma forma, sem enviar e-mails. Execute quantas vezes quiser ate zerar.`)) executarSombra(semAuditoria); }}
+              title="Faturas das transportadoras monitoradas que ainda nao passaram pelo robo, mesmo as anteriores ao inicio configurado"
+            >
+              Analisar historico sem auditoria ({qtdHistorico})
+            </button>
+          )}
           <button type="button" className="btn-primary audit-small-button" disabled={rodando || !prontasParaGestao.length} onClick={enviarProntas}
             title="Faturas corretas ja analisadas, ainda em auditoria: enviar todas para a aprovacao da gestao (via robo).">
             Enviar prontas para a gestao ({prontasParaGestao.length})
