@@ -35,6 +35,7 @@ import {
   base64Valido, bytesBase64, candidataPortal, classificarFaturasPortal, contarResultados, criadoPorPortal, decidirXml, faturaDoGrupo,
   situacaoRetornoOms, textoDoXmlBase64, auditoriaPortal, laudoEnviado, ROTULO_AUDITORIA_PORTAL,
 } from '../../src/utils/portalAntecipacao.js';
+import { montarTrilhaCalculo, reais } from '../../src/utils/trilhaCalculoCte.js';
 
 export const config = { maxDuration: 120 };
 
@@ -215,6 +216,9 @@ td{padding:9px;border-bottom:1px solid #e2e8f0;vertical-align:top}
 .box.ok{background:#dcfce7;border:1px solid #86efac;color:#065f46}.box.aviso{background:#fffbeb;border:1px solid #fcd34d;color:#78350f}.box.erro{background:#fef2f2;border:1px solid #fca5a5;color:#991b1b}.box.info{background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a}
 .upload{padding:14px;border:2px dashed #94a3b8;border-radius:10px;background:#f8fafc}
 .upload input[type=text]{box-sizing:border-box;width:100%;max-width:420px;padding:8px;border:1px solid #cbd5e1;border-radius:7px;font-size:13px}
+.btn-det{background:none;border:none;cursor:pointer;color:#1e3a8a;font-size:11px;padding:2px 6px;border:1px solid #bfdbfe;border-radius:5px;vertical-align:middle;margin-left:6px}
+.det-row{display:none}.det-row.aberto{display:table-row}
+.det-corpo{padding:12px 14px;background:#f8fafc;font-size:12px;line-height:1.6;border-top:2px solid #e2e8f0}
 label.small{display:block;font-size:12px;color:#64748b;margin:8px 0 4px}
 .filtros{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin:0 0 12px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px}
 .filtros label{display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:3px}
@@ -407,7 +411,33 @@ async function extrasCtes(db, resumo) {
   return { fila, xmls };
 }
 
-function blocoAuditoria(f, aud, base) {
+function htmlDetalheCalculo(trilha) {
+  if (!trilha) return '<p style="color:#64748b;font-size:12px">Detalhe não disponível.</p>';
+  const { tabela, regra, resultado, motivos } = trilha;
+  const parcelasHtml = regra.parcelas.length
+    ? regra.parcelas.map((p) => `<tr><td style="padding:2px 8px 2px 0;color:#64748b">${esc(p.nome)}</td><td style="padding:2px 0;text-align:right;white-space:nowrap">${esc(reais(p.valor))}</td></tr>`).join('')
+      + `<tr style="font-weight:700;border-top:1px solid #cbd5e1"><td style="padding:4px 8px 2px 0">Total calculado</td><td style="padding:4px 0;text-align:right">${esc(reais(regra.soma))}</td></tr>`
+    : '<tr><td colspan="2" style="color:#64748b">Parcelas não registradas.</td></tr>';
+  const tabelaInfo = [tabela.nome, tabela.rota, tabela.faixa ? `faixa ${tabela.faixa}` : ''].filter(Boolean).join(' · ') || 'Não registrada';
+  const motivosHtml = motivos.filter((m) => m.codigo !== 'DIFERENCA').map((m) => `<li style="margin-bottom:3px">${esc(m.texto)}</li>`).join('');
+  return `<div class="det-corpo"><div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:10px">
+    <div>
+      <div style="font-weight:700;margin-bottom:4px;color:#001848">Tabela aplicada</div>
+      <div>${esc(tabelaInfo)}</div>
+      <div style="color:#64748b;margin-top:4px">${esc(regra.descricao)}</div>
+    </div>
+    <div>
+      <div style="font-weight:700;margin-bottom:4px;color:#001848">Composição do frete calculado</div>
+      <table style="border-collapse:collapse;width:100%">${parcelasHtml}</table>
+    </div>
+  </div>
+  ${motivosHtml ? `<div style="border-top:1px solid #e2e8f0;padding-top:8px"><b>Análise:</b><ul style="margin:4px 0 0 16px;padding:0">${motivosHtml}</ul></div>` : ''}
+  </div>`;
+}
+
+const SCRIPT_DET = `<script>function toggleDet(id){var el=document.getElementById(id);el.className=el.className.indexOf('aberto')>=0?'det-row':'det-row aberto'}</script>`;
+
+function blocoAuditoria(f, aud, base, resultadosCte = null) {
   if (!laudoEnviado(f)) {
     const concluida = auditoriaPortal(f) === 'CONCLUIDA';
     return `<div class="sec"><h2>Auditoria da fatura</h2>
@@ -425,9 +455,16 @@ function blocoAuditoria(f, aud, base) {
   const resposta = st === 'APROVADO' || st === 'CONTESTADO'
     ? `<div class="box ${st === 'APROVADO' ? 'ok' : 'aviso'}">Laudo <b>${esc(ROTULO_CONFIRMACAO[st])}</b> em ${esc(dataBr(f.confirmacao_transportador_em))}${f.confirmacao_transportador_por ? ` por ${esc(f.confirmacao_transportador_por)}` : ''}.${f.confirmacao_transportador_observacao ? `<br>${esc(f.confirmacao_transportador_observacao)}` : ''}</div>`
     : '';
-  const tabelaDiv = divs.length ? `<div class="tw"><table><thead><tr><th>CT-e</th><th class="num">Cobrado</th><th class="num">Calculado</th><th class="num">Diferença</th><th>Sua resposta</th></tr></thead><tbody>${divs.map((d) => `<tr>
-      <td><strong>${esc(d.numero_cte || String(d.chave).slice(-9))}</strong></td><td class="num">${esc(dinheiro(d.valor_cobrado))}</td><td class="num">${esc(dinheiro(d.valor_calculado))}</td><td class="num" style="color:#b91c1c">${esc(dinheiro(d.diferenca))}</td>
-      <td>${d.resposta ? `<span class="tag ${d.resposta === 'CONCORDO' ? 'ok' : 'aviso'}">${d.resposta === 'CONCORDO' ? `Concordou (desconto ${esc(dinheiro(d.valor_desconto))})` : 'Não concordou'}</span>${d.status_validacao === 'REJEITADO' ? ' <span class="tag falta">rejeitada pela auditoria</span>' : ''}${d.justificativa ? `<div class="ch">${esc(d.justificativa)}</div>` : ''}` : '<span class="tag">sem resposta</span>'}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const tabelaDiv = divs.length ? `<div class="tw"><table><thead><tr><th>CT-e</th><th class="num">Cobrado</th><th class="num">Calculado</th><th class="num">Diferença</th><th>Sua resposta</th></tr></thead><tbody>${divs.flatMap((d, i) => {
+    const detId = `det-${i}`;
+    const trilha = resultadosCte ? resultadosCte.get(String(d.chave)) : null;
+    const btnDet = `<button class="btn-det" onclick="toggleDet('${detId}')">Ver cálculo ▾</button>`;
+    const linhaResume = `<tr>
+      <td><strong>${esc(d.numero_cte || String(d.chave).slice(-9))}</strong>${btnDet}</td><td class="num">${esc(dinheiro(d.valor_cobrado))}</td><td class="num">${esc(dinheiro(d.valor_calculado))}</td><td class="num" style="color:#b91c1c">${esc(dinheiro(d.diferenca))}</td>
+      <td>${d.resposta ? `<span class="tag ${d.resposta === 'CONCORDO' ? 'ok' : 'aviso'}">${d.resposta === 'CONCORDO' ? `Concordou (desconto ${esc(dinheiro(d.valor_desconto))})` : 'Não concordou'}</span>${d.status_validacao === 'REJEITADO' ? ' <span class="tag falta">rejeitada pela auditoria</span>' : ''}${d.justificativa ? `<div class="ch">${esc(d.justificativa)}</div>` : ''}` : '<span class="tag">sem resposta</span>'}</td></tr>`;
+    const linhaDet = `<tr id="${detId}" class="det-row"><td colspan="5">${htmlDetalheCalculo(trilha)}</td></tr>`;
+    return [linhaResume, linhaDet];
+  }).join('')}</tbody></table></div>` : '';
   const listaSemNf = semNf.length ? `<div class="box erro"><b>${semNf.length} CT-e(s) sem vínculo com a NF</b>: ${semNf.slice(0, 30).map((c) => esc(c.numero_cte || c.numero || String(c.chave_cte || c.chave || '').slice(-9))).join(', ')}${semNf.length > 30 ? ` +${semNf.length - 30}` : ''}. Responda pelo laudo.</div>` : '';
   const listaRet = ret.length ? `<div class="box aviso"><b>${ret.length} CT-e(s) retirado(s) desta fatura</b> (não serão pagos nela): ${ret.map((r) => `${esc(r.numero_cte || r.chave_cte)} (${esc(dinheiro(r.valor_cte))})`).join(', ')}.</div>` : '';
   return `<div class="sec"><h2>Auditoria da fatura</h2>
@@ -543,7 +580,7 @@ async function carregarStatusNfseLista(db, resumos, ids) {
   return result;
 }
 
-function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse }) {
+function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse, resultadosCte = null }) {
   const total = resumo?.total || 0; const lancados = resumo?.lancados || 0;
   const temNfse = Number(resumo?.nfse || 0) > 0;
   const temCte = total > 0 || !temNfse;
@@ -557,7 +594,7 @@ function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse 
     ? `<div class="card"><small>CT-es lançados no SAP</small><strong id="lancadosTxt" style="color:${total - lancados ? '#b91c1c' : '#065f46'}">${lancados} de ${total}</strong></div>`
     : `<div class="card"><small>NFS-e na fatura</small><strong>${resumo.nfse}</strong></div>`}
   </div>
-  ${blocoAuditoria(fatura, aud, base)}
+  ${blocoAuditoria(fatura, aud, base, resultadosCte)}
   ${temNfse ? secaoNfse(fatura, nfse) : ''}
   ${temCte ? `<div class="sec"><h2>CT-es da fatura</h2>
     <label style="display:inline-flex;gap:6px;align-items:center;font-size:13px;margin:0 0 8px"><input type="checkbox" id="soFaltam" onchange="var s=this.checked;document.querySelectorAll('#corpoCtes tr').forEach(function(tr){tr.style.display=s&&tr.getAttribute('data-lancado')==='1'?'none':''})"> Mostrar só os que faltam lançar</label>
@@ -578,7 +615,8 @@ function paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse 
       <div id="msgXml"></div><div id="resXml"></div>
     </div>
   </div>
-  <script>${SCRIPT_UPLOAD}</script>` : ''}`;
+  <script>${SCRIPT_UPLOAD}</script>` : ''}
+  ${SCRIPT_DET}`;
   return layout(`Fatura ${fatura.numero_fatura} — ${transportadora.nome}`, corpo, `<p>${esc(transportadora.nome)}</p><p>Fatura ${esc(fatura.numero_fatura || '-')}</p>`);
 }
 
@@ -806,8 +844,23 @@ export default async function handler(req, res) {
           carregarAuditoria(db, [String(fatura.id)]),
         ]);
         const resumo = resumos.get(String(fatura.id));
+        const divsCte = (aud.div.get(String(fatura.id)) || []).filter((d) => d.chave);
+        const resultadosCte = await (async () => {
+          if (!divsCte.length) return null;
+          const chaves = divsCte.map((d) => String(d.chave));
+          const { data } = await db.from('auditoria_cte_resultados').select('*').in('chave_cte', chaves);
+          if (!data?.length) return null;
+          const m = new Map();
+          data.forEach((r) => {
+            try {
+              const resultado = { ...r, detalhes_calculo: typeof r.detalhes_calculo === 'string' ? JSON.parse(r.detalhes_calculo) : (r.detalhes_calculo || {}) };
+              m.set(String(r.chave_cte), montarTrilhaCalculo({ resultado }));
+            } catch {}
+          });
+          return m.size ? m : null;
+        })();
         const [extras, nfse] = await Promise.all([extrasCtes(db, resumo), situacoesNfse(db, resumo, raizes)]);
-        return enviarHtml(res, 200, pagina(paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse })));
+        return enviarHtml(res, 200, pagina(paginaFatura({ transportadora, fatura, resumo, aud, extras, base, nfse, resultadosCte })));
       }
 
       const faturas = (await carregarFaturasDoGrupo(db, raizes)).filter((f) => candidataPortal(f));
