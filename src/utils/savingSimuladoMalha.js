@@ -175,9 +175,13 @@ export async function calcularSavingSimuladoPorRota(tabela, tabelas = [], { rota
   onProgress?.({ pct: 5, etapa: 'Buscando CT-es carregados' });
   const { janela, origem, realizados } = await buscarContextoRealizado(tabela);
   const canalPadrao = tabela.canal || '';
+  const rotaNorm = rota.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const faixaNorm = faixa.toLowerCase().trim();
   const realizadosDaRota = filtrarPorCompetencia(realizados, competencia).filter((row) => {
     const classificado = classificarRotaFaixaCte(row, { canalPadrao });
-    return classificado.rota === rota && classificado.faixa === faixa;
+    const rNorm = classificado.rota.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+    const fNorm = classificado.faixa.toLowerCase().trim();
+    return rNorm === rotaNorm && fNorm === faixaNorm;
   });
   if (!realizadosDaRota.length) throw new Error(`Nenhum CT-e encontrado para essa rota/faixa${competencia && competencia !== 'TODAS' ? ` em ${competencia}` : ''}.`);
   return simularContraMalha({ tabela, tabelas, realizados: realizadosDaRota, origem, janela, onProgress });
