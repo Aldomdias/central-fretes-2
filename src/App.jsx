@@ -61,6 +61,7 @@ import PerguntasIaPage from './pages/PerguntasIaPage';
 import AdaMonitorPage from './pages/AdaMonitorPage';
 import AlertasCteValorPage from './pages/AlertasCteValorPage';
 import PainelBlackPage from './pages/PainelBlackPage';
+import MetasPage from './pages/MetasPage';
 import { useFreteStore } from './data/store';
 import { carregarSessao, carregarUsuariosAsync, contaSomentePainelBlack, MODULOS_SISTEMA, sairLocal, usuarioPodeAdministrarUsuarios, usuarioTemAcesso } from './utils/authLocal';
 import { lerEstadoUrlNegociacao, sincronizarPaginaAppNaUrl } from './utils/negociacaoUrlState';
@@ -86,6 +87,7 @@ const PAGINAS_PERMITIDAS = [
   'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema', 'ada-monitor',
   'importar-descontos-obtidos', 'painel-descontos-obtidos',
   'gestao-contratos', 'autorizacoes-transporte-b2c', 'autorizacoes-transporte-atacado', 'autorizacoes-transporte-lotacao', 'autorizacoes-suprimentos', 'robos', 'alertas-cte-valor', 'consulta-tracking', 'painel-black',
+  'metas',
 ];
 
 function primeiraPaginaPermitida(usuario) {
@@ -318,6 +320,7 @@ export default function App() {
     'alertas-cte-valor': <AlertasCteValorPage sessao={sessao} />,
     'consulta-tracking': <ConsultaTrackingPage />,
     'painel-black': <PainelBlackPage />,
+    metas: <MetasPage />,
     transportadoras: <TransportadorasPage transportadoras={transportadorasMemo} transportadoraSelecionadaId={transportadoraSelecionadaId} origemSelecionadaId={origemSelecionadaId} onOpenTransportadora={abrirTransportadora} onOpenOrigem={setOrigemSelecionadaId} onVoltar={voltarTransportadoras} store={store} sessao={sessao} />,
   };
 
