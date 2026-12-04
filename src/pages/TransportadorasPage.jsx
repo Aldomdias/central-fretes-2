@@ -2162,7 +2162,11 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
   const [feedback, setFeedback] = useState('');
   const [secaoAberta, setSecaoAberta] = useState(false);
   const [observacao, setObservacao] = useState('');
+  const [origemUpload, setOrigemUpload] = useState('');
+  const [dataDocumento, setDataDocumento] = useState('');
   const inputRef = useRef(null);
+  const origens = (transportadora?.origens || []).map((o) => o.cidade).filter(Boolean);
+  const origensUnicas = [...new Set(origens)].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
   const carregar = async () => {
     if (!transportadora?.id) return;
@@ -2181,6 +2185,8 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
     setItens(null);
     setFeedback('');
     setObservacao('');
+    setOrigemUpload('');
+    setDataDocumento('');
     setSecaoAberta(false);
     carregar();
   }, [transportadora?.id]);
@@ -2198,12 +2204,16 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
         await enviarTabelaFisica(transportadora.id, transportadora.nome, arquivo, {
           observacao,
           enviadoPor: sessaoNome || '',
+          origem: origemUpload,
+          dataDocumento,
         });
       } catch (error) {
         erros.push(`${arquivo.name}: ${error.message}`);
       }
     }
     setObservacao('');
+    setOrigemUpload('');
+    setDataDocumento('');
     await carregar();
     if (erros.length) {
       setFeedback(`Erro: ${erros.join(' | ')}`);
@@ -2236,7 +2246,7 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
     <div className="form-card" style={{ marginTop: 12, padding: 16, background: '#f8fafc', borderRadius: 8 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <div>
-          <strong style={{ fontSize: '0.9rem' }}>Tabelas físicas originais</strong>
+          <strong style={{ fontSize: '0.9rem' }}>Tabelas originais</strong>
           {total !== null && total > 0 ? <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--muted)' }}>{total} arquivo(s)</span> : null}
         </div>
         <button
@@ -2251,20 +2261,24 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
       {secaoAberta ? (
         <div style={{ marginTop: 12 }}>
           <p style={{ fontSize: 12, color: 'var(--muted)', margin: '0 0 12px' }}>
-            Arquivos originais enviados pela transportadora (PDF, XLS, XLSX etc.). Use para consultar a tabela de origem ou enviar para a IA comparar com o cadastro.
+            Arquivos originais da transportadora (PDF, XLS, XLSX etc.). Use para consultar ou enviar para a IA comparar com o cadastro.
           </p>
           {carregando && !itens ? <div style={{ fontSize: 12, color: 'var(--muted)' }}>Carregando...</div> : null}
-          {itens && itens.length === 0 && !carregando ? <div style={{ fontSize: 12, color: 'var(--muted)' }}>Nenhuma tabela física cadastrada ainda.</div> : null}
+          {itens && itens.length === 0 && !carregando ? <div style={{ fontSize: 12, color: 'var(--muted)' }}>Nenhuma tabela original cadastrada ainda.</div> : null}
           {itens && itens.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
               {itens.map((item) => (
                 <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: '#fff', border: '1px solid var(--border)', borderRadius: 6 }}>
                   <span style={{ fontSize: 18 }}>{/pdf/i.test(item.tipo_mime || '') ? '📄' : /sheet|excel|xls/i.test(item.tipo_mime || '') ? '📊' : '📎'}</span>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.nome_arquivo}</div>
+                    <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {item.origem ? <span style={{ marginRight: 6, fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1' }}>{item.origem}</span> : null}
+                      {item.nome_arquivo}
+                    </div>
                     <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                      {item.enviado_em ? new Date(item.enviado_em).toLocaleDateString('pt-BR') : ''}
-                      {item.enviado_por ? ` · por ${item.enviado_por}` : ''}
+                      {item.data_documento ? `Vigência ${new Date(item.data_documento + 'T12:00:00').toLocaleDateString('pt-BR')} · ` : ''}
+                      {`Upload ${item.enviado_em ? new Date(item.enviado_em).toLocaleDateString('pt-BR') : ''}`}
+                      {item.enviado_por ? ` por ${item.enviado_por}` : ''}
                       {item.tamanho_bytes ? ` · ${formatarTamanho(item.tamanho_bytes)}` : ''}
                       {item.observacao ? ` · ${item.observacao}` : ''}
                     </div>
@@ -2276,25 +2290,57 @@ function TabelasFisicasSection({ transportadora, podeEditar, sessaoNome }) {
             </div>
           ) : null}
           {podeEditar ? (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 4 }}>
-              <input
-                type="text"
-                placeholder="Observação (opcional)"
-                value={observacao}
-                onChange={(e) => setObservacao(e.target.value)}
-                style={{ flex: 1, minWidth: 160, fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4 }}
-                disabled={carregando}
-              />
-              <input ref={inputRef} type="file" hidden multiple accept=".pdf,.xls,.xlsx,.xlsm,.csv,.zip,.rar,.doc,.docx" onChange={enviar} />
-              <button
-                type="button"
-                className="btn-primary"
-                style={{ fontSize: 13 }}
-                disabled={carregando}
-                onClick={() => inputRef.current?.click()}
-              >
-                {carregando ? 'Enviando...' : '＋ Anexar arquivo'}
-              </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {origensUnicas.length > 0 ? (
+                  <select
+                    value={origemUpload}
+                    onChange={(e) => setOrigemUpload(e.target.value)}
+                    style={{ fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4, minWidth: 140 }}
+                    disabled={carregando}
+                  >
+                    <option value="">Origem (opcional)</option>
+                    {origensUnicas.map((o) => <option key={o} value={o}>{o}</option>)}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    placeholder="Origem (opcional)"
+                    value={origemUpload}
+                    onChange={(e) => setOrigemUpload(e.target.value)}
+                    style={{ fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4, minWidth: 140 }}
+                    disabled={carregando}
+                  />
+                )}
+                <input
+                  type="date"
+                  title="Data do documento (vigência ou emissão)"
+                  value={dataDocumento}
+                  onChange={(e) => setDataDocumento(e.target.value)}
+                  style={{ fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4 }}
+                  disabled={carregando}
+                />
+                <input
+                  type="text"
+                  placeholder="Observação (opcional)"
+                  value={observacao}
+                  onChange={(e) => setObservacao(e.target.value)}
+                  style={{ flex: 1, minWidth: 160, fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 4 }}
+                  disabled={carregando}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input ref={inputRef} type="file" hidden multiple accept=".pdf,.xls,.xlsx,.xlsm,.csv,.zip,.rar,.doc,.docx" onChange={enviar} />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ fontSize: 13 }}
+                  disabled={carregando}
+                  onClick={() => inputRef.current?.click()}
+                >
+                  {carregando ? 'Enviando...' : '＋ Anexar arquivo'}
+                </button>
+              </div>
             </div>
           ) : null}
           {feedback ? <div className={`mini-feedback ${feedback.includes('Erro') || feedback.includes('erro') ? 'error' : 'info'} top-space`} style={{ marginTop: 8 }}>{feedback}</div> : null}
