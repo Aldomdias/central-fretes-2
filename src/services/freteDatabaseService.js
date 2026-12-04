@@ -443,6 +443,8 @@ function mapBaseToTables(transportadoras) {
       cnpj_raiz: onlyDigitsDb(transportadora.cnpjRaiz || transportadora.cnpj).slice(0, 8) || null,
       tde: toNumberOrNull(transportadora.tde) ?? 0,
       tde_cnpjs: normalizarRegrasTde(transportadora.tdeCnpjs, transportadora.tde),
+      nome_grupo: transportadora.nome_grupo || transportadora.nomeGrupo || null,
+      prazo_pagamento_negociado: toNumberOrNull(transportadora.prazo_pagamento_negociado ?? transportadora.prazoPagamentoNegociado) || null,
     });
 
     (transportadora.origens || []).forEach((origem) => {

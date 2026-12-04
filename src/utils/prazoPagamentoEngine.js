@@ -151,3 +151,82 @@ export function detectarPrazosAtipicos(linhas, { minAmostras = 5, desvioMinimoDi
 
   return atipicos.sort((a, b) => Math.abs(b.desvio) - Math.abs(a.desvio));
 }
+
+// ---------------------------------------------------------------------------
+// Unificação de nomes de transportadora via cadastro
+// ---------------------------------------------------------------------------
+
+function normalizarNomePrazo(nome) {
+  return String(nome || '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim();
+}
+
+// Constrói mapa normNome → transportadora a partir do cadastro carregado do DB.
+export function construirMapaTransportadoras(lista = []) {
+  const mapa = new Map();
+  lista.forEach((t) => {
+    const chave = normalizarNomePrazo(t.nome);
+    if (chave) mapa.set(chave, t);
+  });
+  return mapa;
+}
+
+function matchTransportadora(chave, mapa) {
+  if (mapa.has(chave)) return mapa.get(chave);
+  // Starts-with em ambas as direções (captura abreviações no CT-e)
+  for (const [dbChave, t] of mapa.entries()) {
+    if (chave.startsWith(dbChave + ' ') || dbChave.startsWith(chave + ' ')) return t;
+  }
+  // Matching pelas 2 primeiras palavras significativas
+  const palavras = chave.split(' ').filter((w) => w.length > 1).slice(0, 2);
+  if (palavras.length < 2) return null;
+  const prefixo = palavras.join(' ');
+  for (const [dbChave, t] of mapa.entries()) {
+    const dbPalavras = dbChave.split(' ').filter((w) => w.length > 1);
+    if (dbPalavras.length >= 2 && dbPalavras.slice(0, 2).join(' ') === prefixo) return t;
+  }
+  return null;
+}
+
+// Resolve o nome unificado e prazo negociado de um CT-e pelo cadastro.
+// Se não encontrar vínculo, retorna vinculada=false (mostra asterisco).
+export function resolverTransportadora(nomeCte, mapa) {
+  const nomeOriginal = nomeCte || '(sem transportadora)';
+  if (!mapa?.size) return { nomeUnificado: nomeOriginal, prazoNegociado: null, vinculada: false };
+  const chave = normalizarNomePrazo(nomeCte);
+  const t = matchTransportadora(chave, mapa);
+  if (t) {
+    return {
+      nomeUnificado: t.nome_grupo || t.nome,
+      prazoNegociado: t.prazo_pagamento_negociado ?? null,
+      vinculada: true,
+    };
+  }
+  return { nomeUnificado: nomeOriginal, prazoNegociado: null, vinculada: false };
+}
+
+// Agrupa as linhas pelo nome unificado e calcula indicadores por grupo.
+export function agruparPorUnificado(linhas, mapaTransportadoras) {
+  const grupos = new Map();
+  linhas.forEach((l) => {
+    const { nomeUnificado, prazoNegociado, vinculada } = resolverTransportadora(l.transportadora, mapaTransportadoras);
+    if (!grupos.has(nomeUnificado)) {
+      grupos.set(nomeUnificado, { itens: [], prazoNegociado, vinculada });
+    }
+    const g = grupos.get(nomeUnificado);
+    g.itens.push(l);
+    if (prazoNegociado != null && g.prazoNegociado == null) g.prazoNegociado = prazoNegociado;
+  });
+  return [...grupos.entries()]
+    .map(([chave, { itens, prazoNegociado, vinculada }]) => ({
+      chave,
+      prazoNegociado,
+      vinculada,
+      ...calcularIndicadores(itens),
+    }))
+    .sort((a, b) => b.valorTotal - a.valorTotal);
+}

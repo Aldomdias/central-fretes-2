@@ -1823,6 +1823,18 @@ export async function carregarDetalhesFaturaSupabase(faturaId) {
 // emissão real do CT-e (data em que a carga foi entregue e o
 // transportador finalmente emitiu o documento).
 // ============================================================
+export async function carregarTransportadorasGrupoPrazo() {
+  if (!isSupabaseConfigured()) return [];
+  const supabase = ensureClient();
+  const { data, error } = await supabase
+    .from('transportadoras')
+    .select('id, nome, nome_grupo, prazo_pagamento_negociado')
+    .eq('status', 'Ativa')
+    .range(0, 999);
+  if (error) return [];
+  return data || [];
+}
+
 export async function carregarPrazosPagamentoSupabase({
   dataInicio,
   dataFim,
