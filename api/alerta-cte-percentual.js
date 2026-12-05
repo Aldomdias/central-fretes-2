@@ -158,6 +158,48 @@ function corCalorEmail(val, max) {
   return `hsl(0,${Math.round(70 + r * 20)}%,${Math.round(52 - r * 15)}%)`;
 }
 
+function montarMatrizHtml(alertas) {
+  const m = {}; const oSet = new Set(); const dSet = new Set();
+  for (const a of alertas) {
+    const o = a.uf_origem; const d = a.uf_destino;
+    if (!o || !d) continue;
+    oSet.add(o); dSet.add(d);
+    const k = `${o}|${d}`;
+    if (!m[k]) m[k] = { qtd: 0, soma: 0, max: 0 };
+    const p = Number(a.percentual_frete || 0);
+    m[k].qtd++; m[k].soma += p; if (p > m[k].max) m[k].max = p;
+  }
+  for (const v of Object.values(m)) v.avg = v.qtd ? v.soma / v.qtd : 0;
+  const origens = [...oSet].sort(); const destinos = [...dSet].sort();
+  if (!origens.length) return '';
+  const maxMat = Math.max(...Object.values(m).map((v) => v.avg), 1);
+  const th = 'padding:3px 5px;font-size:9px;font-weight:700;background:#f8fafc;border:1px solid #e2e8f0;white-space:nowrap;text-align:center';
+  return `<div style="overflow-x:auto;margin-top:10px">
+<table style="border-collapse:collapse;font-size:9px">
+<thead><tr>
+  <th style="${th};background:#f1f5f9">↓orig dest→</th>
+  ${destinos.map((d) => `<th style="${th};color:#1D4ED8">${esc(d)}</th>`).join('')}
+</tr></thead>
+<tbody>${origens.map((o) => `<tr>
+  <td style="${th};color:#7C3AED">${esc(o)}</td>
+  ${destinos.map((d) => {
+    const cell = m[`${o}|${d}`];
+    const val = cell ? cell.avg : 0;
+    const r = val > 0 ? Math.min(val / maxMat, 1) : 0;
+    let cor = 'transparent';
+    if (val > 0) {
+      if (r < 0.4) cor = corCalorEmail(val, maxMat);
+      else cor = corCalorEmail(val, maxMat);
+    }
+    const dark = r > 0.5;
+    return `<td style="padding:2px 4px;text-align:center;background:${val > 0 ? corCalorEmail(val, maxMat) : 'transparent'};border:1px solid #f1f5f9;min-width:28px"
+      title="${cell ? `${esc(o)}→${esc(d)}: ${cell.qtd} CT-e(s) · ${cell.avg.toFixed(1)}%` : ''}"
+    >${cell ? `<span style="font-weight:700;color:${dark ? '#fff' : '#1e293b'}">${cell.avg.toFixed(0)}%</span>` : '<span style="color:#ddd">·</span>'}</td>`;
+  }).join('')}
+</tr>`).join('')}
+</tbody></table></div>`;
+}
+
 function montarMapaSvgEmail(porUf) {
   const maxAvg = Math.max(...porUf.map((u) => u.avg), 1);
   const ufMap = Object.fromEntries(porUf.map((u) => [u.uf, u]));
@@ -230,6 +272,8 @@ function montarHtml(alertas, canal, limiar, link) {
   <div>
     <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Mapa · origem (% médio)</div>
     ${montarMapaSvgEmail(porUf)}
+    <div style="font-size:11px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-top:12px;margin-bottom:4px">Matriz origem × destino</div>
+    ${montarMatrizHtml(alertas)}
   </div>
   <div>
     <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (UF)</div>

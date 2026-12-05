@@ -54,10 +54,12 @@ function corCalor(val, max) {
 }
 
 function MapaCalorBrasil({ alertas }) {
-  const [dim, setDim] = useState('origem');
+  const [view, setView] = useState('mapa');   // 'mapa' | 'matriz'
+  const [dim, setDim] = useState('origem');   // só no mapa
   const [metrica, setMetrica] = useState('pct');
   const [hover, setHover] = useState(null);
 
+  // ── Mapa bubble ──────────────────────────────────────────────────────────────
   const dadosPorUf = useMemo(() => {
     const map = {};
     for (const a of alertas) {
@@ -74,68 +76,145 @@ function MapaCalorBrasil({ alertas }) {
     return map;
   }, [alertas, dim]);
 
-  const maxValor = useMemo(() => {
+  const maxValorMapa = useMemo(() => {
     const vals = Object.values(dadosPorUf).map((d) => metrica === 'pct' ? d.avgPct : d.qtd);
     return Math.max(...vals, 1);
   }, [dadosPorUf, metrica]);
 
+  // ── Matriz origem × destino ──────────────────────────────────────────────────
+  const { origens, destinos, matrizMap, maxMatriz } = useMemo(() => {
+    const m = {};
+    const oSet = new Set(); const dSet = new Set();
+    for (const a of alertas) {
+      const o = a.uf_origem; const d = a.uf_destino;
+      if (!o || !d) continue;
+      oSet.add(o); dSet.add(d);
+      const k = `${o}|${d}`;
+      if (!m[k]) m[k] = { qtd: 0, somaPct: 0, maxPct: 0 };
+      const p = Number(a.percentual_frete || 0);
+      m[k].qtd++; m[k].somaPct += p;
+      if (p > m[k].maxPct) m[k].maxPct = p;
+    }
+    for (const d of Object.values(m)) d.avgPct = d.qtd ? d.somaPct / d.qtd : 0;
+    const origens = [...oSet].sort();
+    const destinos = [...dSet].sort();
+    const vals = Object.values(m).map((d) => metrica === 'pct' ? d.avgPct : d.qtd);
+    const maxMatriz = Math.max(...vals, 1);
+    return { origens, destinos, matrizMap: m, maxMatriz };
+  }, [alertas, metrica]);
+
+  const thM = { padding: '4px 6px', fontSize: 10, fontWeight: 700, background: '#f8fafc', border: '1px solid #e2e8f0', whiteSpace: 'nowrap', position: 'sticky' };
+
   return (
     <div>
+      {/* Controles */}
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12, fontWeight: 700, color: '#374151', textTransform: 'uppercase', letterSpacing: .5 }}>Mapa de calor</span>
-        {['origem', 'destino'].map((d) => (
-          <button key={d} type="button" className={dim === d ? 'btn-primary' : 'btn-secondary'}
-            onClick={() => setDim(d)} style={{ fontSize: 11, padding: '3px 10px' }}>
-            {d === 'origem' ? 'Origem' : 'Destino'}
-          </button>
+        {[['mapa', 'Mapa'], ['matriz', 'Matriz']].map(([k, l]) => (
+          <button key={k} type="button" className={view === k ? 'btn-primary' : 'btn-secondary'}
+            onClick={() => setView(k)} style={{ fontSize: 11, padding: '3px 10px' }}>{l}</button>
         ))}
+        {view === 'mapa' && <>
+          <span style={{ color: '#cbd5e1' }}>|</span>
+          {['origem', 'destino'].map((d) => (
+            <button key={d} type="button" className={dim === d ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setDim(d)} style={{ fontSize: 11, padding: '3px 10px' }}>
+              {d === 'origem' ? 'Origem' : 'Destino'}
+            </button>
+          ))}
+        </>}
         <span style={{ color: '#cbd5e1' }}>|</span>
-        {[['pct', '% frete'], ['qtd', 'Quantidade']].map(([k, l]) => (
+        {[['pct', '% frete'], ['qtd', 'Qtd']].map(([k, l]) => (
           <button key={k} type="button" className={metrica === k ? 'btn-primary' : 'btn-secondary'}
-            onClick={() => setMetrica(k)} style={{ fontSize: 11, padding: '3px 10px' }}>
-            {l}
-          </button>
+            onClick={() => setMetrica(k)} style={{ fontSize: 11, padding: '3px 10px' }}>{l}</button>
         ))}
       </div>
-      <div style={{ position: 'relative', display: 'inline-block' }}>
-        <svg viewBox="0 0 260 275" width={260} height={275} style={{ display: 'block' }}>
-          {ESTADOS_BR.map(({ uf, x, y }) => {
-            const d = dadosPorUf[uf];
-            const val = d ? (metrica === 'pct' ? d.avgPct : d.qtd) : 0;
-            const cor = val > 0 ? corCalor(val, maxValor) : '#e2e8f0';
-            const r = d ? 10 + (val / maxValor) * 7 : 9;
-            return (
-              <g key={uf}
-                onMouseEnter={(e) => setHover({ uf, dados: d, ex: e.clientX, ey: e.clientY })}
-                onMouseMove={(e) => setHover((h) => h ? { ...h, ex: e.clientX, ey: e.clientY } : h)}
-                onMouseLeave={() => setHover(null)}
-                style={{ cursor: d ? 'crosshair' : 'default' }}>
-                <circle cx={x} cy={y} r={r} fill={cor} stroke="#fff" strokeWidth={1.5} opacity={d ? 1 : 0.55} />
-                <text x={x} y={y + 1} textAnchor="middle" dominantBaseline="middle"
-                  style={{ fontSize: 7, fill: d ? '#1e293b' : '#94a3b8', fontWeight: d ? 700 : 400, pointerEvents: 'none', userSelect: 'none' }}>
-                  {uf}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-        {hover?.dados ? (
-          <div style={{
-            position: 'fixed', top: hover.ey + 14, left: hover.ex + 14, zIndex: 1000,
-            background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8,
-            padding: '8px 12px', boxShadow: '0 4px 20px rgba(0,0,0,.13)',
-            fontSize: 12, minWidth: 155, pointerEvents: 'none',
-          }}>
-            <strong style={{ fontSize: 14 }}>{hover.uf} — {dim === 'origem' ? 'origem' : 'destino'}</strong>
-            <div style={{ marginTop: 5, display: 'grid', gap: 3 }}>
-              <div>CT-es: <strong>{hover.dados.qtd}</strong></div>
-              <div>% médio: <strong style={{ color: corPct(hover.dados.avgPct) }}>{pctFmt(hover.dados.avgPct)}</strong></div>
-              <div>Pico: <strong style={{ color: corPct(hover.dados.maxPct) }}>{pctFmt(hover.dados.maxPct)}</strong></div>
-              <div>Frete total: <strong>{moeda(hover.dados.somaCte)}</strong></div>
+
+      {/* Mapa bubble */}
+      {view === 'mapa' && (
+        <div style={{ position: 'relative', display: 'inline-block' }}>
+          <svg viewBox="0 0 260 275" width={260} height={275} style={{ display: 'block' }}>
+            {ESTADOS_BR.map(({ uf, x, y }) => {
+              const d = dadosPorUf[uf];
+              const val = d ? (metrica === 'pct' ? d.avgPct : d.qtd) : 0;
+              const cor = val > 0 ? corCalor(val, maxValorMapa) : '#e2e8f0';
+              const r = d ? 10 + (val / maxValorMapa) * 7 : 9;
+              return (
+                <g key={uf}
+                  onMouseEnter={(e) => setHover({ uf, dados: d, ex: e.clientX, ey: e.clientY })}
+                  onMouseMove={(e) => setHover((h) => h ? { ...h, ex: e.clientX, ey: e.clientY } : h)}
+                  onMouseLeave={() => setHover(null)}
+                  style={{ cursor: d ? 'crosshair' : 'default' }}>
+                  <circle cx={x} cy={y} r={r} fill={cor} stroke="#fff" strokeWidth={1.5} opacity={d ? 1 : 0.55} />
+                  <text x={x} y={y + 1} textAnchor="middle" dominantBaseline="middle"
+                    style={{ fontSize: 7, fill: d ? '#1e293b' : '#94a3b8', fontWeight: d ? 700 : 400, pointerEvents: 'none', userSelect: 'none' }}>
+                    {uf}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+          {hover?.dados ? (
+            <div style={{
+              position: 'fixed', top: hover.ey + 14, left: hover.ex + 14, zIndex: 1000,
+              background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8,
+              padding: '8px 12px', boxShadow: '0 4px 20px rgba(0,0,0,.13)',
+              fontSize: 12, minWidth: 155, pointerEvents: 'none',
+            }}>
+              <strong style={{ fontSize: 14 }}>{hover.uf} — {dim === 'origem' ? 'origem' : 'destino'}</strong>
+              <div style={{ marginTop: 5, display: 'grid', gap: 3 }}>
+                <div>CT-es: <strong>{hover.dados.qtd}</strong></div>
+                <div>% médio: <strong style={{ color: corPct(hover.dados.avgPct) }}>{pctFmt(hover.dados.avgPct)}</strong></div>
+                <div>Pico: <strong style={{ color: corPct(hover.dados.maxPct) }}>{pctFmt(hover.dados.maxPct)}</strong></div>
+                <div>Frete total: <strong>{moeda(hover.dados.somaCte)}</strong></div>
+              </div>
             </div>
-          </div>
-        ) : null}
-      </div>
+          ) : null}
+        </div>
+      )}
+
+      {/* Matriz origem × destino */}
+      {view === 'matriz' && (
+        <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: 320, maxWidth: '100%' }}>
+          {origens.length === 0
+            ? <p style={{ fontSize: 12, color: '#94a3b8' }}>Sem dados suficientes para a matriz.</p>
+            : (
+              <table style={{ borderCollapse: 'collapse', fontSize: 10 }}>
+                <thead>
+                  <tr>
+                    <th style={{ ...thM, top: 0, left: 0, zIndex: 3, background: '#f1f5f9' }}>Orig ↓ Dest →</th>
+                    {destinos.map((d) => (
+                      <th key={d} style={{ ...thM, top: 0, zIndex: 2, textAlign: 'center', color: '#1D4ED8' }}>{d}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {origens.map((o) => (
+                    <tr key={o}>
+                      <td style={{ ...thM, left: 0, zIndex: 1, color: '#7C3AED', fontWeight: 700 }}>{o}</td>
+                      {destinos.map((d) => {
+                        const cell = matrizMap[`${o}|${d}`];
+                        const val = cell ? (metrica === 'pct' ? cell.avgPct : cell.qtd) : 0;
+                        const cor = val > 0 ? corCalor(val, maxMatriz) : 'transparent';
+                        return (
+                          <td key={d}
+                            style={{ padding: '3px 5px', textAlign: 'center', background: cor, border: '1px solid #f1f5f9', cursor: cell ? 'default' : 'default', minWidth: 32 }}
+                            title={cell ? `${o} → ${d}: ${cell.qtd} CT-e(s) · % médio ${cell.avgPct.toFixed(1)} · pico ${cell.maxPct.toFixed(1)}` : ''}>
+                            {cell
+                              ? <span style={{ fontWeight: 700, color: val / maxMatriz > 0.5 ? '#fff' : '#1e293b' }}>
+                                  {metrica === 'pct' ? cell.avgPct.toFixed(0) + '%' : cell.qtd}
+                                </span>
+                              : <span style={{ color: '#e2e8f0' }}>·</span>}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+        </div>
+      )}
     </div>
   );
 }
@@ -186,9 +265,359 @@ function useResumo(alertas) {
   }, [alertas]);
 }
 
+// ─── Gerador de laudo HTML interativo ────────────────────────────────────────
+
+function gerarLaudoHtml(alertas, canal, limiar) {
+  const hoje = new Date().toLocaleDateString('pt-BR');
+  const cabColor = canal === 'B2C' ? '#0F766E' : '#1D4ED8';
+
+  const dados = alertas.map((a) => ({
+    id: a.id,
+    num: a.numero_cte || '',
+    dt: a.data_emissao ? String(a.data_emissao).slice(0, 10) : '',
+    tr: a.transportadora || '',
+    uo: a.uf_origem || '',
+    ud: a.uf_destino || '',
+    co: a.cidade_origem || '',
+    cd: a.cidade_destino || '',
+    nf: Number(a.valor_nf || 0),
+    cte: Number(a.valor_cte || 0),
+    pct: Number(a.percentual_frete || 0),
+    st: a.status || '',
+  }));
+
+  // Escapa backtick e < para evitar problemas no template literal e no HTML
+  const dadosJson = JSON.stringify(dados).replace(/`/g, '\\u0060').replace(/</g, '\\u003c');
+  const estadosJson = JSON.stringify(ESTADOS_BR);
+
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laudo Frete % \u2014 ${canal} \u2014 ${hoje}</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Arial,Helvetica,sans-serif;background:#f1f5f9;color:#0f172a;font-size:13px}
+#app{max-width:1200px;margin:0 auto;padding:16px}
+.hdr{background:${cabColor};border-radius:10px;padding:16px 20px;color:#fff;margin-bottom:14px}
+.hdr-sub{font-size:10px;text-transform:uppercase;letter-spacing:1px;opacity:.75;margin-bottom:4px}
+.hdr-title{font-size:18px;font-weight:800;margin-bottom:10px}
+.kpis{display:flex;gap:14px;flex-wrap:wrap}
+.kpi{background:rgba(255,255,255,.18);border-radius:7px;padding:8px 14px}
+.kpi-val{font-size:22px;font-weight:900}
+.kpi-lbl{font-size:10px;opacity:.8}
+.filtros{background:#fff;border-radius:8px;padding:12px 16px;margin-bottom:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;border:1px solid #e2e8f0;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.filtros label{font-size:11px;font-weight:700;color:#374151;display:flex;flex-direction:column;gap:3px}
+.filtros input,.filtros select{border:1px solid #cbd5e1;border-radius:5px;padding:5px 8px;font-size:12px;outline:none;color:#0f172a}
+.filtros input:focus,.filtros select:focus{border-color:#6366f1}
+.btn{padding:6px 14px;border-radius:5px;border:none;cursor:pointer;font-size:12px;font-weight:700}
+.btn-pri{background:#6366f1;color:#fff}
+.btn-sec{background:#f1f5f9;color:#374151;border:1px solid #cbd5e1}
+.grid3{display:grid;grid-template-columns:260px 1fr 1fr;gap:14px;margin-bottom:14px;align-items:start}
+.card{background:#fff;border-radius:8px;padding:14px;border:1px solid #e2e8f0;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.card-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#374151;margin-bottom:10px}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;padding:7px 10px;background:#f8fafc;border-bottom:2px solid #e2e8f0;font-size:11px;white-space:nowrap;cursor:pointer;user-select:none}
+th:hover{background:#f1f5f9}
+td{padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;vertical-align:top}
+tr:hover td{background:#fafafa}
+.mat-wrap{background:#fff;border-radius:8px;padding:14px;border:1px solid #e2e8f0;margin-bottom:14px;overflow-x:auto;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.mat-wrap table{width:auto;min-width:100%}
+.mat-wrap th,.mat-wrap td{padding:3px 6px;font-size:9px;border:1px solid #e2e8f0;white-space:nowrap}
+.mat-wrap td{cursor:pointer}
+.mat-wrap td:hover{opacity:.75}
+.pager{display:flex;gap:6px;align-items:center;padding:10px 0;font-size:12px}
+.pager button{padding:4px 10px;border-radius:4px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;font-size:12px}
+.pager button:hover:not([disabled]){background:#f1f5f9}
+.pager button[disabled]{opacity:.4;cursor:default}
+.row-cl{cursor:pointer}
+.row-cl:hover td{background:#ede9fe!important}
+.btn-print{position:fixed;top:14px;right:14px;z-index:999;background:#6366f1;color:#fff;border:none;padding:8px 18px;border-radius:6px;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.btn-print:hover{background:#4f46e5}
+@media print{
+  .filtros,.pager,.btn-print{display:none!important}
+  body{background:#fff}
+  #app{padding:8px}
+  .card,.mat-wrap{box-shadow:none}
+  .hdr,.kpi{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #mapa-svg circle,.mat-wrap td{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .grid3{break-inside:avoid}
+  .mat-wrap{break-inside:avoid;page-break-before:auto}
+  .card{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<button class="btn-print" onclick="window.print()">🖨 Salvar PDF</button>
+<div id="app">
+  <div class="hdr">
+    <div class="hdr-sub">Central de Fretes \u2014 Frete % \u2014 Canal ${canal}</div>
+    <div class="hdr-title" id="hdr-title">Carregando...</div>
+    <div class="kpis" id="kpis"></div>
+  </div>
+  <div class="filtros">
+    <label>Transportadora<input id="f-tr" type="text" placeholder="Buscar..." oninput="aplicar()"></label>
+    <label>UF Origem<input id="f-uo" type="text" maxlength="2" placeholder="ex: SP" oninput="aplicar()"></label>
+    <label>UF Destino<input id="f-ud" type="text" maxlength="2" placeholder="ex: RJ" oninput="aplicar()"></label>
+    <label>% m\u00ednimo<input id="f-pm" type="number" min="0" max="100" step="1" value="${limiar}" oninput="aplicar()"></label>
+    <label>Data in\u00edcio<input id="f-di" type="date" oninput="aplicar()"></label>
+    <label>Data fim<input id="f-df" type="date" oninput="aplicar()"></label>
+    <label>Status<select id="f-st" onchange="aplicar()">
+      <option value="">Todos</option><option>novo</option><option>em_analise</option><option>resolvido</option><option>ignorado</option>
+    </select></label>
+    <div style="display:flex;gap:6px;align-items:flex-end">
+      <button class="btn btn-pri" onclick="aplicar()">Filtrar</button>
+      <button class="btn btn-sec" onclick="limpar()">Limpar</button>
+    </div>
+  </div>
+  <div class="grid3">
+    <div class="card">
+      <div class="card-title">Mapa \u00b7 Origem</div>
+      <svg id="mapa-svg" viewBox="0 0 260 275" width="232" height="246" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div style="font-size:10px;color:#94a3b8;margin-top:6px">Clique em um estado para filtrar</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Top Origens (UF)</div>
+      <div id="top-uf"></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Top Transportadoras</div>
+      <div id="top-tr"></div>
+    </div>
+  </div>
+  <div class="mat-wrap">
+    <div class="card-title" style="margin-bottom:8px">Matriz Origem \u00d7 Destino
+      <span style="font-size:10px;color:#64748b;font-weight:400">(clique em uma c\u00e9lula para filtrar)</span>
+    </div>
+    <div id="mat"></div>
+  </div>
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-title" id="dtl-title">Detalhamento</div>
+    <div style="overflow-x:auto"><table><thead id="dtl-head"></thead><tbody id="dtl-body"></tbody></table></div>
+    <div class="pager" id="pager"></div>
+  </div>
+  <p style="font-size:11px;color:#94a3b8;text-align:center;padding:8px 0">
+    Central de Fretes \u00b7 laudo gerado em ${hoje} \u00b7 canal ${canal} \u00b7 limiar ${limiar}%
+  </p>
+</div>
+<script>
+var DADOS = ${dadosJson};
+var EST = ${estadosJson};
+var LIMIAR = ${limiar};
+var _ftr = {tr:'',uo:'',ud:'',pm:${limiar},di:'',df:'',st:'',mo:'',md:''};
+var _ord = {col:'pct',asc:false};
+var _pag = {cur:0,tam:25};
+var _atual = DADOS.slice();
+
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function att(s){return String(s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;');}
+function brl(v){return 'R$\u00a0'+Number(v||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function pfmt(v){return Number(v||0).toFixed(1)+'%';}
+function dBr(s){if(!s)return '\u2014';var p=s.split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:s;}
+function corPct(v){v=Number(v||0);return v>=20?'#dc2626':v>=15?'#d97706':'#16a34a';}
+function corC(r){var h=Math.round(120*(1-Math.min(1,Math.max(0,r))));return 'hsl('+h+',72%,52%)';}
+
+function aplicar(){
+  _ftr.tr=(document.getElementById('f-tr').value||'').toLowerCase().trim();
+  _ftr.uo=(document.getElementById('f-uo').value||'').toUpperCase().trim();
+  _ftr.ud=(document.getElementById('f-ud').value||'').toUpperCase().trim();
+  _ftr.pm=parseFloat(document.getElementById('f-pm').value||'0')||0;
+  _ftr.di=document.getElementById('f-di').value||'';
+  _ftr.df=document.getElementById('f-df').value||'';
+  _ftr.st=document.getElementById('f-st').value||'';
+  _pag.cur=0;
+  _atual=DADOS.filter(function(a){
+    if(_ftr.tr&&a.tr.toLowerCase().indexOf(_ftr.tr)<0)return false;
+    if(_ftr.uo&&a.uo!==_ftr.uo)return false;
+    if(_ftr.ud&&a.ud!==_ftr.ud)return false;
+    if(_ftr.pm>0&&a.pct<_ftr.pm)return false;
+    if(_ftr.di&&a.dt<_ftr.di)return false;
+    if(_ftr.df&&a.dt>_ftr.df)return false;
+    if(_ftr.st&&a.st!==_ftr.st)return false;
+    if(_ftr.mo&&a.uo!==_ftr.mo)return false;
+    if(_ftr.md&&a.ud!==_ftr.md)return false;
+    return true;
+  });
+  _atual.sort(function(a,b){var v=_ord.asc?1:-1;var av=a[_ord.col],bv=b[_ord.col];return av<bv?-v:av>bv?v:0;});
+  render();
+}
+
+function limpar(){
+  document.getElementById('f-tr').value='';
+  document.getElementById('f-uo').value='';
+  document.getElementById('f-ud').value='';
+  document.getElementById('f-pm').value=LIMIAR;
+  document.getElementById('f-di').value='';
+  document.getElementById('f-df').value='';
+  document.getElementById('f-st').value='';
+  _ftr={tr:'',uo:'',ud:'',pm:LIMIAR,di:'',df:'',st:'',mo:'',md:''};
+  _pag.cur=0;
+  _atual=DADOS.slice();
+  _atual.sort(function(a,b){return b.pct-a.pct;});
+  render();
+}
+
+function sortBy(col){
+  if(_ord.col===col)_ord.asc=!_ord.asc;else{_ord.col=col;_ord.asc=false;}
+  _atual.sort(function(a,b){var v=_ord.asc?1:-1;var av=a[col],bv=b[col];return av<bv?-v:av>bv?v:0;});
+  _pag.cur=0;
+  render();
+}
+
+function filtrarUF(uf){
+  var novo=_ftr.uo===uf?'':uf;
+  document.getElementById('f-uo').value=novo;
+  _ftr.uo=novo;
+  _pag.cur=0;
+  aplicar();
+}
+
+function filtrarMat(o,d){
+  if(_ftr.mo===o&&_ftr.md===d){_ftr.mo='';_ftr.md='';}else{_ftr.mo=o;_ftr.md=d;}
+  document.getElementById('f-uo').value=_ftr.mo;
+  document.getElementById('f-ud').value=_ftr.md;
+  aplicar();
+}
+
+function clkTR(el){
+  var nome=el.getAttribute('data-tr')||'';
+  var novo=_ftr.tr===nome.toLowerCase()?'':nome;
+  document.getElementById('f-tr').value=novo;
+  aplicar();
+}
+
+function render(){renderHdr();renderMapa();renderTopUF();renderTopTR();renderMat();renderDtl();}
+
+function renderHdr(){
+  var n=_atual.length,tf=0,tn=0,a15=0,a20=0;
+  for(var i=0;i<n;i++){tf+=_atual[i].cte;tn+=_atual[i].nf;if(_atual[i].pct>=15)a15++;if(_atual[i].pct>=20)a20++;}
+  var avg=tn>0?tf/tn*100:0;
+  document.getElementById('hdr-title').textContent='Frete acima de '+LIMIAR+'% da NF \u2014 '+n+' CT-e(s)';
+  document.getElementById('kpis').innerHTML=
+    '<div class="kpi"><div class="kpi-val">'+pfmt(avg)+'</div><div class="kpi-lbl">% m\u00e9dio frete/NF</div></div>'+
+    '<div class="kpi"><div class="kpi-val">'+a15+'</div><div class="kpi-lbl">acima de 15%</div></div>'+
+    '<div class="kpi"><div class="kpi-val">'+a20+'</div><div class="kpi-lbl">acima de 20%</div></div>'+
+    '<div class="kpi"><div class="kpi-val">'+brl(tf)+'</div><div class="kpi-lbl">total frete</div></div>';
+}
+
+function renderMapa(){
+  var ufM={},maxAvg=0,k,a2;
+  for(var i=0;i<_atual.length;i++){var uo=_atual[i].uo;if(!uo)continue;if(!ufM[uo])ufM[uo]={q:0,s:0};ufM[uo].q++;ufM[uo].s+=_atual[i].pct;}
+  for(k in ufM){a2=ufM[k].s/ufM[k].q;if(a2>maxAvg)maxAvg=a2;}
+  var h='';
+  for(var j=0;j<EST.length;j++){
+    var e=EST[j],d=ufM[e.uf],val=d?d.s/d.q:0,r=d?(10+(val/(maxAvg||1))*7).toFixed(1):'8';
+    var cor=d?corC(val/(maxAvg||1)):'#e2e8f0';
+    var sk=_ftr.uo===e.uf?' stroke="#6366f1" stroke-width="2.5"':' stroke="#fff" stroke-width="1.2"';
+    h+='<circle style="cursor:pointer" cx="'+e.x+'" cy="'+e.y+'" r="'+r+'" fill="'+cor+'"'+sk+' opacity="'+(d?1:0.5)+'" onclick="filtrarUF(\''+e.uf+'\')" />';
+    h+='<text x="'+e.x+'" y="'+e.y+'" text-anchor="middle" dominant-baseline="middle" font-size="7" fill="'+(d?'#1e293b':'#94a3b8')+'" font-weight="'+(d?'bold':'normal')+'" font-family="Arial,sans-serif" style="pointer-events:none">'+e.uf+'</text>';
+  }
+  document.getElementById('mapa-svg').innerHTML=h;
+}
+
+function renderTopUF(){
+  var ufM={};
+  for(var i=0;i<_atual.length;i++){var uo=_atual[i].uo||'N/D';if(!ufM[uo])ufM[uo]={q:0,s:0,mx:0,f:0};ufM[uo].q++;ufM[uo].s+=_atual[i].pct;if(_atual[i].pct>ufM[uo].mx)ufM[uo].mx=_atual[i].pct;ufM[uo].f+=_atual[i].cte;}
+  var arr=Object.keys(ufM).map(function(k){return{uf:k,q:ufM[k].q,avg:ufM[k].s/ufM[k].q,mx:ufM[k].mx,f:ufM[k].f};});
+  arr.sort(function(a,b){return b.avg-a.avg;});arr=arr.slice(0,8);
+  var h='<table><thead><tr><th>UF</th><th style="text-align:center">CT-e</th><th style="text-align:right">M\u00e9d%</th><th style="text-align:right">Pico</th><th style="text-align:right">Frete</th></tr></thead><tbody>';
+  for(var i=0;i<arr.length;i++){
+    var u=arr[i],bg=_ftr.uo===u.uf?'background:#ede9fe':'';
+    h+='<tr class="row-cl" style="'+bg+'" onclick="filtrarUF(\''+esc(u.uf)+'\')">';
+    h+='<td><strong>'+esc(u.uf)+'</strong></td><td style="text-align:center">'+u.q+'</td>';
+    h+='<td style="text-align:right;font-weight:700;color:'+corPct(u.avg)+'">'+pfmt(u.avg)+'</td>';
+    h+='<td style="text-align:right;color:'+corPct(u.mx)+'">'+pfmt(u.mx)+'</td>';
+    h+='<td style="text-align:right">'+brl(u.f)+'</td></tr>';
+  }
+  h+='</tbody></table>';
+  document.getElementById('top-uf').innerHTML=h;
+}
+
+function renderTopTR(){
+  var trM={};
+  for(var i=0;i<_atual.length;i++){var tr=_atual[i].tr||'\u2014';if(!trM[tr])trM[tr]={q:0,s:0,mx:0};trM[tr].q++;trM[tr].s+=_atual[i].pct;if(_atual[i].pct>trM[tr].mx)trM[tr].mx=_atual[i].pct;}
+  var arr=Object.keys(trM).map(function(k){return{nome:k,q:trM[k].q,avg:trM[k].s/trM[k].q,mx:trM[k].mx};});
+  arr.sort(function(a,b){return b.avg-a.avg;});arr=arr.slice(0,8);
+  var h='<table><thead><tr><th>Transportadora</th><th style="text-align:center">CT-e</th><th style="text-align:right">M\u00e9d%</th><th style="text-align:right">Pico</th></tr></thead><tbody>';
+  for(var i=0;i<arr.length;i++){
+    var t=arr[i],bg=_ftr.tr===t.nome.toLowerCase()?'background:#ede9fe':'';
+    h+='<tr class="row-cl" data-tr="'+att(t.nome)+'" style="'+bg+'" onclick="clkTR(this)">';
+    h+='<td><strong>'+esc(t.nome)+'</strong></td><td style="text-align:center">'+t.q+'</td>';
+    h+='<td style="text-align:right;font-weight:700;color:'+corPct(t.avg)+'">'+pfmt(t.avg)+'</td>';
+    h+='<td style="text-align:right;color:'+corPct(t.mx)+'">'+pfmt(t.mx)+'</td></tr>';
+  }
+  h+='</tbody></table>';
+  document.getElementById('top-tr').innerHTML=h;
+}
+
+function renderMat(){
+  var matM={},oSet={},dSet={},k;
+  for(var i=0;i<_atual.length;i++){var o=_atual[i].uo,d=_atual[i].ud;if(!o||!d)continue;oSet[o]=1;dSet[d]=1;k=o+'|'+d;if(!matM[k])matM[k]={q:0,s:0};matM[k].q++;matM[k].s+=_atual[i].pct;}
+  var origens=Object.keys(oSet).sort(),destinos=Object.keys(dSet).sort();
+  if(!origens.length){document.getElementById('mat').innerHTML='<p style="color:#94a3b8;font-size:12px">Sem dados de UF.</p>';return;}
+  var maxMat=0;
+  for(k in matM){var av=matM[k].s/matM[k].q;if(av>maxMat)maxMat=av;}
+  var h='<table><thead><tr><th style="background:#f8fafc">\u2193orig / dest\u2192</th>';
+  for(var di=0;di<destinos.length;di++)h+='<th style="color:#1D4ED8;text-align:center">'+esc(destinos[di])+'</th>';
+  h+='</tr></thead><tbody>';
+  for(var oi=0;oi<origens.length;oi++){
+    var o2=origens[oi],rowBg=_ftr.mo===o2?'background:#f0fdf4':'';
+    h+='<tr><td style="color:#7C3AED;font-weight:700;padding:3px 6px;'+rowBg+'">'+esc(o2)+'</td>';
+    for(var di2=0;di2<destinos.length;di2++){
+      var d2=destinos[di2],cell=matM[o2+'|'+d2];
+      var val2=cell?cell.s/cell.q:0,r2=maxMat>0?val2/maxMat:0;
+      var cor2=cell?corC(r2):'#f8fafc';
+      var dark=r2>0.55;
+      var cellBdr=(_ftr.mo===o2&&_ftr.md===d2)?'outline:2px solid #6366f1;outline-offset:-2px;':'';
+      var tt=cell?att(o2)+'->'+att(d2)+': '+cell.q+' CT-e(s), '+(cell.s/cell.q).toFixed(1)+'% med':'';
+      h+='<td title="'+tt+'" style="text-align:center;background:'+cor2+';min-width:30px;'+cellBdr+'" onclick="filtrarMat(\''+esc(o2)+'\',\''+esc(d2)+'\')">';
+      h+=cell?'<span style="font-weight:700;color:'+(dark?'#fff':'#1e293b')+'">'+(cell.s/cell.q).toFixed(0)+'%</span>':'<span style="color:#ddd">\u00b7</span>';
+      h+='</td>';
+    }
+    h+='</tr>';
+  }
+  h+='</tbody></table>';
+  document.getElementById('mat').innerHTML=h;
+}
+
+function renderDtl(){
+  var n=_atual.length,total=Math.ceil(n/_pag.tam)||1,start=_pag.cur*_pag.tam,sl=_atual.slice(start,start+_pag.tam);
+  document.getElementById('dtl-title').textContent='Detalhamento \u2014 '+n+' CT-e(s)';
+  var cols=[['num','CT-e'],['tr','Transportadora'],['uo','Orig'],['ud','Dest'],['dt','Data'],['nf','Valor NF'],['cte','Frete'],['pct','% Frete']];
+  var hh='<tr>';
+  for(var c=0;c<cols.length;c++){var suf=_ord.col===cols[c][0]?(_ord.asc?' \u2191':' \u2193'):'';var al=c>=5?'text-align:right':'';hh+='<th style="'+al+'" onclick="sortBy(\''+cols[c][0]+'\')">'+cols[c][1]+suf+'</th>';}
+  hh+='</tr>';
+  document.getElementById('dtl-head').innerHTML=hh;
+  var tb='';
+  for(var i=0;i<sl.length;i++){
+    var a=sl[i],bg=i%2?'':'background:#fafafa';
+    tb+='<tr style="'+bg+'">';
+    tb+='<td><strong>'+esc(a.num||'\u2014')+'</strong><br><span style="color:#64748b;font-size:10px">'+dBr(a.dt)+'</span></td>';
+    tb+='<td>'+esc(a.tr||'\u2014')+'</td>';
+    tb+='<td><span style="color:#7C3AED;font-weight:700">'+esc(a.uo||'\u2014')+'</span> \u2192 '+esc(a.ud||'\u2014')+'<br><span style="font-size:10px;color:#94a3b8">'+esc(a.co||'')+' \u2192 '+esc(a.cd||'')+'</span></td>';
+    tb+='<td style="text-align:right">'+brl(a.nf)+'</td>';
+    tb+='<td style="text-align:right">'+brl(a.cte)+'</td>';
+    tb+='<td style="text-align:right;font-size:14px;font-weight:900;color:'+corPct(a.pct)+'">'+pfmt(a.pct)+'</td></tr>';
+  }
+  document.getElementById('dtl-body').innerHTML=tb;
+  var pg='<span style="color:#64748b">'+(n>0?(start+1)+'-'+Math.min(start+_pag.tam,n)+' de '+n:'0 resultados')+'</span> ';
+  pg+='<button onclick="_pag.cur=0;render()"'+((_pag.cur===0)?' disabled':'')+'>\u00ab</button>';
+  pg+='<button onclick="_pag.cur--;render()"'+((_pag.cur===0)?' disabled':'')+'>\u2039</button>';
+  pg+='<button onclick="_pag.cur++;render()"'+((_pag.cur>=total-1)?' disabled':'')+'>\u203a</button>';
+  pg+='<button onclick="_pag.cur='+(total-1)+';render()"'+((_pag.cur>=total-1)?' disabled':'')+'>\u00bb</button>';
+  document.getElementById('pager').innerHTML=pg;
+}
+
+_atual.sort(function(a,b){return b.pct-a.pct;});
+render();
+</script>
+</body>
+</html>`;
+}
+
 // ─── Aba de canal ────────────────────────────────────────────────────────────
 
-function AbaCanal({ canal, config, onConfigSalva, usuario, excluidos }) {
+function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos }) {
   const [limiarEdit, setLimiarEdit] = useState(String(config?.limiar_percentual ?? 10));
   const [configEdit, setConfigEdit] = useState(config || { canal, limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' });
   const [alertas, setAlertas] = useState([]);
@@ -198,6 +627,31 @@ function AbaCanal({ canal, config, onConfigSalva, usuario, excluidos }) {
   const [msg, setMsg] = useState('');
   const [varredura, setVarredura] = useState({ inicio: '', fim: '' });
   const [ocupado, setOcupado] = useState(false);
+  const [transpDoCanal, setTranspDoCanal] = useState([]);
+  const [msgExcl, setMsgExcl] = useState('');
+  const [novoExcl, setNovoExcl] = useState({ transportadora: '', motivo: '' });
+
+  const excluidos_canal = excluidos.filter((e) => !e.canal || e.canal === canal);
+
+  useEffect(() => {
+    listarTransportadorasNosAlertas(canal).then(setTranspDoCanal).catch(() => {});
+  }, [canal, excluidos]);
+
+  async function excluirTransp(nome) {
+    try {
+      await adicionarExcluido({ transportadora: nome, canal, motivo: '' }, usuario);
+      setMsgExcl(`"${nome}" excluída dos alertas do ${canal}.`);
+      onExcluido?.();
+    } catch (e) { setMsgExcl(e.message); }
+  }
+
+  async function reincluirTransp(id, nome) {
+    try {
+      await removerExcluido(id);
+      setMsgExcl(`"${nome}" reincluída.`);
+      onExcluido?.();
+    } catch (e) { setMsgExcl(e.message); }
+  }
 
   useEffect(() => { setConfigEdit(config || { canal, limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' }); setLimiarEdit(String(config?.limiar_percentual ?? 10)); }, [config, canal]);
 
@@ -271,6 +725,15 @@ function AbaCanal({ canal, config, onConfigSalva, usuario, excluidos }) {
     catch (e) { setMsg(e.message); } finally { setOcupado(false); }
   }
 
+  function baixarLaudo() {
+    if (!alertas.length) return;
+    const html = gerarLaudoHtml(alertas, canal, Number(limiarEdit));
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    // Abre em nova aba (blob URL roda scripts sem restrição de Zone.Identifier)
+    window.open(url, '_blank');
+  }
+
   async function marcar(alerta, novoStatus) {
     let observacao = alerta.observacao || '';
     if (novoStatus === 'anomalia') { const t = window.prompt('Descreva a anomalia:', observacao); if (t === null) return; observacao = t; }
@@ -310,6 +773,69 @@ function AbaCanal({ canal, config, onConfigSalva, usuario, excluidos }) {
           <button type="button" className="btn-secondary" disabled={ocupado} onClick={varrer}>Varrer base ({canal})</button>
         </div>
         {msg ? <div className="hint-box compact">{msg}</div> : null}
+      </div>
+
+      {/* Transportadoras — exclusões do canal */}
+      <div className="panel-card" style={{ display: 'grid', gap: 10 }}>
+        <div className="panel-title">Transportadoras ignoradas nos alertas — {canal}</div>
+
+        {/* Já excluídas */}
+        {excluidos_canal.length > 0 && (
+          <div>
+            <div style={{ fontSize: 11, color: '#475569', marginBottom: 6 }}>Já excluídas deste canal:</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {excluidos_canal.map((e) => (
+                <div key={e.id} style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '4px 10px', borderRadius: 20, fontSize: 12, background: '#f0fdf4', border: '1px solid #86efac' }}>
+                  <span style={{ color: '#6b7280', textDecoration: 'line-through' }}>{e.transportadora}</span>
+                  {e.canal ? <span style={{ fontSize: 10, color: '#94a3b8' }}>{e.canal}</span> : <span style={{ fontSize: 10, color: '#94a3b8' }}>todos</span>}
+                  <button type="button" className="btn-secondary" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => reincluirTransp(e.id, e.transportadora)}>✕</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Transportadoras com alertas — para excluir com 1 clique */}
+        {transpDoCanal.filter((t) => !excluidos_canal.some((e) => e.transportadora.toLowerCase() === t.transportadora.toLowerCase())).length > 0 && (
+          <div>
+            <div style={{ fontSize: 11, color: '#475569', marginBottom: 6 }}>Presentes nos alertas — clique para excluir:</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {transpDoCanal
+                .filter((t) => !excluidos_canal.some((e) => e.transportadora.toLowerCase() === t.transportadora.toLowerCase()))
+                .map((t) => (
+                  <button key={t.transportadora} type="button"
+                    onClick={() => excluirTransp(t.transportadora)}
+                    style={{
+                      fontSize: 11, padding: '4px 10px', borderRadius: 20, cursor: 'pointer',
+                      border: `1px solid ${corPct(t.avgPct)}60`, background: bgPct(t.avgPct), color: corPct(t.avgPct),
+                    }}
+                    title={`${t.qtd} CT-e(s) · % médio ${pctFmt(t.avgPct)}`}>
+                    {t.transportadora} <span style={{ fontSize: 10, opacity: .7 }}>{pctFmt(t.avgPct, 0)}</span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {/* Adicionar manualmente */}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'end', borderTop: '1px solid #f1f5f9', paddingTop: 8 }}>
+          <label style={{ fontSize: 12, flex: 1 }}>Adicionar pelo nome
+            <InputTransportadoraAutocomplete
+              value={novoExcl.transportadora}
+              onChange={(v) => setNovoExcl((n) => ({ ...n, transportadora: v }))}
+            />
+          </label>
+          <label style={{ fontSize: 12 }}>Motivo (opcional)
+            <input type="text" value={novoExcl.motivo} onChange={(e) => setNovoExcl((n) => ({ ...n, motivo: e.target.value }))}
+              placeholder="ex.: sem NF própria" style={{ display: 'block', width: 180 }} />
+          </label>
+          <button type="button" className="btn-primary" style={{ alignSelf: 'end' }}
+            onClick={async () => { if (!novoExcl.transportadora.trim()) return; await excluirTransp(novoExcl.transportadora); setNovoExcl({ transportadora: '', motivo: '' }); }}>
+            Excluir
+          </button>
+        </div>
+
+        {msgExcl ? <div className="hint-box compact">{msgExcl}</div> : null}
       </div>
 
       {/* Resumo visual */}
@@ -417,6 +943,7 @@ function AbaCanal({ canal, config, onConfigSalva, usuario, excluidos }) {
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
           <button type="button" className="btn-primary" disabled={ocupado || !alvo.length} onClick={enviarAlvo}>Enviar e-mail ({alvoRotulo})</button>
           <button type="button" className="btn-secondary" disabled={ocupado || !alvo.length} onClick={limparEnvio}>Limpar envio ({alvoRotulo})</button>
+          <button type="button" className="btn-secondary" disabled={!alertas.length} onClick={baixarLaudo}>⬇ Baixar laudo</button>
           <span style={{ fontSize: 12, color: '#475569' }}>
             {resumo.qtd} CT-e(s) · {resumo.novos} novo(s) · {resumo.enviados} enviado(s)
             {resumo.qtd >= LIMITE_LISTA_ALERTAS_PCT ? ` · mostrando os ${LIMITE_LISTA_ALERTAS_PCT.toLocaleString('pt-BR')} maiores` : ''}
@@ -523,7 +1050,7 @@ function InputTransportadoraAutocomplete({ value, onChange }) {
 }
 
 function AbaConfigGlobal({ configs, excluidos, onRecarregar, usuario }) {
-  const [novoExcl, setNovoExcl] = useState({ transportadora: '', canal: '', motivo: '' });
+  const [novoExcl, setNovoExcl] = useState({ transportadora: '', motivo: '' });
   const [novoCanal, setNovoCanal] = useState('');
   const [msg, setMsg] = useState('');
   const [ocupado, setOcupado] = useState(false);
@@ -748,6 +1275,7 @@ export default function AlertasFretePctPage({ sessao }) {
           canal={abaAtiva}
           config={abaConfig}
           onConfigSalva={recarregar}
+          onExcluido={recarregar}
           usuario={usuario}
           excluidos={excluidos}
         />

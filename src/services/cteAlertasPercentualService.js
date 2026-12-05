@@ -261,12 +261,11 @@ export async function atualizarStatusAlertaPercentual(id, { status, observacao }
   if (error) throw new Error(`Não foi possível atualizar. Detalhe: ${error.message}`);
 }
 
-export async function listarTransportadorasNosAlertas() {
+export async function listarTransportadorasNosAlertas(canal = null) {
   try {
-    const { data, error } = await client()
-      .from(TABELA)
-      .select('transportadora, percentual_frete, canal')
-      .not('transportadora', 'is', null);
+    let query = client().from(TABELA).select('transportadora, percentual_frete, canal').not('transportadora', 'is', null);
+    if (canal) query = query.eq('canal', canal);
+    const { data, error } = await query;
     if (error) throw error;
     const map = {};
     for (const r of data || []) {
