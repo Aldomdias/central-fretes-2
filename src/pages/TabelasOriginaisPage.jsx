@@ -36,6 +36,123 @@ function CardResumo({ label, valor, cor }) {
 
 const CANAIS = ['TODOS', 'B2C', 'ATACADO', 'AMBOS'];
 
+function CoberturaLista({ cobertura, canalFiltro, todasTabelas, origemCanalMap, onRemover }) {
+  const [abertos, setAbertos] = useState({});
+
+  const toggle = (id) => setAbertos((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  const arquivosDaTransp = (transpId) =>
+    todasTabelas.filter((tab) => tab.transportadora_id === String(transpId));
+
+  const icone = (item) => {
+    if (/pdf/i.test(item.tipo_mime || '')) return '📄';
+    if (/sheet|excel|xls/i.test(item.tipo_mime || '')) return '📊';
+    return '📎';
+  };
+
+  if (cobertura.length === 0) {
+    return (
+      <div style={{ color: 'var(--muted)', fontSize: 13 }}>
+        {canalFiltro !== 'TODOS' ? `Nenhuma transportadora com origens ${canalFiltro}.` : 'Nenhuma transportadora com origens cadastradas.'}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {cobertura.map((t) => {
+        const aberto = !!abertos[t.id];
+        const arquivos = arquivosDaTransp(t.id);
+        return (
+          <div
+            key={t.id}
+            style={{ background: '#fff', border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}
+          >
+            <div
+              style={{ padding: '12px 16px', cursor: 'pointer', userSelect: 'none' }}
+              onClick={() => toggle(t.id)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6 }}>
+                <span style={{ fontSize: 13, color: 'var(--muted)', width: 16 }}>{aberto ? '▾' : '▸'}</span>
+                <div style={{ flex: 1 }}>
+                  <strong style={{ fontSize: 14 }}>{t.nome}</strong>
+                  <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--muted)' }}>
+                    {t.comTabela}/{t.totalOrigens} origem(ns) com tabela · {t.arquivos} arquivo(s)
+                  </span>
+                </div>
+              </div>
+              <div style={{ paddingLeft: 28 }}>
+                <BarraProgresso pct={t.pct} />
+                {t.origensSemTabela.length > 0 && (
+                  <div style={{ marginTop: 6, fontSize: 11, color: 'var(--muted)' }}>
+                    <span style={{ color: '#dc2626', fontWeight: 600 }}>Sem tabela: </span>
+                    {t.origensSemTabela.join(', ')}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {aberto && (
+              <div style={{ borderTop: '1px solid var(--border)', padding: '10px 16px', background: '#f8fafc' }}>
+                {arquivos.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>Nenhum arquivo cadastrado para esta transportadora.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {arquivos.map((item) => {
+                      const canais = origemCanalMap[item.transportadora_id]?.[item.origem];
+                      return (
+                        <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', background: '#fff', border: '1px solid var(--border)', borderRadius: 6 }}>
+                          <span style={{ fontSize: 16 }}>{icone(item)}</span>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 12, fontWeight: 600, display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                              {item.origem && (
+                                <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1' }}>
+                                  {item.origem}
+                                </span>
+                              )}
+                              {canais && canais.map((c) => (
+                                <span key={c} style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 999, background: c === 'B2C' ? '#fce7f3' : '#ecfdf5', color: c === 'B2C' ? '#be185d' : '#065f46' }}>
+                                  {c}
+                                </span>
+                              ))}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.nome_arquivo}</span>
+                            </div>
+                            <div style={{ fontSize: 10, color: 'var(--muted)' }}>
+                              {item.data_documento ? `Vigência: ${item.data_documento} · ` : ''}
+                              {formatarTamanho(item.tamanho_bytes)}
+                              {` · ${new Date(item.enviado_em).toLocaleDateString('pt-BR')}`}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ fontSize: 11, padding: '2px 8px', whiteSpace: 'nowrap' }}
+                            onClick={() => { const url = urlTabelaFisica(item.caminho_storage); if (url) window.open(url, '_blank'); }}
+                          >
+                            Abrir
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-danger-sm"
+                            style={{ fontSize: 11, padding: '2px 8px' }}
+                            onClick={() => onRemover(item)}
+                          >
+                            Remover
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function TabelasOriginaisPage({ transportadoras = [] }) {
   const [todasTabelas, setTodasTabelas] = useState(null);
   const [carregando, setCarregando] = useState(false);
@@ -405,36 +522,13 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
       )}
 
       {view === 'cobertura' && todasTabelas !== null && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {cobertura.length === 0 ? (
-            <div style={{ color: 'var(--muted)', fontSize: 13 }}>
-              {canalFiltro !== 'TODOS' ? `Nenhuma transportadora com origens ${canalFiltro}.` : 'Nenhuma transportadora com origens cadastradas.'}
-            </div>
-          ) : (
-            cobertura.map((t) => (
-              <div
-                key={t.id}
-                style={{ padding: '12px 16px', background: '#fff', border: '1px solid var(--border)', borderRadius: 8 }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6 }}>
-                  <div style={{ flex: 1 }}>
-                    <strong style={{ fontSize: 14 }}>{t.nome}</strong>
-                    <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--muted)' }}>
-                      {t.comTabela}/{t.totalOrigens} origem(ns) com tabela · {t.arquivos} arquivo(s)
-                    </span>
-                  </div>
-                </div>
-                <BarraProgresso pct={t.pct} />
-                {t.origensSemTabela.length > 0 && (
-                  <div style={{ marginTop: 6, fontSize: 11, color: 'var(--muted)' }}>
-                    <span style={{ color: '#dc2626', fontWeight: 600 }}>Sem tabela: </span>
-                    {t.origensSemTabela.join(', ')}
-                  </div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
+        <CoberturaLista
+          cobertura={cobertura}
+          canalFiltro={canalFiltro}
+          todasTabelas={todasTabelas}
+          origemCanalMap={origemCanalMap}
+          onRemover={remover}
+        />
       )}
     </div>
   );
