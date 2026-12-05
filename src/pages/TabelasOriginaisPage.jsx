@@ -7,6 +7,12 @@ import {
   urlTabelaFisica,
 } from '../services/tabelasFisicasService';
 
+function canaisOrigem(origem = {}) {
+  const raw = Array.isArray(origem.canal) ? origem.canal.join('+') : String(origem.canal || 'ATACADO');
+  if (raw.toUpperCase() === 'AMBOS') return ['ATACADO', 'B2C'];
+  return raw.split('+').map((c) => c.trim().toUpperCase()).filter(Boolean);
+}
+
 function BarraProgresso({ pct }) {
   const cor = pct === 100 ? '#16a34a' : pct >= 50 ? '#d97706' : '#dc2626';
   return (
@@ -28,12 +34,15 @@ function CardResumo({ label, valor, cor }) {
   );
 }
 
+const CANAIS = ['TODOS', 'B2C', 'ATACADO', 'AMBOS'];
+
 export default function TabelasOriginaisPage({ transportadoras = [] }) {
   const [todasTabelas, setTodasTabelas] = useState(null);
   const [carregando, setCarregando] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [busca, setBusca] = useState('');
   const [view, setView] = useState('lista');
+  const [canalFiltro, setCanalFiltro] = useState('TODOS');
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadTransp, setUploadTransp] = useState('');
   const [uploadOrigem, setUploadOrigem] = useState('');
@@ -60,26 +69,63 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
     return m;
   }, [transportadoras]);
 
+  // Map: transpId -> { cidade -> canais[] }
+  const origemCanalMap = useMemo(() => {
+    const m = {};
+    transportadoras.forEach((t) => {
+      const sub = {};
+      (t.origens || []).forEach((o) => {
+        if (o.cidade) sub[o.cidade] = canaisOrigem(o);
+      });
+      m[String(t.id)] = sub;
+    });
+    return m;
+  }, [transportadoras]);
+
+  function itemCanais(item) {
+    return origemCanalMap[item.transportadora_id]?.[item.origem] || null;
+  }
+
+  function itemMatchCanal(item, canal) {
+    if (canal === 'TODOS') return true;
+    const canais = itemCanais(item);
+    if (!canais) return true; // sem dados, não filtra
+    return canais.includes(canal);
+  }
+
   const filtradas = useMemo(() => {
     if (!todasTabelas) return [];
-    if (!busca.trim()) return todasTabelas;
-    const q = busca.toLowerCase();
-    return todasTabelas.filter(
-      (t) =>
+    return todasTabelas.filter((t) => {
+      if (!itemMatchCanal(t, canalFiltro)) return false;
+      if (!busca.trim()) return true;
+      const q = busca.toLowerCase();
+      return (
         t.transportadora_nome?.toLowerCase().includes(q) ||
         t.origem?.toLowerCase().includes(q) ||
-        t.nome_arquivo?.toLowerCase().includes(q),
-    );
-  }, [todasTabelas, busca]);
+        t.nome_arquivo?.toLowerCase().includes(q)
+      );
+    });
+  }, [todasTabelas, busca, canalFiltro, origemCanalMap]);
 
   const cobertura = useMemo(() => {
     if (!transportadoras.length || !todasTabelas) return [];
     return transportadoras
       .map((t) => {
         const origens = t.origens || [];
-        const origensUnicas = [...new Set(origens.map((o) => o.cidade).filter(Boolean))];
+        // filtra origens pelo canal selecionado
+        const origensFiltradas = canalFiltro === 'TODOS'
+          ? origens
+          : origens.filter((o) => canaisOrigem(o).includes(canalFiltro));
+        const origensUnicas = [...new Set(origensFiltradas.map((o) => o.cidade).filter(Boolean))];
+        if (origensUnicas.length === 0) return null;
+
         const tabelasTransp = todasTabelas.filter((tab) => tab.transportadora_id === String(t.id));
-        const origensComTabela = new Set(tabelasTransp.map((tab) => tab.origem).filter(Boolean));
+        const origensComTabela = new Set(
+          tabelasTransp
+            .filter((tab) => canalFiltro === 'TODOS' || itemMatchCanal(tab, canalFiltro))
+            .map((tab) => tab.origem)
+            .filter(Boolean),
+        );
         const origensSemTabela = origensUnicas.filter((o) => !origensComTabela.has(o));
         const pct = origensUnicas.length ? Math.round((origensComTabela.size / origensUnicas.length) * 100) : 0;
         return {
@@ -93,19 +139,23 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
           pct,
         };
       })
-      .filter((t) => t.totalOrigens > 0)
+      .filter(Boolean)
       .sort((a, b) => a.pct - b.pct);
-  }, [transportadoras, todasTabelas]);
+  }, [transportadoras, todasTabelas, canalFiltro, origemCanalMap]);
 
   const resumo = useMemo(() => {
     if (!todasTabelas) return null;
-    const transpComTabela = new Set(todasTabelas.map((t) => t.transportadora_id)).size;
-    return {
-      arquivos: todasTabelas.length,
-      transpComTabela,
-      transpSemTabela: transportadoras.filter((t) => !todasTabelas.some((tab) => tab.transportadora_id === String(t.id))).length,
-    };
-  }, [todasTabelas, transportadoras]);
+    const base = canalFiltro === 'TODOS' ? todasTabelas : todasTabelas.filter((t) => itemMatchCanal(t, canalFiltro));
+    const transpComTabela = new Set(base.map((t) => t.transportadora_id)).size;
+    const transpSemTabela = transportadoras.filter((t) => {
+      const temOrigemNoCanal = canalFiltro === 'TODOS'
+        ? (t.origens || []).length > 0
+        : (t.origens || []).some((o) => canaisOrigem(o).includes(canalFiltro));
+      if (!temOrigemNoCanal) return false;
+      return !base.some((tab) => tab.transportadora_id === String(t.id));
+    }).length;
+    return { arquivos: base.length, transpComTabela, transpSemTabela };
+  }, [todasTabelas, transportadoras, canalFiltro, origemCanalMap]);
 
   const origensDisponiveis = useMemo(() => {
     if (!uploadTransp) return [];
@@ -172,11 +222,7 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
             Arquivos originais (PDF, XLS, XLSX…) recebidos das transportadoras.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={() => setUploadOpen((v) => !v)}
-        >
+        <button type="button" className="btn-primary" onClick={() => setUploadOpen((v) => !v)}>
           {uploadOpen ? 'Cancelar' : '+ Anexar tabela'}
         </button>
       </div>
@@ -248,27 +294,33 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
         </div>
       ) : null}
 
+      {/* Filtro de canal */}
+      <div style={{ display: 'flex', gap: 6, marginBottom: 16, flexWrap: 'wrap' }}>
+        {CANAIS.map((c) => (
+          <button
+            key={c}
+            type="button"
+            className={canalFiltro === c ? 'tab-btn active' : 'tab-btn'}
+            onClick={() => setCanalFiltro(c)}
+          >
+            {c === 'TODOS' ? 'Todos os canais' : c}
+          </button>
+        ))}
+      </div>
+
       {resumo && (
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 20 }}>
-          <CardResumo label="Arquivos cadastrados" valor={resumo.arquivos} />
+          <CardResumo label="Arquivos" valor={resumo.arquivos} />
           <CardResumo label="Transportadoras com tabela" valor={resumo.transpComTabela} cor="#16a34a" />
           <CardResumo label="Transportadoras sem tabela" valor={resumo.transpSemTabela} cor={resumo.transpSemTabela > 0 ? '#dc2626' : '#16a34a'} />
         </div>
       )}
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 16, alignItems: 'center' }}>
-        <button
-          type="button"
-          className={view === 'lista' ? 'tab-btn active' : 'tab-btn'}
-          onClick={() => setView('lista')}
-        >
+        <button type="button" className={view === 'lista' ? 'tab-btn active' : 'tab-btn'} onClick={() => setView('lista')}>
           Lista de arquivos
         </button>
-        <button
-          type="button"
-          className={view === 'cobertura' ? 'tab-btn active' : 'tab-btn'}
-          onClick={() => setView('cobertura')}
-        >
+        <button type="button" className={view === 'cobertura' ? 'tab-btn active' : 'tab-btn'} onClick={() => setView('cobertura')}>
           Cobertura por transportadora
         </button>
         {view === 'lista' && (
@@ -290,55 +342,63 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
         <>
           {filtradas.length === 0 ? (
             <div style={{ color: 'var(--muted)', fontSize: 13 }}>
-              {busca ? 'Nenhum resultado para a busca.' : 'Nenhuma tabela cadastrada ainda.'}
+              {busca || canalFiltro !== 'TODOS' ? 'Nenhum resultado para o filtro.' : 'Nenhuma tabela cadastrada ainda.'}
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {filtradas.map((item) => (
-                <div
-                  key={item.id}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: 10,
-                    padding: '8px 14px', background: '#fff',
-                    border: '1px solid var(--border)', borderRadius: 6,
-                  }}
-                >
-                  <span style={{ fontSize: 20 }}>{icone(item)}</span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                      {item.origem && (
-                        <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1' }}>
-                          {item.origem}
-                        </span>
-                      )}
-                      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.nome_arquivo}</span>
+              {filtradas.map((item) => {
+                const canais = itemCanais(item);
+                return (
+                  <div
+                    key={item.id}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 10,
+                      padding: '8px 14px', background: '#fff',
+                      border: '1px solid var(--border)', borderRadius: 6,
+                    }}
+                  >
+                    <span style={{ fontSize: 20 }}>{icone(item)}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        {item.origem && (
+                          <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1' }}>
+                            {item.origem}
+                          </span>
+                        )}
+                        {canais && canais.map((c) => (
+                          <span key={c} style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: c === 'B2C' ? '#fce7f3' : '#ecfdf5', color: c === 'B2C' ? '#be185d' : '#065f46' }}>
+                            {c}
+                          </span>
+                        ))}
+                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.nome_arquivo}</span>
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                        <strong>{item.transportadora_nome}</strong>
+                        {item.data_documento ? ` · Vigência: ${item.data_documento}` : ''}
+                        {` · ${formatarTamanho(item.tamanho_bytes)}`}
+                        {` · ${new Date(item.enviado_em).toLocaleDateString('pt-BR')}`}
+                        {item.enviado_por ? ` · por ${item.enviado_por}` : ''}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
-                      <strong>{item.transportadora_nome}</strong>
-                      {item.data_documento ? ` · Vigência: ${item.data_documento}` : ''}
-                      {` · ${formatarTamanho(item.tamanho_bytes)}`}
-                      {` · ${new Date(item.enviado_em).toLocaleDateString('pt-BR')}`}
-                      {item.enviado_por ? ` · por ${item.enviado_por}` : ''}
-                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ fontSize: 11, padding: '3px 10px', whiteSpace: 'nowrap' }}
+                      onClick={() => { const url = urlTabelaFisica(item.caminho_storage); if (url) window.open(url, '_blank'); }}
+                    >
+                      Abrir
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-danger-sm"
+                      style={{ fontSize: 11, padding: '3px 10px' }}
+                      onClick={() => remover(item)}
+                    >
+                      Remover
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ fontSize: 11, padding: '3px 10px', whiteSpace: 'nowrap' }}
-                    onClick={() => { const url = urlTabelaFisica(item.caminho_storage); if (url) window.open(url, '_blank'); }}
-                  >
-                    Abrir
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-danger-sm"
-                    style={{ fontSize: 11, padding: '3px 10px' }}
-                    onClick={() => remover(item)}
-                  >
-                    Remover
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </>
@@ -347,7 +407,9 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
       {view === 'cobertura' && todasTabelas !== null && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {cobertura.length === 0 ? (
-            <div style={{ color: 'var(--muted)', fontSize: 13 }}>Nenhuma transportadora com origens cadastradas.</div>
+            <div style={{ color: 'var(--muted)', fontSize: 13 }}>
+              {canalFiltro !== 'TODOS' ? `Nenhuma transportadora com origens ${canalFiltro}.` : 'Nenhuma transportadora com origens cadastradas.'}
+            </div>
           ) : (
             cobertura.map((t) => (
               <div
