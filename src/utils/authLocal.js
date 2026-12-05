@@ -64,6 +64,7 @@ export const MODULOS_SISTEMA = [
   { chave: 'gestao-contratos', label: 'Gestão de Contratos', grupo: 'Transportadoras' },
   { chave: 'gestao-base-cte', label: 'Gestão da Base CT-e', grupo: 'Auditoria' },
   { chave: 'alertas-cte-valor', label: 'Alerta CT-e valor alto', grupo: 'Auditoria' },
+  { chave: 'alertas-frete-pct', label: 'Frete fracionado — % da NF', grupo: 'Auditoria' },
   { chave: 'consulta-tracking', label: 'Consulta Tracking', grupo: 'Operação' },
   { chave: 'painel-black', label: 'Painel Black', grupo: 'Operação' },
   { chave: 'robos', label: 'Automação (Robôs)', grupo: 'Automação' },
@@ -130,7 +131,7 @@ export const PERFIS_USUARIO = {
   GESTOR_AUDITORIA_FRETES: {
     nome: 'Gestor de Auditoria de Fretes',
     descricao: 'Gestao de carteiras, produtividade, riscos, vencimentos e SLA.',
-    paginas: ['dashboard', 'conceito-app', 'cte', 'auditoria-cte', 'painel-auditoria', 'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'gestao-base-cte', 'alertas-cte-valor', 'icms-uf', 'prazo-pagamento', 'importar-descontos-obtidos', 'painel-descontos-obtidos'],
+    paginas: ['dashboard', 'conceito-app', 'cte', 'auditoria-cte', 'painel-auditoria', 'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'gestao-base-cte', 'alertas-cte-valor', 'alertas-frete-pct', 'icms-uf', 'prazo-pagamento', 'importar-descontos-obtidos', 'painel-descontos-obtidos'],
   },
   FINANCEIRO: {
     nome: 'Financeiro',

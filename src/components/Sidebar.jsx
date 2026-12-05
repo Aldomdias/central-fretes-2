@@ -59,6 +59,7 @@ export const MENU_GRUPOS = [
       { chave: 'cte-origem-destino', label: 'CT-e Origem x Destino' },
       { chave: 'auditoria-cte', label: 'Auditoria CT-e' },
       { chave: 'alertas-cte-valor', label: 'Alerta CT-e valor alto' },
+      { chave: 'alertas-frete-pct', label: 'Frete fracionado — % da NF' },
       { chave: 'auditoria-ecommerce', label: 'Auditoria E-commerce' },
       { chave: 'lotacao-auditoria', label: 'Auditoria lotacao' },
       { chave: 'painel-auditoria', label: 'Painel auditoria' },
