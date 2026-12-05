@@ -261,6 +261,29 @@ export async function atualizarStatusAlertaPercentual(id, { status, observacao }
   if (error) throw new Error(`Não foi possível atualizar. Detalhe: ${error.message}`);
 }
 
+export async function listarTransportadorasNosAlertas() {
+  try {
+    const { data, error } = await client()
+      .from(TABELA)
+      .select('transportadora, percentual_frete, canal')
+      .not('transportadora', 'is', null);
+    if (error) throw error;
+    const map = {};
+    for (const r of data || []) {
+      const nome = (r.transportadora || '').trim();
+      if (!nome) continue;
+      if (!map[nome]) map[nome] = { transportadora: nome, qtd: 0, somaPct: 0 };
+      map[nome].qtd++;
+      map[nome].somaPct += Number(r.percentual_frete || 0);
+    }
+    return Object.values(map)
+      .map((d) => ({ ...d, avgPct: d.qtd ? d.somaPct / d.qtd : 0 }))
+      .sort((a, b) => b.avgPct - a.avgPct);
+  } catch {
+    return [];
+  }
+}
+
 export async function buscarTransportadorasSugestoes(termo = '') {
   try {
     const t = termo.trim();

@@ -138,6 +138,43 @@ function agruparPorTransp(alertas) {
     .map(([nome, d]) => ({ nome, qtd: d.qtd, avg: d.qtd ? d.soma / d.qtd : 0, max: d.max }));
 }
 
+const ESTADOS_BR_API = [
+  { uf: 'RR', x: 68,  y: 18  }, { uf: 'AP', x: 118, y: 22  }, { uf: 'AM', x: 62,  y: 65  },
+  { uf: 'PA', x: 120, y: 60  }, { uf: 'RO', x: 68,  y: 110 }, { uf: 'AC', x: 32,  y: 108 },
+  { uf: 'TO', x: 158, y: 98  }, { uf: 'MA', x: 170, y: 58  }, { uf: 'PI', x: 185, y: 75  },
+  { uf: 'CE', x: 205, y: 58  }, { uf: 'RN', x: 222, y: 68  }, { uf: 'PB', x: 218, y: 78  },
+  { uf: 'PE', x: 208, y: 88  }, { uf: 'AL', x: 220, y: 98  }, { uf: 'SE', x: 213, y: 108 },
+  { uf: 'BA', x: 192, y: 128 }, { uf: 'MT', x: 100, y: 118 }, { uf: 'GO', x: 138, y: 142 },
+  { uf: 'DF', x: 152, y: 132 }, { uf: 'MS', x: 115, y: 165 }, { uf: 'MG', x: 168, y: 155 },
+  { uf: 'ES', x: 200, y: 155 }, { uf: 'RJ', x: 185, y: 170 }, { uf: 'SP', x: 150, y: 172 },
+  { uf: 'PR', x: 138, y: 198 }, { uf: 'SC', x: 142, y: 220 }, { uf: 'RS', x: 128, y: 248 },
+];
+
+function corCalorEmail(val, max) {
+  if (!val || !max) return '#e2e8f0';
+  const r = Math.min(val / max, 1);
+  if (r < 0.4) { const h = Math.round(120 - r * 150); return `hsl(${h},75%,52%)`; }
+  if (r < 0.7) { const h = Math.round(60 - (r - 0.4) * 200); return `hsl(${Math.max(0, h)},85%,50%)`; }
+  return `hsl(0,${Math.round(70 + r * 20)}%,${Math.round(52 - r * 15)}%)`;
+}
+
+function montarMapaSvgEmail(porUf) {
+  const maxAvg = Math.max(...porUf.map((u) => u.avg), 1);
+  const ufMap = Object.fromEntries(porUf.map((u) => [u.uf, u]));
+  const circulos = ESTADOS_BR_API.map(({ uf, x, y }) => {
+    const d = ufMap[uf];
+    const val = d ? d.avg : 0;
+    const cor = val > 0 ? corCalorEmail(val, maxAvg) : '#e2e8f0';
+    const r = d ? 10 + (val / maxAvg) * 7 : 9;
+    const textCol = d ? '#1e293b' : '#94a3b8';
+    const fw = d ? 'bold' : 'normal';
+    const title = d ? `title="${esc(uf)}: ${d.avg.toFixed(1)}% médio · ${d.qtd} CT-e(s)"` : '';
+    return `<circle cx="${x}" cy="${y}" r="${r.toFixed(1)}" fill="${cor}" stroke="#fff" stroke-width="1.5" opacity="${d ? 1 : 0.5}" ${title}/>` +
+      `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="middle" font-size="7" fill="${textCol}" font-weight="${fw}" font-family="Arial,sans-serif">${esc(uf)}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 260 275" width="260" height="275" xmlns="http://www.w3.org/2000/svg" style="display:block">${circulos}</svg>`;
+}
+
 function montarHtml(alertas, canal, limiar, link) {
   const totalFrete = alertas.reduce((s, a) => s + Number(a.valor_cte || 0), 0);
   const totalNf = alertas.reduce((s, a) => s + Number(a.valor_nf || 0), 0);
@@ -189,7 +226,11 @@ function montarHtml(alertas, canal, limiar, link) {
   </div>
 </div>
 
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:18px">
+<div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:16px;margin-bottom:18px;align-items:start">
+  <div>
+    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Mapa · origem (% médio)</div>
+    ${montarMapaSvgEmail(porUf)}
+  </div>
   <div>
     <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (UF)</div>
     <table style="border-collapse:collapse;width:100%">

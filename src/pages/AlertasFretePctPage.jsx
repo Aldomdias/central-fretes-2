@@ -4,6 +4,7 @@ import {
   adicionarExcluido,
   atualizarStatusAlertaPercentual,
   buscarTransportadorasSugestoes,
+  listarTransportadorasNosAlertas,
   carregarConfigsCanais,
   carregarExcluidos,
   enviarEmailAlertasPercentuais,
@@ -31,6 +32,113 @@ const ROTULO_STATUS = { novo: 'Novo', ok: 'Verificado (ok)', anomalia: 'Anomalia
 const COR_STATUS = { novo: '#b45309', ok: '#15803d', anomalia: '#b91c1c' };
 const CANAIS_NOVOS = ['ATACADO', 'B2C', 'INTERCOMPANY'];
 const CHAVE_ABA = 'central-fretes:alertas-frete-pct:aba';
+
+const ESTADOS_BR = [
+  { uf: 'RR', x: 68,  y: 18  }, { uf: 'AP', x: 118, y: 22  }, { uf: 'AM', x: 62,  y: 65  },
+  { uf: 'PA', x: 120, y: 60  }, { uf: 'RO', x: 68,  y: 110 }, { uf: 'AC', x: 32,  y: 108 },
+  { uf: 'TO', x: 158, y: 98  }, { uf: 'MA', x: 170, y: 58  }, { uf: 'PI', x: 185, y: 75  },
+  { uf: 'CE', x: 205, y: 58  }, { uf: 'RN', x: 222, y: 68  }, { uf: 'PB', x: 218, y: 78  },
+  { uf: 'PE', x: 208, y: 88  }, { uf: 'AL', x: 220, y: 98  }, { uf: 'SE', x: 213, y: 108 },
+  { uf: 'BA', x: 192, y: 128 }, { uf: 'MT', x: 100, y: 118 }, { uf: 'GO', x: 138, y: 142 },
+  { uf: 'DF', x: 152, y: 132 }, { uf: 'MS', x: 115, y: 165 }, { uf: 'MG', x: 168, y: 155 },
+  { uf: 'ES', x: 200, y: 155 }, { uf: 'RJ', x: 185, y: 170 }, { uf: 'SP', x: 150, y: 172 },
+  { uf: 'PR', x: 138, y: 198 }, { uf: 'SC', x: 142, y: 220 }, { uf: 'RS', x: 128, y: 248 },
+];
+
+function corCalor(val, max) {
+  if (!val || !max) return '#e2e8f0';
+  const r = Math.min(val / max, 1);
+  if (r < 0.4) { const h = 120 - r * 60 / 0.4; return `hsl(${h},75%,52%)`; }
+  if (r < 0.7) { const h = 60 - (r - 0.4) * 60 / 0.3; return `hsl(${h},85%,50%)`; }
+  return `hsl(0,${70 + r * 20}%,${52 - r * 15}%)`;
+}
+
+function MapaCalorBrasil({ alertas }) {
+  const [dim, setDim] = useState('origem');
+  const [metrica, setMetrica] = useState('pct');
+  const [hover, setHover] = useState(null);
+
+  const dadosPorUf = useMemo(() => {
+    const map = {};
+    for (const a of alertas) {
+      const uf = dim === 'origem' ? a.uf_origem : a.uf_destino;
+      if (!uf) continue;
+      if (!map[uf]) map[uf] = { qtd: 0, somaPct: 0, maxPct: 0, somaCte: 0 };
+      const p = Number(a.percentual_frete || 0);
+      map[uf].qtd++;
+      map[uf].somaPct += p;
+      if (p > map[uf].maxPct) map[uf].maxPct = p;
+      map[uf].somaCte += Number(a.valor_cte || 0);
+    }
+    for (const d of Object.values(map)) d.avgPct = d.qtd ? d.somaPct / d.qtd : 0;
+    return map;
+  }, [alertas, dim]);
+
+  const maxValor = useMemo(() => {
+    const vals = Object.values(dadosPorUf).map((d) => metrica === 'pct' ? d.avgPct : d.qtd);
+    return Math.max(...vals, 1);
+  }, [dadosPorUf, metrica]);
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: '#374151', textTransform: 'uppercase', letterSpacing: .5 }}>Mapa de calor</span>
+        {['origem', 'destino'].map((d) => (
+          <button key={d} type="button" className={dim === d ? 'btn-primary' : 'btn-secondary'}
+            onClick={() => setDim(d)} style={{ fontSize: 11, padding: '3px 10px' }}>
+            {d === 'origem' ? 'Origem' : 'Destino'}
+          </button>
+        ))}
+        <span style={{ color: '#cbd5e1' }}>|</span>
+        {[['pct', '% frete'], ['qtd', 'Quantidade']].map(([k, l]) => (
+          <button key={k} type="button" className={metrica === k ? 'btn-primary' : 'btn-secondary'}
+            onClick={() => setMetrica(k)} style={{ fontSize: 11, padding: '3px 10px' }}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <div style={{ position: 'relative', display: 'inline-block' }}>
+        <svg viewBox="0 0 260 275" width={260} height={275} style={{ display: 'block' }}>
+          {ESTADOS_BR.map(({ uf, x, y }) => {
+            const d = dadosPorUf[uf];
+            const val = d ? (metrica === 'pct' ? d.avgPct : d.qtd) : 0;
+            const cor = val > 0 ? corCalor(val, maxValor) : '#e2e8f0';
+            const r = d ? 10 + (val / maxValor) * 7 : 9;
+            return (
+              <g key={uf}
+                onMouseEnter={(e) => setHover({ uf, dados: d, ex: e.clientX, ey: e.clientY })}
+                onMouseMove={(e) => setHover((h) => h ? { ...h, ex: e.clientX, ey: e.clientY } : h)}
+                onMouseLeave={() => setHover(null)}
+                style={{ cursor: d ? 'crosshair' : 'default' }}>
+                <circle cx={x} cy={y} r={r} fill={cor} stroke="#fff" strokeWidth={1.5} opacity={d ? 1 : 0.55} />
+                <text x={x} y={y + 1} textAnchor="middle" dominantBaseline="middle"
+                  style={{ fontSize: 7, fill: d ? '#1e293b' : '#94a3b8', fontWeight: d ? 700 : 400, pointerEvents: 'none', userSelect: 'none' }}>
+                  {uf}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+        {hover?.dados ? (
+          <div style={{
+            position: 'fixed', top: hover.ey + 14, left: hover.ex + 14, zIndex: 1000,
+            background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8,
+            padding: '8px 12px', boxShadow: '0 4px 20px rgba(0,0,0,.13)',
+            fontSize: 12, minWidth: 155, pointerEvents: 'none',
+          }}>
+            <strong style={{ fontSize: 14 }}>{hover.uf} — {dim === 'origem' ? 'origem' : 'destino'}</strong>
+            <div style={{ marginTop: 5, display: 'grid', gap: 3 }}>
+              <div>CT-es: <strong>{hover.dados.qtd}</strong></div>
+              <div>% médio: <strong style={{ color: corPct(hover.dados.avgPct) }}>{pctFmt(hover.dados.avgPct)}</strong></div>
+              <div>Pico: <strong style={{ color: corPct(hover.dados.maxPct) }}>{pctFmt(hover.dados.maxPct)}</strong></div>
+              <div>Frete total: <strong>{moeda(hover.dados.somaCte)}</strong></div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 function corPct(p) {
   if (p >= 25) return '#7F1D1D';
@@ -228,7 +336,8 @@ function AbaCanal({ canal, config, onConfigSalva, usuario, excluidos }) {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 1fr', gap: 16, alignItems: 'start' }}>
+            <MapaCalorBrasil alertas={alertas} />
             <div>
               <div style={{ fontSize: 12, fontWeight: 700, color: '#374151', textTransform: 'uppercase', letterSpacing: .5, marginBottom: 7 }}>Top origens por % médio</div>
               <table style={{ borderCollapse: 'collapse', width: '100%' }}>
@@ -418,6 +527,11 @@ function AbaConfigGlobal({ configs, excluidos, onRecarregar, usuario }) {
   const [novoCanal, setNovoCanal] = useState('');
   const [msg, setMsg] = useState('');
   const [ocupado, setOcupado] = useState(false);
+  const [transpAlertas, setTranspAlertas] = useState([]);
+
+  useEffect(() => {
+    listarTransportadorasNosAlertas().then(setTranspAlertas).catch(() => {});
+  }, [excluidos]);
 
   async function adicionarExcluidoLocal() {
     if (!novoExcl.transportadora.trim()) { setMsg('Informe o nome da transportadora.'); return; }
@@ -506,6 +620,38 @@ function AbaConfigGlobal({ configs, excluidos, onRecarregar, usuario }) {
             </tbody>
           </table>
         ) : <p style={{ margin: 0, fontSize: 12, color: '#94a3b8' }}>Nenhuma exclusão cadastrada.</p>}
+
+        {transpAlertas.length > 0 ? (
+          <div>
+            <div style={{ fontSize: 11, color: '#475569', marginBottom: 6 }}>
+              Transportadoras presentes nos alertas — clique para selecionar:
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 160, overflowY: 'auto', padding: '2px 0' }}>
+              {transpAlertas.map((t) => {
+                const jaExcluida = excluidos.some((e) => e.transportadora.toLowerCase() === t.transportadora.toLowerCase());
+                return (
+                  <button
+                    key={t.transportadora}
+                    type="button"
+                    onClick={() => setNovoExcl((n) => ({ ...n, transportadora: t.transportadora }))}
+                    style={{
+                      fontSize: 11, padding: '4px 10px', borderRadius: 20, cursor: 'pointer', border: '1px solid',
+                      borderColor: jaExcluida ? '#86efac' : corPct(t.avgPct) + '80',
+                      background: jaExcluida ? '#f0fdf4' : bgPct(t.avgPct),
+                      color: jaExcluida ? '#15803d' : corPct(t.avgPct),
+                      opacity: jaExcluida ? 0.6 : 1,
+                      textDecoration: jaExcluida ? 'line-through' : 'none',
+                    }}
+                    title={`${t.qtd} CT-e(s) · % médio ${pctFmt(t.avgPct)}${jaExcluida ? ' · já excluída' : ''}`}
+                  >
+                    {t.transportadora}
+                    <span style={{ marginLeft: 4, fontSize: 10, opacity: .7 }}>{pctFmt(t.avgPct, 0)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 2fr auto', gap: 8, alignItems: 'end' }}>
           <label style={{ fontSize: 12 }}>Transportadora
