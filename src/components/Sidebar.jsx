@@ -17,6 +17,7 @@ export const MENU_GRUPOS = [
       { chave: 'produtos-catalogo', label: 'Catalogo de produtos' },
       { chave: 'tabelas-negociacao', label: 'Negociacoes' },
       { chave: 'fracionado-portal', label: 'Portal tabelas fracionado' },
+      { chave: 'tabelas-originais', label: 'Tabelas originais' },
       { chave: 'reajustes', label: 'Reajustes' },
       { chave: 'perda-realizado', label: 'Perda por transportadora' },
       { chave: 'oportunidade-origem', label: 'Oportunidade por origem' },
