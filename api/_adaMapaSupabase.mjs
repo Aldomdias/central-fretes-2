@@ -71,7 +71,9 @@ export function dominioDaTabela(nome) {
 export const CONHECIMENTO_MAPA_SUPABASE_ADA = `MAPA DO SUPABASE DA ADA:
 - FATURAS: faturas -> fatura_detalhes -> auditoria_fatura_historico/financeiro_pagamentos.
 - CT-e: fatura_detalhes.chave_cte -> auditoria_cte_resultados/realizado_local_ctes/ctes_lancamentos_sap.
-- Tabela de frete: transportadoras -> origens -> rotas/cotacoes/generalidades.
+- Tabela de frete (3 passos): (1) transportadoras ilike %nome% -> pegar id; (2) origens filtro transportadora_id = id -> pegar origem_id pelo canal/cidade, excluir status INATIVA; (3) rotas ou cotacoes ou generalidades filtro origem_id. NUNCA consultar rotas/cotacoes/generalidades sem filtro origem_id.
+- cotacoes NAO tem FK para rotas.id. Ligacao e por texto: cotacoes.origem_id = rotas.origem_id AND cotacoes.rota = rotas.nome_rota.
+- origem_equivalencias: transportadora que opera de cidade A auditada pela tabela de cidade B; checar antes de concluir que falta cobertura.
 - Provisao: provisao_ctes_snapshots -> provisao_ctes_snapshot_itens.
 - Operacao: lotacao_cargas, transporte_autorizacoes, entrega_pendencias, tracking_rows e importacoes_registro.
 - Tratativas (central de solicitacoes): usar buscar_tratativa (protocolo TRT-NNN, fatura, cte ou transportadora); historico em tratativa_historico.

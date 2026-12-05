@@ -120,4 +120,52 @@ SOBRE A AMD LOG:
 - Equipe de Gestao tem visao geral; auditores conferem CT-es e faturas por transportadora.
 `;
 
-export const CONHECIMENTO_COMPLETO_ADA = `${CONHECIMENTO_AMD_EMPRESA}\n${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}`;
+export const CONHECIMENTO_ESPELHAMENTO_TABELAS = `
+ESPELHAMENTO E AUDITORIA DE TABELAS DE TRANSPORTADORA:
+Objetivo: comparar tabela oficial (Excel Verum) com cadastro AMD e gerar migrations SQL para o banco ser espelho exato.
+
+RELACIONAMENTOS CRITICOS:
+- cotacoes NAO tem FK para rotas.id. Ligacao: cotacoes.origem_id = rotas.origem_id AND cotacoes.rota = rotas.nome_rota (texto exato).
+- origens ativas: sempre excluir status INATIVA/INATIVO.
+- origem_equivalencias: se transportadora opera de cidade A mas tabela e de cidade B, o IBGE de A equivale ao de B. Checar antes de concluir que falta cobertura.
+
+EXCEL VERUM — LEITURA:
+- Arquivo rotas (-rotas-verum.xlsx): colunas 'Cotacao', 'Codigo IBGE Origem', 'Codigo IBGE Destino', 'CEP inicial', 'CEP final', 'Prazo de entrega'. Usar range:3 (3 linhas de cabecalho).
+- Arquivo fretes (-fretes-verum.xlsx): colunas 'Rota do frete', 'Peso minimo', 'Peso limite', 'Taxa aplicada', 'Excesso de peso', 'Frete minimo'. Usar range:3.
+- IBGE pode ter 8 digitos: sempre truncar para 7 — String(v).replace(/\D/g,'').slice(0,7).
+- Valores com milhar (ex: "1,065.00"): usar parseNumeroPlanilha.js do projeto.
+
+O QUE VERIFICAR:
+1. Cobertura: IBGEs do Excel vs ibge_destino das rotas. Faltam = INSERT; Extras = candidatos a DELETE.
+2. Duplicatas: mesmo ibge_destino em dois nome_rota diferentes = erro. Checar com GROUP BY ibge_destino HAVING count > 1.
+3. Prazos: prazo_entrega_dias = 999 e sempre placeholder incorreto. Corrigir pelo Excel por grupo de IBGEs.
+4. Cotacoes: nome_rota deve ser identico ao 'Cotacao' do Excel; faixas e valores devem coincidir exatamente.
+
+MIGRATION — ORDEM OBRIGATORIA:
+1. DELETE duplicatas por id especifico.
+2. UPDATE prazo_entrega_dias agrupando IBGEs por prazo.
+3. UPDATE nome_rota nas rotas + DELETE cotacoes antigas + INSERT novas cotacoes.
+
+FAIXA SINTETICA >100 kg (obrigatoria quando tabela vai ate 100 kg):
+- peso_min = 100.001, peso_max = 99999.
+- taxa_aplicada = mesmo valor da faixa 50-100.
+- excesso_peso = Math.round(taxa_50_100 * 100) / 100 / 100  (divide taxa por 100 para R$/kg).
+- valor_minimo_frete = mesmo da faixa 50-100.
+
+ARMADILHAS:
+- prazo=999 e sempre errado; nao manter.
+- Mesmo IBGE em duas cotacoes = duplicata = bug de cadastro.
+- Canal AMBOS serve B2C e ATACADO simultaneamente; casamento simetrico em todos os motores.
+- Black Friday e vigencia temporaria; tabelas permanentes tem outro nome de arquivo.
+- Paginar consultas grandes: .range(from, from+999) em loop.
+- Nomear migrations: YYYYMMDD_NNN_transportadora_cd_descricao.sql.
+
+CHECKLIST POS-MIGRATION:
+- IBGEs so no Excel: 0 (todos cobertura completa).
+- IBGEs so no sistema: 0 ou justificados (canal diferente, equivalencia).
+- Prazos divergentes: 0.
+- Faixas de frete diferentes/nao encontradas: 0.
+- Sem duplicatas de ibge_destino na mesma origem.
+`;
+
+export const CONHECIMENTO_COMPLETO_ADA = `${CONHECIMENTO_AMD_EMPRESA}\n${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}\n${CONHECIMENTO_ESPELHAMENTO_TABELAS}`;
