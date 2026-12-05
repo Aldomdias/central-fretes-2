@@ -4,7 +4,7 @@ import { carregarMunicipiosIbgeDb } from './freteDatabaseService';
 import { carregarAliasesCidadeIbge } from './cidadeIbgeAliasService';
 import { carregarMunicipiosIbgeOficial } from '../utils/ibgeMunicipiosOficial';
 import { carregarConfigAlertaCte, registrarAlertasValorCte, enviarEmailAlertasPendentes, registrarUltimoEnvioAuto } from './cteAlertasValorService';
-import { carregarConfigAlertaPercentual, registrarAlertasPercentuaisCte, enviarEmailAlertasPercentuais, registrarUltimoEnvioAutoPercentual } from './cteAlertasPercentualService';
+import { carregarConfigsCanais, carregarExcluidos, registrarAlertasPercentuaisCte, enviarEmailAlertasPercentuais, registrarUltimoEnvioAutoPercentual } from './cteAlertasPercentualService';
 import { compactarCidadeIbge, normalizarCidadeIbge, resolverIbgeComRegras } from '../utils/ibgeCidadeMatch';
 import { esperarLeve } from '../utils/cederThread';
 
@@ -1008,9 +1008,10 @@ async function processarTemporariaParaLocalCliente({ competencia, onProgress, so
   let totalAlertas = 0;
   let totalAlertasPct = 0;
   const idsAlertasNovos = [];
-  const idsAlertasPctNovos = [];
+  const idsAlertasPctPorCanal = new Map(); // canal -> [ids]
   const configAlerta = await carregarConfigAlertaCte();
-  const configAlertaPct = await carregarConfigAlertaPercentual();
+  const configsCanaisPct = await carregarConfigsCanais();
+  const excluidosPct = await carregarExcluidos();
 
   // Contagem só estimada (planner) e uma vez — count exato em temporária grande
   // estoura statement timeout. Serve apenas para o "restante" da barra.
@@ -1070,8 +1071,8 @@ async function processarTemporariaParaLocalCliente({ competencia, onProgress, so
       totalInserido += payload.length;
       // CT-e de valor alto viram alerta (e e-mail ao final). Nao derruba a importacao.
       totalAlertas += await registrarAlertasValorCte(payload, configAlerta, idsAlertasNovos);
-      // CT-e com frete alto em % da NF — alerta separado.
-      totalAlertasPct += await registrarAlertasPercentuaisCte(payload, configAlertaPct, idsAlertasPctNovos);
+      // CT-e com frete alto em % da NF — alerta separado por canal.
+      totalAlertasPct += await registrarAlertasPercentuaisCte(payload, configsCanaisPct, excluidosPct, idsAlertasPctPorCanal);
     }
 
     const idsRemover = lote.map((row) => row.id).filter(Boolean);
@@ -1116,15 +1117,19 @@ async function processarTemporariaParaLocalCliente({ competencia, onProgress, so
   }
 
   if (totalAlertasPct > 0) {
-    onProgress?.({ etapa: 'alerta_pct', mensagem: `${totalAlertasPct.toLocaleString('pt-BR')} CT-e(s) com frete acima do limiar em %. Enviando e-mail...` });
-    const envioPct = await enviarEmailAlertasPercentuais(idsAlertasPctNovos);
-    registrarUltimoEnvioAutoPercentual({ qtd: idsAlertasPctNovos.length, ok: Boolean(envioPct.ok), enviados: envioPct.enviados || 0, aviso: envioPct.aviso || '', erro: envioPct.erro || '' });
-    onProgress?.({
-      etapa: 'alerta_pct',
-      mensagem: envioPct.ok
-        ? (envioPct.enviados ? `E-mail de frete fracionado enviado com ${envioPct.enviados} CT-e(s).` : `Frete fracionado: ${envioPct.aviso || 'nenhum e-mail enviado.'}`)
-        : `Frete fracionado: e-mail NÃO enviado (${envioPct.erro || 'erro desconhecido'}). Os CT-e estão na tela "Frete fracionado — % da NF" para reenviar.`,
-    });
+    // Envia um e-mail por canal, usando a lista de IDs novos de cada canal.
+    for (const [canal, ids] of idsAlertasPctPorCanal.entries()) {
+      if (!ids.length) continue;
+      onProgress?.({ etapa: 'alerta_pct', mensagem: `${ids.length} CT-e(s) com frete alto (${canal}). Enviando e-mail...` });
+      const envioPct = await enviarEmailAlertasPercentuais({ canal, ids });
+      registrarUltimoEnvioAutoPercentual({ canal, qtd: ids.length, ok: Boolean(envioPct.ok), enviados: envioPct.enviados || 0, aviso: envioPct.aviso || '', erro: envioPct.erro || '' });
+      onProgress?.({
+        etapa: 'alerta_pct',
+        mensagem: envioPct.ok
+          ? (envioPct.enviados ? `E-mail ${canal} enviado com ${envioPct.enviados} CT-e(s).` : `Frete fracionado ${canal}: ${envioPct.aviso || 'nenhum e-mail enviado.'}`)
+          : `Frete fracionado ${canal}: e-mail NÃO enviado (${envioPct.erro || 'erro desconhecido'}). Os CT-e estão na tela "Frete fracionado — % da NF" para reenviar.`,
+      });
+    }
   }
 
   return {
