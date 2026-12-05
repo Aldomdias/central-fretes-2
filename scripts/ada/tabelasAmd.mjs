@@ -1,6 +1,7 @@
 // Conversao da tabela triada para o formato do AMD e comparacao com a tabela cadastrada. Guia: docs/ada.md
 // Nenhum preco passa pelo modelo. As linhas saem pelo proprio importador do AMD (buildImportPayload).
-// Aqui so ha LEITURA do banco: gravar em Negociacoes ou no cadastro e clique da pessoa na tela.
+// gerarMigrationSQL gera SQL para espelhar a tabela recebida no banco (somente leitura aqui; aplicar via Supabase).
+import crypto from 'node:crypto';
 import * as XLSX from 'xlsx';
 import { buildImportPayload } from '../../src/utils/importacao.js';
 import { excessoVerum, regraCalculoVerum } from '../../src/utils/verumTaxas.js';
@@ -382,7 +383,112 @@ export function gerarArquivos(conv, comp, municipios = new Map()) {
   // O pacote que a tela usa para enviar a Negociacoes ou ao cadastro.
   const { conferencia, semRota, ...pacote } = conv;
   out.push({ nome: `${base}-amd.json`, bytes: Buffer.from(JSON.stringify({ versao: 1, ...pacote })) });
+  const migration = gerarMigrationSQL(conv, comp);
+  if (migration) out.push({ nome: `${base}-migration.sql`, bytes: Buffer.from(migration) });
   return out;
+}
+
+// ---------- Geracao de migration SQL ----------
+const pgStr = (v) => `'${String(v ?? '').replace(/'/g, "''")}'`;
+const pgNum = (v) => { const n = Number(v) || 0; return Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : String(Math.round(n * 1000000) / 1000000)) : '0'; };
+const pgBool = (v) => (v ? 'true' : 'false');
+const dataSer = (v) => (/^\d{4}-\d\d-\d\d$/.test(v || '') ? pgStr(v) : 'null');
+const pgJson = (v) => `${pgStr(JSON.stringify(v ?? {}))}::jsonb`;
+
+function extraCotJSON(c) {
+  return JSON.stringify({
+    faixaPeso: c.rota,
+    pesoLimite: Number(c.pesoMax) >= 99998 ? 99999 : (Number(c.pesoMax) || 0),
+    excessoPeso: Number(excessoVerum(c)) || 0,
+    freteMinimo: Number(c.freteMinimo) || 0,
+    tipoCalculo: c.tipoCalculo || 'FAIXA_DE_PESO',
+    regraCalculo: regraCalculoVerum(c) === 'Sem regra' ? '' : regraCalculoVerum(c),
+    taxaAplicada: Number(c.valorFixo) || 0,
+    fretePercentual: Number(c.percentual) || 0,
+    origemNegociacao: true,
+  });
+}
+
+export function gerarMigrationSQL(conv, comp) {
+  if (!comp?.achou || !comp.origemCadastro?.id) return null;
+  const origemId = comp.origemCadastro.id;
+  const transp = comp.transportadora?.nome || conv.transportadora || '';
+  const origem = comp.origemCadastro.cidade || conv.origem || '';
+  const dt = new Date().toISOString().slice(0, 10);
+  const grupo = comp.grupo || '';
+  const grupoSql = pgStr(grupo);
+  const escopoGrupo = `coalesce(grupo_tabela_alternativa, '') = ${grupoSql}`;
+  const L = [];
+  L.push(`-- Migration: espelhar tabela oficial no AMD`);
+  L.push(`-- ${transp} · ${origem} · ${conv.canal}`);
+  L.push(`-- Gerada pela ADA em ${dt} — revisar antes de aplicar no Supabase`);
+  L.push('');
+  L.push('begin;');
+  L.push('');
+  L.push(`-- Escopo protegido: origem ${origemId}; grupo ${grupo || 'principal'}.`);
+  L.push('-- Não altera os demais grupos/tabelas alternativas da origem.');
+  L.push('');
+
+  if ((conv.rotas || []).length) {
+    L.push('-- 1. Espelhar rotas e prazos ────────────────────────────────────────');
+    L.push(`delete from public.rotas where origem_id = ${pgStr(origemId)} and ${escopoGrupo};`);
+    L.push('');
+    L.push('insert into public.rotas');
+    L.push('  (origem_id, nome_rota, ibge_origem, ibge_destino, canal, prazo_entrega_dias,');
+    L.push('   valor_minimo_frete, codigo_unidade, cep_inicial, cep_final, metodo_envio,');
+    L.push('   inicio_vigencia, fim_vigencia, extra, payload, grupo_tabela_alternativa)');
+    L.push('values');
+    conv.rotas.forEach((r, i) => {
+      const vals = [pgStr(origemId), pgStr(r.cotacao), pgStr(r.ibgeOrigem || conv.ibgeOrigem || ''), pgStr(r.ibgeDestino), pgStr(r.canal || conv.canal), pgNum(r.prazoEntregaDias || 999), '0', pgStr(''), pgStr(r.cepInicial || ''), pgStr(r.cepFinal || ''), pgStr(r.metodoEnvio || 'Normal'), dataSer(r.inicioVigencia), dataSer(r.fimVigencia), pgJson({ origemNegociacao: true }), pgJson({}), grupo ? grupoSql : 'null'];
+      L.push(`  (${vals.join(', ')})${i === conv.rotas.length - 1 ? ';' : ','}`);
+    });
+    L.push('');
+  }
+
+  const cotacoes = conv.cotacoes || [];
+  if (cotacoes.length) {
+    L.push('-- 2. Espelhar cotações ──────────────────────────────────────────────');
+    L.push(`delete from public.cotacoes where origem_id = ${pgStr(origemId)} and ${escopoGrupo};`);
+    L.push('');
+    L.push(`insert into public.cotacoes`);
+    L.push(`  (id, origem_id, rota, peso_min, peso_max, rs_kg, excesso, percentual, valor_fixo, extra, payload, grupo_tabela_alternativa)`);
+    L.push('values');
+    cotacoes.forEach((c, i) => {
+      const id = crypto.randomUUID();
+      const pesoMax = Number(c.pesoMax) >= 99998 ? 99999 : (Number(c.pesoMax) || 0);
+      const extra = extraCotJSON(c);
+      const isLast = i === cotacoes.length - 1;
+      L.push(`  (${pgStr(id)}, ${pgStr(origemId)}, ${pgStr(c.rota)}, ${pgNum(c.pesoMin)}, ${pgNum(pesoMax)}, ${pgNum(c.rsKg || 0)}, ${pgNum(Number(excessoVerum(c)) || 0)}, ${pgNum(c.percentual || 0)}, ${pgNum(c.valorFixo || 0)}, ${pgStr(extra)}::jsonb, '{}'::jsonb, ${grupo ? grupoSql : 'null'})${isLast ? ';' : ','}`);
+    });
+    L.push('');
+  }
+
+  if (conv.generalidades) {
+    const g = conv.generalidades;
+    L.push('-- 3. Espelhar generalidades informadas ──────────────────────────────');
+    L.push('insert into public.generalidades');
+    L.push('  (origem_id, grupo_tabela_alternativa, incide_icms, aliquota_icms, ad_valorem, ad_valorem_minimo, pedagio, gris, gris_minimo, tas, ctrc, cubagem, tipo_calculo, observacoes, frete_minimo, regra_calculo, taxa_emergencial)');
+    L.push(`values (${pgStr(origemId)}, ${grupoSql}, ${pgBool(g.incideIcms)}, ${pgNum(g.aliquotaIcms)}, ${pgNum(g.adValorem)}, ${pgNum(g.adValoremMinimo)}, ${pgNum(g.pedagio)}, ${pgNum(g.gris)}, ${pgNum(g.grisMinimo)}, ${pgNum(g.tas)}, ${pgNum(g.ctrc)}, ${pgNum(g.cubagem)}, ${pgStr(g.tipoCalculo || 'PERCENTUAL')}, ${pgStr(g.observacoes || '')}, ${pgNum(g.freteMinimo)}, ${pgStr(g.regraCalculo || '')}, ${pgNum(g.taxaEmergencial)})`);
+    L.push('on conflict (origem_id, grupo_tabela_alternativa) do update set');
+    L.push('  incide_icms=excluded.incide_icms, aliquota_icms=excluded.aliquota_icms, ad_valorem=excluded.ad_valorem, ad_valorem_minimo=excluded.ad_valorem_minimo, pedagio=excluded.pedagio, gris=excluded.gris, gris_minimo=excluded.gris_minimo, tas=excluded.tas, ctrc=excluded.ctrc, cubagem=excluded.cubagem, tipo_calculo=excluded.tipo_calculo, observacoes=excluded.observacoes, frete_minimo=excluded.frete_minimo, regra_calculo=excluded.regra_calculo, taxa_emergencial=excluded.taxa_emergencial;');
+    L.push('');
+  }
+
+  if ((conv.taxas || []).length) {
+    L.push('-- 4. Espelhar taxas por destino ─────────────────────────────────────');
+    L.push(`delete from public.taxas_especiais where origem_id = ${pgStr(origemId)} and ${escopoGrupo};`);
+    L.push('insert into public.taxas_especiais');
+    L.push('  (id, origem_id, ibge_destino, tda, tdr, trt, suframa, outras, gris, gris_minimo, ad_val, ad_val_minimo, taxas_extras, extra, grupo_tabela_alternativa)');
+    L.push('values');
+    conv.taxas.forEach((t, i) => {
+      const vals = [pgStr(crypto.randomUUID()), pgStr(origemId), pgStr(t.ibgeDestino), pgNum(t.tda), pgNum(t.tdr), pgNum(t.trt), pgNum(t.suframa), pgNum(t.outras), pgNum(t.gris), pgNum(t.grisMinimo), pgNum(t.adVal), pgNum(t.adValMinimo), pgJson(t.taxasExtras || []), pgJson({}), grupo ? grupoSql : 'null'];
+      L.push(`  (${vals.join(', ')})${i === conv.taxas.length - 1 ? ';' : ','}`);
+    });
+    L.push('');
+  }
+
+  L.push('commit;');
+  return L.join('\n');
 }
 
 export async function municipiosDe(db) {
@@ -410,5 +516,6 @@ export async function montarTabelaAmd(db, triagem) {
   conv.conferencia.descartados.forEach((x) => L.push(`- Fora: ${br(x.qtd)} ${x.parte}, ${x.motivo}${x.exemplo ? ` (ex.: ${x.exemplo})` : ''}.`));
   if (conv.semRota.length) L.push(`- ${br(conv.semRota.length)} cotações têm preço e nenhuma cidade.`);
   L.push('', textoComparacao(comp, conv));
+  if (comp?.achou) L.push('', '**Migration SQL**', '- Gerei um SQL transacional para revisão e aplicação manual. Ele espelha somente o grupo comparado e preserva as demais tabelas alternativas.');
   return { texto: L.join('\n'), arquivos: gerarArquivos(conv, comp, mapa), conv, comp };
 }

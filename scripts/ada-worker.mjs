@@ -93,7 +93,7 @@ export function pedidoDeTabela(p) {
   if (p.categoria === 'FORMATAR_TABELA') return true;
   const doUsuario = conversaDe(p).filter((m) => m.autor === 'usuario');
   const anexou = doUsuario.some((m) => (m.anexos || []).some((a) => /\.(xlsx?|xlsm|xlsb|csv|pdf|png|jpe?g|webp|bmp|tiff?)$/i.test(a.nome || '')));
-  return anexou && /\btabela|\bverum\b|\bmodelo amd\b/i.test(doUsuario.map((m) => m.texto).join(' ')) && /\b(formata|coloqu|converte|converta|modelo|cadastr|confer|confir|compar|monta|monte|gera|gere)/i.test(doUsuario.map((m) => m.texto).join(' '));
+  return anexou && /\btabela|\bverum\b|\bmodelo amd\b/i.test(doUsuario.map((m) => m.texto).join(' ')) && /\b(format|coloqu|convert|modelo|cadastr|confer|confir|compar|mont|ger|implant|audit|avali)/i.test(doUsuario.map((m) => m.texto).join(' '));
 }
 
 // Atende UMA pergunta (ja travada). Separado do laco para teste com banco/runtime simulados.

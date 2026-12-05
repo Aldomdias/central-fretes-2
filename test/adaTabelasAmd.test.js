@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import { triarTabela } from '../scripts/ada/tabelas.mjs';
-import { compararComCadastro, compararGrupo, converter, montarTabelaAmd, semDivergencia } from '../scripts/ada/tabelasAmd.mjs';
+import { compararComCadastro, compararGrupo, converter, gerarMigrationSQL, montarTabelaAmd, semDivergencia } from '../scripts/ada/tabelasAmd.mjs';
 import { negociacaoDoPacote } from '../src/utils/pacoteAmd.js';
 import { converterTabelaNegociacaoParaSimulador } from '../src/utils/tabelasNegociacaoSimuladorAdapter.js';
 import { calcularFreteFaixaPeso } from '../src/services/freteCalcEngine.js';
@@ -118,8 +118,21 @@ test('fecha o ciclo: texto do batimento e arquivos anexados', async () => {
   const t = percentual();
   const r = await montarTabelaAmd(bancoFalso(doBanco(converter(t))), t);
   assert.match(r.texto, /2 rotas, 2 preços, 1 taxas por destino[\s\S]*igual ao cadastro/);
-  assert.deepEqual(r.arquivos.map((a) => a.nome.replace('alfa-ltda-serra-b2c-', '')), ['rotas-verum.xlsx', 'fretes-verum.xlsx', 'conferencia.xlsx', 'amd.json']);
+  assert.deepEqual(r.arquivos.map((a) => a.nome.replace('alfa-ltda-serra-b2c-', '')), ['rotas-verum.xlsx', 'fretes-verum.xlsx', 'conferencia.xlsx', 'amd.json', 'migration.sql']);
+  const sql = r.arquivos.at(-1).bytes.toString();
+  assert.match(sql, /begin;[\s\S]*delete from public\.rotas[\s\S]*insert into public\.cotacoes[\s\S]*insert into public\.generalidades[\s\S]*delete from public\.taxas_especiais[\s\S]*commit;/);
+  assert.match(sql, /coalesce\(grupo_tabela_alternativa, ''\) = ''/);
+  assert.doesNotMatch(sql, /delete from public\.cotacoes where origem_id = 'o1';/);
   // O arquivo Verum gerado volta a ser lido igual.
   const volta = converter(triarTabela({ arquivos: r.arquivos.slice(0, 2), texto: 'correção' }), { nomeOrigem: 'Serra' });
   assert.deepEqual(volta.cotacoes.map((x) => [x.rota, x.percentual, x.freteMinimo]), r.conv.cotacoes.map((x) => [x.rota, x.percentual, x.freteMinimo]));
+});
+
+test('migration preserva outros grupos e escapa texto SQL', () => {
+  const c = converter(percentual(), { ibgeOrigem: '3205002' });
+  c.rotas[0].cotacao = "ROTA D'ÁGUA";
+  const sql = gerarMigrationSQL(c, { achou: true, origemCadastro: { id: 'o1', cidade: 'SERRA' }, transportadora: { nome: 'ALFA' }, grupo: 'BLACK' });
+  assert.match(sql, /ROTA D''ÁGUA/);
+  assert.match(sql, /coalesce\(grupo_tabela_alternativa, ''\) = 'BLACK'/);
+  assert.match(sql, /grupo_tabela_alternativa\)[\s\S]*'BLACK'/);
 });

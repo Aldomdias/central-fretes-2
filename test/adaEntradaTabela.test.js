@@ -9,6 +9,7 @@ test('ADA reconhece planilha, PDF e formatos comuns de imagem como entrada de ta
   assert.equal(ehImagemTabela('tabela.PNG'), true);
   assert.equal(ehEntradaTabela('contrato.docx'), false);
   assert.equal(pedidoDeTabela({ categoria: 'GERAL', mensagens: [{ autor: 'usuario', texto: 'formate esta tabela', anexos: [{ nome: 'foto.jpg' }] }] }), true);
+  assert.equal(pedidoDeTabela({ categoria: 'GERAL', mensagens: [{ autor: 'usuario', texto: 'audite e implante esta tabela', anexos: [{ nome: 'rotas.xlsx' }, { nome: 'fretes.xlsx' }] }] }), true);
 });
 
 test('texto extraido preserva linhas e separa colunas por espaco amplo', () => {
