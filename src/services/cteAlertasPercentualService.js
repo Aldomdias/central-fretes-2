@@ -1,4 +1,5 @@
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
+import { TOMADORES_CTE_PADRAO } from './cteBasePolicy';
 
 const TABELA = 'cte_alertas_percentual';
 const TABELA_CONFIG = 'cte_alerta_percentual_config';
@@ -91,6 +92,12 @@ function estaExcluido(excluidos, transportadora, canal) {
 
 // ─── Registro de alertas ─────────────────────────────────────────────────────
 
+function isTomadorPermitido(tomador) {
+  if (!tomador) return false;
+  const t = String(tomador).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  return TOMADORES_CTE_PADRAO.some((p) => t.includes(p.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')));
+}
+
 function calcPct(valorCte, valorNf) {
   const c = Number(valorCte || 0);
   const n = Number(valorNf || 0);
@@ -140,6 +147,7 @@ export async function registrarAlertasPercentuaisCte(rows = [], configs = [], ex
 
     const candidatos = rows.filter((row) => {
       if (!row?.chave_cte) return false;
+      if (!isTomadorPermitido(row.tomador_servico)) return false;
       const canal = row.canal || null;
       const cfg = configAtivas.find((c) => c.canal === canal);
       if (!cfg) return false; // canal sem config (ex.: "A DEFINIR")
@@ -285,6 +293,7 @@ export async function varrerBaseAlertasPercentuais({ canal, limiar_percentual, d
       .from('realizado_local_ctes')
       .select('chave_cte,numero_cte,transportadora,tomador_servico,cnpj_transportadora,competencia,data_emissao,valor_cte,valor_nf,canal,cidade_origem,uf_origem,cidade_destino,uf_destino,peso,arquivo_origem')
       .gt('valor_nf', 0).gt('valor_cte', 0)
+      .or(TOMADORES_CTE_PADRAO.map((t) => `tomador_servico.ilike.%${t}%`).join(','))
       .order('data_emissao', { ascending: false })
       .range(de, de + pagina - 1);
     if (canal) query = query.eq('canal', canal);
