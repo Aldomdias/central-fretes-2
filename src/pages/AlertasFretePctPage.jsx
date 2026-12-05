@@ -3,6 +3,7 @@ import {
   LIMITE_LISTA_ALERTAS_PCT,
   adicionarExcluido,
   atualizarStatusAlertaPercentual,
+  buscarTransportadorasSugestoes,
   carregarConfigsCanais,
   carregarExcluidos,
   enviarEmailAlertasPercentuais,
@@ -358,6 +359,60 @@ function AbaCanal({ canal, config, onConfigSalva, usuario, excluidos }) {
 
 // ─── Aba Configuração & Exclusões ────────────────────────────────────────────
 
+function InputTransportadoraAutocomplete({ value, onChange }) {
+  const [sugestoes, setSugestoes] = useState([]);
+  const [aberto, setAberto] = useState(false);
+  const [buscando, setBuscando] = useState(false);
+  const timer = useCallback((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); }, []);
+
+  useEffect(() => {
+    if (!value || value.length < 2) { setSugestoes([]); setAberto(false); return; }
+    setBuscando(true);
+    const cancel = timer(async () => {
+      const r = await buscarTransportadorasSugestoes(value);
+      setSugestoes(r);
+      setAberto(r.length > 0);
+      setBuscando(false);
+    }, 350);
+    return cancel;
+  }, [value, timer]);
+
+  return (
+    <div style={{ position: 'relative', width: '100%' }}>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={() => { if (sugestoes.length) setAberto(true); }}
+        onBlur={() => setTimeout(() => setAberto(false), 180)}
+        placeholder="Digite parte do nome..."
+        style={{ display: 'block', width: '100%', boxSizing: 'border-box' }}
+        autoComplete="off"
+      />
+      {buscando && <span style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', fontSize: 11, color: '#94a3b8' }}>buscando…</span>}
+      {aberto && sugestoes.length > 0 && (
+        <div style={{
+          position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 999,
+          background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6,
+          boxShadow: '0 4px 16px rgba(0,0,0,.12)', maxHeight: 220, overflowY: 'auto',
+        }}>
+          {sugestoes.map((s) => (
+            <div
+              key={s}
+              onMouseDown={() => { onChange(s); setAberto(false); setSugestoes([]); }}
+              style={{ padding: '7px 10px', fontSize: 12, cursor: 'pointer', borderBottom: '1px solid #f1f5f9' }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = '#f0f9ff')}
+              onMouseLeave={(e) => (e.currentTarget.style.background = '')}
+            >
+              {s}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AbaConfigGlobal({ configs, excluidos, onRecarregar, usuario }) {
   const [novoExcl, setNovoExcl] = useState({ transportadora: '', canal: '', motivo: '' });
   const [novoCanal, setNovoCanal] = useState('');
@@ -454,7 +509,7 @@ function AbaConfigGlobal({ configs, excluidos, onRecarregar, usuario }) {
 
         <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 2fr auto', gap: 8, alignItems: 'end' }}>
           <label style={{ fontSize: 12 }}>Transportadora
-            <input type="text" value={novoExcl.transportadora} onChange={(e) => setNovoExcl({ ...novoExcl, transportadora: e.target.value })} placeholder="Nome exato" style={{ display: 'block', width: '100%' }} />
+            <InputTransportadoraAutocomplete value={novoExcl.transportadora} onChange={(v) => setNovoExcl({ ...novoExcl, transportadora: v })} />
           </label>
           <label style={{ fontSize: 12 }}>Canal (opcional)
             <select value={novoExcl.canal} onChange={(e) => setNovoExcl({ ...novoExcl, canal: e.target.value })} style={{ display: 'block', width: '100%' }}>

@@ -253,6 +253,24 @@ export async function atualizarStatusAlertaPercentual(id, { status, observacao }
   if (error) throw new Error(`Não foi possível atualizar. Detalhe: ${error.message}`);
 }
 
+export async function buscarTransportadorasSugestoes(termo = '') {
+  try {
+    const t = termo.trim();
+    if (!t || t.length < 2) return [];
+    const { data, error } = await client()
+      .from('realizado_local_ctes')
+      .select('transportadora')
+      .ilike('transportadora', `%${t}%`)
+      .not('transportadora', 'is', null)
+      .limit(200);
+    if (error) throw error;
+    const unicos = [...new Set((data || []).map((r) => r.transportadora).filter(Boolean).map((s) => s.trim()))];
+    return unicos.sort((a, b) => a.localeCompare(b, 'pt-BR')).slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
 export async function varrerBaseAlertasPercentuais({ canal, limiar_percentual, dataInicio, dataFim }) {
   const configs = canal
     ? [{ canal, limiar_percentual: Number(limiar_percentual), ativo: true }]
