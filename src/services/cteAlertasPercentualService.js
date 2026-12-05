@@ -2,7 +2,8 @@ import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 
 const TABELA = 'cte_alertas_percentual';
 const TABELA_CONFIG = 'cte_alerta_percentual_config';
-const CONFIG_PADRAO = { limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' };
+const TABELA_EXCLUIDOS = 'cte_alerta_percentual_excluidos';
+const CONFIG_PADRAO_CANAL = { limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' };
 
 function client() {
   const supabase = getSupabaseClient();
@@ -10,30 +11,85 @@ function client() {
   return supabase;
 }
 
-export async function carregarConfigAlertaPercentual() {
+// ─── Configurações por canal ─────────────────────────────────────────────────
+
+/** Retorna todas as configs de canais cadastrados. */
+export async function carregarConfigsCanais() {
   try {
-    const { data, error } = await client().from(TABELA_CONFIG).select('*').eq('id', 1).maybeSingle();
+    const { data, error } = await client().from(TABELA_CONFIG).select('*').order('canal');
     if (error) throw error;
-    return { ...CONFIG_PADRAO, ...(data || {}), limiar_percentual: Number(data?.limiar_percentual ?? CONFIG_PADRAO.limiar_percentual) };
+    return (data || []).map((r) => ({ ...CONFIG_PADRAO_CANAL, ...r, limiar_percentual: Number(r.limiar_percentual) }));
   } catch {
-    return { ...CONFIG_PADRAO };
+    return [];
   }
 }
 
-export async function salvarConfigAlertaPercentual({ limiar_percentual, ativo, enviar_email, emails }, usuario = '') {
+/** Retorna a config de um canal específico (cria com padrões se não existir na memória). */
+export function configDeCanal(configs, canal) {
+  return configs.find((c) => c.canal === canal) || { ...CONFIG_PADRAO_CANAL, canal, id: null };
+}
+
+export async function salvarConfigCanal({ canal, limiar_percentual, ativo, enviar_email, emails }, usuario = '') {
+  if (!canal) throw new Error('Canal obrigatório.');
   const valor = Number(limiar_percentual);
   if (!Number.isFinite(valor) || valor <= 0) throw new Error('Informe um limiar maior que zero.');
   const { error } = await client().from(TABELA_CONFIG).upsert({
-    id: 1,
+    canal,
     limiar_percentual: valor,
     ativo: Boolean(ativo),
     enviar_email: Boolean(enviar_email),
     emails: String(emails || '').trim(),
     atualizado_em: new Date().toISOString(),
     atualizado_por: usuario || null,
-  });
+  }, { onConflict: 'canal' });
   if (error) throw new Error(`Não foi possível salvar a configuração. Detalhe: ${error.message}`);
 }
+
+export async function excluirConfigCanal(canal) {
+  const { error } = await client().from(TABELA_CONFIG).delete().eq('canal', canal);
+  if (error) throw new Error(`Não foi possível remover o canal. Detalhe: ${error.message}`);
+}
+
+// ─── Exclusões de transportadoras ────────────────────────────────────────────
+
+export async function carregarExcluidos() {
+  try {
+    const { data, error } = await client().from(TABELA_EXCLUIDOS).select('*').order('transportadora');
+    if (error) throw error;
+    return data || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function adicionarExcluido({ transportadora, canal, motivo }, usuario = '') {
+  if (!transportadora?.trim()) throw new Error('Nome da transportadora obrigatório.');
+  const { error } = await client().from(TABELA_EXCLUIDOS).upsert({
+    transportadora: transportadora.trim(),
+    canal: canal?.trim() || null,
+    motivo: motivo?.trim() || null,
+    criado_por: usuario || null,
+  }, { onConflict: 'transportadora,canal', ignoreDuplicates: false });
+  if (error) throw new Error(`Não foi possível adicionar. Detalhe: ${error.message}`);
+}
+
+export async function removerExcluido(id) {
+  const { error } = await client().from(TABELA_EXCLUIDOS).delete().eq('id', id);
+  if (error) throw new Error(`Não foi possível remover. Detalhe: ${error.message}`);
+}
+
+/** Checa se uma transportadora+canal está na lista de exclusões (global ou específica). */
+function estaExcluido(excluidos, transportadora, canal) {
+  if (!transportadora) return false;
+  const tr = String(transportadora).trim().toLowerCase();
+  return excluidos.some((e) => {
+    const nome = String(e.transportadora || '').trim().toLowerCase();
+    if (nome !== tr) return false;
+    return !e.canal || e.canal === canal;
+  });
+}
+
+// ─── Registro de alertas ─────────────────────────────────────────────────────
 
 function calcPct(valorCte, valorNf) {
   const c = Number(valorCte || 0);
@@ -42,7 +98,7 @@ function calcPct(valorCte, valorNf) {
   return (c / n) * 100;
 }
 
-function linhaAlerta(row = {}, limiar) {
+function linhaAlerta(row, limiar) {
   const pct = calcPct(row.valor_cte, row.valor_nf);
   return {
     chave_cte: row.chave_cte,
@@ -67,25 +123,47 @@ function linhaAlerta(row = {}, limiar) {
 }
 
 /**
- * Chamado pela importação a cada lote gravado na base oficial.
- * Nunca lança erro — o alerta é acessório e não pode derrubar a importação.
+ * Chamado pela importação a cada lote gravado.
+ * - Só alerta canais que têm config ativa cadastrada.
+ * - Ignora transportadoras excluídas (global ou pelo canal).
+ * - Nunca lança erro — o alerta é acessório.
+ *
+ * @param {object[]} rows Linhas do lote gravado.
+ * @param {object[]} configs Resultado de carregarConfigsCanais().
+ * @param {object[]} excluidos Resultado de carregarExcluidos().
+ * @param {Map<string,number[]>} coletorPorCanal Mapa canal → ids novos (preenchido aqui).
  */
-export async function registrarAlertasPercentuaisCte(rows = [], config = null, coletorIds = null) {
+export async function registrarAlertasPercentuaisCte(rows = [], configs = [], excluidos = [], coletorPorCanal = null) {
   try {
-    const cfg = config || await carregarConfigAlertaPercentual();
-    if (!cfg.ativo) return 0;
-    const altos = rows.filter((row) => {
+    const configAtivas = configs.filter((c) => c.ativo);
+    if (!configAtivas.length) return 0;
+
+    const candidatos = rows.filter((row) => {
       if (!row?.chave_cte) return false;
+      const canal = row.canal || null;
+      const cfg = configAtivas.find((c) => c.canal === canal);
+      if (!cfg) return false; // canal sem config (ex.: "A DEFINIR")
+      if (estaExcluido(excluidos, row.transportadora, canal)) return false;
       const pct = calcPct(row.valor_cte, row.valor_nf);
       return pct != null && pct >= cfg.limiar_percentual;
     });
-    if (!altos.length) return 0;
+    if (!candidatos.length) return 0;
+
     const { data, error } = await client()
       .from(TABELA)
-      .upsert(altos.map((row) => linhaAlerta(row, cfg.limiar_percentual)), { onConflict: 'chave_cte', ignoreDuplicates: true })
-      .select('id');
+      .upsert(candidatos.map((row) => {
+        const cfg = configAtivas.find((c) => c.canal === (row.canal || null));
+        return linhaAlerta(row, cfg.limiar_percentual);
+      }), { onConflict: 'chave_cte', ignoreDuplicates: true })
+      .select('id, canal');
     if (error) throw error;
-    if (coletorIds) (data || []).forEach((r) => coletorIds.push(r.id));
+    if (coletorPorCanal) {
+      for (const r of data || []) {
+        const c = r.canal || '_global';
+        if (!coletorPorCanal.has(c)) coletorPorCanal.set(c, []);
+        coletorPorCanal.get(c).push(r.id);
+      }
+    }
     return (data || []).length;
   } catch (error) {
     console.warn('Alerta de frete em % não registrado:', error?.message || error);
@@ -93,17 +171,26 @@ export async function registrarAlertasPercentuaisCte(rows = [], config = null, c
   }
 }
 
-export async function enviarEmailAlertasPercentuais(ids = null) {
+// ─── Envio de e-mail ─────────────────────────────────────────────────────────
+
+/**
+ * Chama a API serverless.
+ * - Com `canal`: envia só os alertas daquele canal.
+ * - Com `ids`: envia exatamente esses (reenvio manual).
+ * - Sem nenhum: envia todos os pendentes, respeitando as configs por canal.
+ */
+export async function enviarEmailAlertasPercentuais({ canal, ids } = {}) {
   try {
+    const body = {};
+    if (canal) body.canal = canal;
+    if (ids) body.ids = ids;
     const resposta = await fetch('/api/alerta-cte-percentual', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(ids ? { ids } : {}),
+      body: JSON.stringify(body),
     });
     const json = await resposta.json().catch(() => null);
-    if (!json) {
-      return { ok: false, erro: `O envio de e-mail só funciona no site publicado (Vercel); aqui no teste local a rota /api não existe (HTTP ${resposta.status}).` };
-    }
+    if (!json) return { ok: false, erro: `O envio só funciona no site publicado (Vercel). HTTP ${resposta.status}.` };
     return { ok: resposta.ok, ...json };
   } catch (error) {
     return { ok: false, erro: error?.message || 'Falha ao chamar o envio de e-mail.' };
@@ -127,17 +214,21 @@ export async function limparEnvioAlertasPercentuais(ids = []) {
   }
 }
 
+// ─── Listagem e ações ────────────────────────────────────────────────────────
+
 export const LIMITE_LISTA_ALERTAS_PCT = 2000;
 
 export async function listarAlertasPercentuais({
-  status = '', limiarMinimo = 0, busca = '', email = '', canal = '', transportadora = '', dataInicio = '', dataFim = '', criadoDesde = '', tomadores = [], limite = LIMITE_LISTA_ALERTAS_PCT,
+  canal = '', status = '', limiarMinimo = 0, busca = '', email = '',
+  transportadora = '', dataInicio = '', dataFim = '', criadoDesde = '',
+  tomadores = [], limite = LIMITE_LISTA_ALERTAS_PCT,
 } = {}) {
   let query = client().from(TABELA).select('*').order('percentual_frete', { ascending: false }).limit(limite);
+  if (canal) query = query.eq('canal', canal);
   if (status) query = query.eq('status', status);
   if (Number(limiarMinimo) > 0) query = query.gte('percentual_frete', Number(limiarMinimo));
   if (email === 'enviado') query = query.not('email_enviado_em', 'is', null);
   if (email === 'pendente') query = query.is('email_enviado_em', null);
-  if (canal) query = query.eq('canal', canal);
   const termosTomador = (tomadores || []).map((t) => String(t).trim().replace(/[%,()*]/g, ' ')).filter(Boolean);
   if (termosTomador.length) query = query.or(termosTomador.map((t) => `tomador_servico.ilike.%${t}%`).join(','));
   if (transportadora.trim()) query = query.ilike('transportadora', `%${transportadora.trim().replace(/[%,]/g, ' ')}%`);
@@ -159,12 +250,15 @@ export async function atualizarStatusAlertaPercentual(id, { status, observacao }
     analisado_por: usuario || null,
     analisado_em: status === 'novo' ? null : new Date().toISOString(),
   }).eq('id', id);
-  if (error) throw new Error(`Não foi possível atualizar o alerta. Detalhe: ${error.message}`);
+  if (error) throw new Error(`Não foi possível atualizar. Detalhe: ${error.message}`);
 }
 
-export async function varrerBaseAlertasPercentuais({ limiar_percentual, dataInicio, dataFim }) {
+export async function varrerBaseAlertasPercentuais({ canal, limiar_percentual, dataInicio, dataFim }) {
+  const configs = canal
+    ? [{ canal, limiar_percentual: Number(limiar_percentual), ativo: true }]
+    : await carregarConfigsCanais();
+  const excluidos = await carregarExcluidos();
   const supabase = client();
-  const cfg = { ativo: true, limiar_percentual: Number(limiar_percentual) };
   let total = 0;
   let de = 0;
   const pagina = 1000;
@@ -172,16 +266,16 @@ export async function varrerBaseAlertasPercentuais({ limiar_percentual, dataInic
     let query = supabase
       .from('realizado_local_ctes')
       .select('chave_cte,numero_cte,transportadora,tomador_servico,cnpj_transportadora,competencia,data_emissao,valor_cte,valor_nf,canal,cidade_origem,uf_origem,cidade_destino,uf_destino,peso,arquivo_origem')
-      .gt('valor_nf', 0)
-      .gt('valor_cte', 0)
+      .gt('valor_nf', 0).gt('valor_cte', 0)
       .order('data_emissao', { ascending: false })
       .range(de, de + pagina - 1);
+    if (canal) query = query.eq('canal', canal);
     if (dataInicio) query = query.gte('data_emissao', dataInicio);
     if (dataFim) query = query.lte('data_emissao', dataFim);
     const { data, error } = await query;
     if (error) throw new Error(`Erro ao varrer a base. Detalhe: ${error.message}`);
     if (!data?.length) break;
-    total += await registrarAlertasPercentuaisCte(data, cfg);
+    total += await registrarAlertasPercentuaisCte(data, configs, excluidos);
     if (data.length < pagina) break;
     de += pagina;
   }

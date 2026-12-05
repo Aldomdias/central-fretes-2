@@ -5621,15 +5621,13 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
   // acabaram de ser importadas, em vez de abrir uma por uma).
   const recalcularLote = async (opcoes = {}) => {
     const corrigirTracking = opcoes?.corrigirTracking === true;
-    const faturasSelecionadas = state.faturas.filter((item) => selecionadasIds.includes(item.id));
-    if (!faturasSelecionadas.length) return;
-    if (faturasSelecionadas.length > AUDITORIA_MAX_FATURAS_LOTE) {
-      setMensagemImportacao(`Limite de ${AUDITORIA_MAX_FATURAS_LOTE} faturas por recálculo em lote (selecionadas: ${faturasSelecionadas.length}). Desmarque algumas e rode de novo em seguida, para não sobrecarregar o servidor.`);
-      return;
-    }
+    const todasSelecionadas = state.faturas.filter((item) => selecionadasIds.includes(item.id));
+    if (!todasSelecionadas.length) return;
+    const faturasSelecionadas = todasSelecionadas.slice(0, AUDITORIA_MAX_FATURAS_LOTE);
+    const restantes = todasSelecionadas.length - faturasSelecionadas.length;
     setRecalculandoLote(true);
     setProgressoLote(null);
-    setMensagemImportacao('');
+    setMensagemImportacao(restantes > 0 ? `Auditando as primeiras ${faturasSelecionadas.length} de ${todasSelecionadas.length} faturas selecionadas. As demais ficam selecionadas para o próximo lote.` : '');
     try {
       const detalhesPorFatura = new Map();
       for (let i = 0; i < faturasSelecionadas.length; i += 1) {
@@ -5735,7 +5733,8 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
         ? ` ${faturasComErro.length} fatura(s) falharam e continuam selecionadas para tentar de novo: ${faturasComErro.join(', ')}.`
         : '';
       if (falhasSeguidas < 3) {
-        setMensagemImportacao(`Recalculo concluido: ${amdCalculados} CT-e(s) com status AMD calculado em ${idsAtualizados.length} fatura(s).${resumoTracking}${sufixoErro}`);
+        const sufixoRestantes = restantes > 0 ? ` ${restantes} fatura(s) ainda selecionadas — clique de novo para continuar.` : '';
+        setMensagemImportacao(`Recalculo concluido: ${amdCalculados} CT-e(s) com status AMD calculado em ${idsAtualizados.length} fatura(s).${resumoTracking}${sufixoErro}${sufixoRestantes}`);
       }
       // Quem foi atualizado sai da selecao; as que falharam ficam para nova tentativa.
       setSelecionadasIds((atual) => atual.filter((id) => !idsAtualizados.includes(id)));
