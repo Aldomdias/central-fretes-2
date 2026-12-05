@@ -7559,7 +7559,6 @@ export default function SimuladorPage({ transportadoras = [] }) {
           compararComProprioRealizado: ehReajusteSelecionado,
           compararTabelaAtualReajuste,
           usarTabelaAtualComoBaseRealizado,
-          compararConcorrentes: deveCompararConcorrentes,
           tabelaVsTabela: tabelaVsTabelaAtivo,
           canal: ctx.canal,
           modo: ctx.modo,
