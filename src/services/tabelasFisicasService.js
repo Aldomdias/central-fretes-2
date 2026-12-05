@@ -26,6 +26,18 @@ export async function listarTabelasFisicas(transportadoraId) {
   return data || [];
 }
 
+export async function listarTodasTabelasFisicas() {
+  const { data, error } = await cliente()
+    .from(TABELA)
+    .select('*')
+    .order('enviado_em', { ascending: false });
+  if (error) {
+    if (tabelaAusente(error)) return [];
+    throw new Error(`Erro ao listar tabelas: ${error.message}`);
+  }
+  return data || [];
+}
+
 export async function enviarTabelaFisica(transportadoraId, transportadoraNome, arquivo, { observacao = '', enviadoPor = '', origem = '', dataDocumento = '' } = {}) {
   if (arquivo.size > LIMITE_MB * 1024 * 1024) {
     throw new Error(`O arquivo "${arquivo.name}" passa de ${LIMITE_MB} MB.`);

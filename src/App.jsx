@@ -63,6 +63,7 @@ import AlertasCteValorPage from './pages/AlertasCteValorPage';
 import AlertasFretePctPage from './pages/AlertasFretePctPage';
 import PainelBlackPage from './pages/PainelBlackPage';
 import MetasPage from './pages/MetasPage';
+import TabelasOriginaisPage from './pages/TabelasOriginaisPage';
 import { useFreteStore } from './data/store';
 import { carregarSessao, carregarUsuariosAsync, contaSomentePainelBlack, MODULOS_SISTEMA, sairLocal, usuarioPodeAdministrarUsuarios, usuarioTemAcesso } from './utils/authLocal';
 import { lerEstadoUrlNegociacao, sincronizarPaginaAppNaUrl } from './utils/negociacaoUrlState';
@@ -82,7 +83,7 @@ const PAGINAS_PERMITIDAS = [
   'dashboard', 'conceito-app', 'simulador', 'simulador-reversa', 'tabelas-negociacao', 'cte', 'cte-origem-destino', 'auditoria-cte', 'tracking', 'tracking-prazos',
   'torre-controle', 'reajustes', 'avaliacao-prazos', 'importacao', 'formatacao', 'importar-template',
   'importacao-ia-tabelas',
-  'lotacao', 'lotacao-cotacao', 'fracionado-portal', 'lotacao-operacao', 'lotacao-transgp', 'lotacao-auditoria', 'painel-auditoria', 'painel-operacao',
+  'lotacao', 'lotacao-cotacao', 'fracionado-portal', 'tabelas-originais', 'lotacao-operacao', 'lotacao-transgp', 'lotacao-auditoria', 'painel-auditoria', 'painel-operacao',
   'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'prazo-pagamento',
   'perda-realizado', 'oportunidade-origem', 'oportunidade-transportadora', 'simular-saida-transportadora', 'tabela-padrao-b2c', 'rotas-b2c', 'gestao-base-cte', 'consulta-ibge', 'ferramentas', 'transportadoras', 'usuarios', 'minha-senha',
   'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema', 'ada-monitor',
@@ -323,6 +324,7 @@ export default function App() {
     'consulta-tracking': <ConsultaTrackingPage />,
     'painel-black': <PainelBlackPage />,
     metas: <MetasPage />,
+    'tabelas-originais': <TabelasOriginaisPage transportadoras={transportadorasMemo} />,
     transportadoras: <TransportadorasPage transportadoras={transportadorasMemo} transportadoraSelecionadaId={transportadoraSelecionadaId} origemSelecionadaId={origemSelecionadaId} onOpenTransportadora={abrirTransportadora} onOpenOrigem={setOrigemSelecionadaId} onVoltar={voltarTransportadoras} store={store} sessao={sessao} />,
   };
 

@@ -32,6 +32,7 @@ export const MODULOS_SISTEMA = [
   { chave: 'importar-template', label: 'Importar Template', grupo: 'Suprimentos' },
   { chave: 'importacao-ia-tabelas', label: 'Importação IA de Tabelas', grupo: 'Suprimentos' },
   { chave: 'fracionado-portal', label: 'Portal de Tabelas Fracionado', grupo: 'Suprimentos' },
+  { chave: 'tabelas-originais', label: 'Tabelas Originais das Transportadoras', grupo: 'Suprimentos' },
   { chave: 'lotacao', label: 'Gestão de Tabelas Lotação (vigentes)', grupo: 'Lotação' },
   { chave: 'lotacao-cotacao', label: 'Gestão de Tabelas Lotação (cotação)', grupo: 'Lotação' },
   { chave: 'lotacao-operacao', label: 'Lotação Operação', grupo: 'Lotação' },

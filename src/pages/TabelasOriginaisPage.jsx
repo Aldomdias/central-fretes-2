@@ -1,0 +1,379 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  enviarTabelaFisica,
+  formatarTamanho,
+  listarTodasTabelasFisicas,
+  removerTabelaFisica,
+  urlTabelaFisica,
+} from '../services/tabelasFisicasService';
+
+function BarraProgresso({ pct }) {
+  const cor = pct === 100 ? '#16a34a' : pct >= 50 ? '#d97706' : '#dc2626';
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ flex: 1, height: 6, background: '#e2e8f0', borderRadius: 3, overflow: 'hidden' }}>
+        <div style={{ width: `${pct}%`, height: '100%', background: cor, borderRadius: 3, transition: 'width .3s' }} />
+      </div>
+      <span style={{ fontSize: 11, fontWeight: 700, color: cor, minWidth: 32, textAlign: 'right' }}>{pct}%</span>
+    </div>
+  );
+}
+
+function CardResumo({ label, valor, cor }) {
+  return (
+    <div style={{ padding: '12px 20px', background: '#fff', border: '1px solid var(--border)', borderRadius: 8, minWidth: 120 }}>
+      <div style={{ fontSize: 22, fontWeight: 700, color: cor || 'var(--text)' }}>{valor}</div>
+      <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{label}</div>
+    </div>
+  );
+}
+
+export default function TabelasOriginaisPage({ transportadoras = [] }) {
+  const [todasTabelas, setTodasTabelas] = useState(null);
+  const [carregando, setCarregando] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [busca, setBusca] = useState('');
+  const [view, setView] = useState('lista');
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadTransp, setUploadTransp] = useState('');
+  const [uploadOrigem, setUploadOrigem] = useState('');
+  const [uploadData, setUploadData] = useState('');
+  const inputRef = useRef(null);
+
+  const carregar = async () => {
+    setCarregando(true);
+    try {
+      const lista = await listarTodasTabelasFisicas();
+      setTodasTabelas(lista);
+    } catch (e) {
+      setFeedback(e.message || 'Erro ao carregar.');
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  useEffect(() => { carregar(); }, []);
+
+  const transpMap = useMemo(() => {
+    const m = {};
+    transportadoras.forEach((t) => { m[String(t.id)] = t; });
+    return m;
+  }, [transportadoras]);
+
+  const filtradas = useMemo(() => {
+    if (!todasTabelas) return [];
+    if (!busca.trim()) return todasTabelas;
+    const q = busca.toLowerCase();
+    return todasTabelas.filter(
+      (t) =>
+        t.transportadora_nome?.toLowerCase().includes(q) ||
+        t.origem?.toLowerCase().includes(q) ||
+        t.nome_arquivo?.toLowerCase().includes(q),
+    );
+  }, [todasTabelas, busca]);
+
+  const cobertura = useMemo(() => {
+    if (!transportadoras.length || !todasTabelas) return [];
+    return transportadoras
+      .map((t) => {
+        const origens = t.origens || [];
+        const origensUnicas = [...new Set(origens.map((o) => o.cidade).filter(Boolean))];
+        const tabelasTransp = todasTabelas.filter((tab) => tab.transportadora_id === String(t.id));
+        const origensComTabela = new Set(tabelasTransp.map((tab) => tab.origem).filter(Boolean));
+        const origensSemTabela = origensUnicas.filter((o) => !origensComTabela.has(o));
+        const pct = origensUnicas.length ? Math.round((origensComTabela.size / origensUnicas.length) * 100) : 0;
+        return {
+          id: t.id,
+          nome: t.nome,
+          totalOrigens: origensUnicas.length,
+          comTabela: origensComTabela.size,
+          semTabela: origensSemTabela.length,
+          origensSemTabela,
+          arquivos: tabelasTransp.length,
+          pct,
+        };
+      })
+      .filter((t) => t.totalOrigens > 0)
+      .sort((a, b) => a.pct - b.pct);
+  }, [transportadoras, todasTabelas]);
+
+  const resumo = useMemo(() => {
+    if (!todasTabelas) return null;
+    const transpComTabela = new Set(todasTabelas.map((t) => t.transportadora_id)).size;
+    return {
+      arquivos: todasTabelas.length,
+      transpComTabela,
+      transpSemTabela: transportadoras.filter((t) => !todasTabelas.some((tab) => tab.transportadora_id === String(t.id))).length,
+    };
+  }, [todasTabelas, transportadoras]);
+
+  const origensDisponiveis = useMemo(() => {
+    if (!uploadTransp) return [];
+    const t = transpMap[uploadTransp];
+    if (!t) return [];
+    return [...new Set((t.origens || []).map((o) => o.cidade).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [uploadTransp, transpMap]);
+
+  const transpOrdenadas = useMemo(
+    () => [...transportadoras].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')),
+    [transportadoras],
+  );
+
+  const remover = async (item) => {
+    if (!window.confirm(`Remover "${item.nome_arquivo}"? Essa ação não pode ser desfeita.`)) return;
+    try {
+      await removerTabelaFisica(item.id, item.caminho_storage);
+      await carregar();
+      setFeedback(`"${item.nome_arquivo}" removido.`);
+    } catch (e) {
+      setFeedback(e.message || 'Erro ao remover.');
+    }
+  };
+
+  const enviar = async (event) => {
+    const arquivos = Array.from(event.target.files || []);
+    if (!arquivos.length) return;
+    event.target.value = '';
+    if (!uploadTransp) { setFeedback('Selecione a transportadora.'); return; }
+    if (!uploadOrigem.trim()) { setFeedback('Informe a origem.'); return; }
+    setCarregando(true);
+    const t = transpMap[uploadTransp];
+    const erros = [];
+    for (const arq of arquivos) {
+      setFeedback(`Enviando "${arq.name}"...`);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await enviarTabelaFisica(uploadTransp, t?.nome || uploadTransp, arq, {
+          origem: uploadOrigem,
+          dataDocumento: uploadData,
+        });
+      } catch (e) {
+        erros.push(`${arq.name}: ${e.message}`);
+      }
+    }
+    setUploadOrigem('');
+    setUploadData('');
+    await carregar();
+    setFeedback(erros.length ? `Erros: ${erros.join(' | ')}` : `${arquivos.length} arquivo(s) enviado(s) com sucesso.`);
+  };
+
+  const icone = (item) => {
+    if (/pdf/i.test(item.tipo_mime || '')) return '📄';
+    if (/sheet|excel|xls/i.test(item.tipo_mime || '')) return '📊';
+    return '📎';
+  };
+
+  return (
+    <div className="page-shell">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+        <div>
+          <h1 style={{ margin: 0 }}>Tabelas Originais</h1>
+          <p style={{ margin: '4px 0 0', color: 'var(--muted)', fontSize: 13 }}>
+            Arquivos originais (PDF, XLS, XLSX…) recebidos das transportadoras.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => setUploadOpen((v) => !v)}
+        >
+          {uploadOpen ? 'Cancelar' : '+ Anexar tabela'}
+        </button>
+      </div>
+
+      {uploadOpen && (
+        <div className="form-card" style={{ marginBottom: 16, padding: 16, background: '#f8fafc' }}>
+          <strong style={{ fontSize: 14 }}>Anexar nova tabela</strong>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12, alignItems: 'flex-end' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <label style={{ fontSize: 12, color: 'var(--muted)' }}>Transportadora *</label>
+              <select
+                value={uploadTransp}
+                onChange={(e) => { setUploadTransp(e.target.value); setUploadOrigem(''); }}
+                style={{ fontSize: 13, padding: '5px 8px', border: '1px solid var(--border)', borderRadius: 4, minWidth: 200 }}
+              >
+                <option value="">Selecione…</option>
+                {transpOrdenadas.map((t) => (
+                  <option key={t.id} value={String(t.id)}>{t.nome}</option>
+                ))}
+              </select>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <label style={{ fontSize: 12, color: 'var(--muted)' }}>Origem *</label>
+              {origensDisponiveis.length > 0 ? (
+                <select
+                  value={uploadOrigem}
+                  onChange={(e) => setUploadOrigem(e.target.value)}
+                  style={{ fontSize: 13, padding: '5px 8px', border: '1px solid var(--border)', borderRadius: 4, minWidth: 160 }}
+                >
+                  <option value="">Selecione…</option>
+                  {origensDisponiveis.map((o) => <option key={o} value={o}>{o}</option>)}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={uploadOrigem}
+                  onChange={(e) => setUploadOrigem(e.target.value)}
+                  placeholder="Ex: Itajaí"
+                  style={{ fontSize: 13, padding: '5px 8px', border: '1px solid var(--border)', borderRadius: 4, minWidth: 160 }}
+                />
+              )}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <label style={{ fontSize: 12, color: 'var(--muted)' }}>Vigência</label>
+              <input
+                type="date"
+                value={uploadData}
+                onChange={(e) => setUploadData(e.target.value)}
+                style={{ fontSize: 13, padding: '5px 8px', border: '1px solid var(--border)', borderRadius: 4 }}
+              />
+            </div>
+            <input ref={inputRef} type="file" multiple accept=".pdf,.xls,.xlsx,.csv,.doc,.docx" style={{ display: 'none' }} onChange={enviar} />
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={carregando || !uploadTransp || !uploadOrigem.trim()}
+              title={!uploadTransp ? 'Selecione a transportadora' : !uploadOrigem.trim() ? 'Informe a origem' : undefined}
+              onClick={() => inputRef.current?.click()}
+            >
+              Escolher arquivo(s)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {feedback ? (
+        <div style={{ marginBottom: 12, fontSize: 13, color: feedback.startsWith('Erro') ? 'var(--danger)' : 'var(--success)' }}>
+          {feedback}
+        </div>
+      ) : null}
+
+      {resumo && (
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 20 }}>
+          <CardResumo label="Arquivos cadastrados" valor={resumo.arquivos} />
+          <CardResumo label="Transportadoras com tabela" valor={resumo.transpComTabela} cor="#16a34a" />
+          <CardResumo label="Transportadoras sem tabela" valor={resumo.transpSemTabela} cor={resumo.transpSemTabela > 0 ? '#dc2626' : '#16a34a'} />
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16, alignItems: 'center' }}>
+        <button
+          type="button"
+          className={view === 'lista' ? 'tab-btn active' : 'tab-btn'}
+          onClick={() => setView('lista')}
+        >
+          Lista de arquivos
+        </button>
+        <button
+          type="button"
+          className={view === 'cobertura' ? 'tab-btn active' : 'tab-btn'}
+          onClick={() => setView('cobertura')}
+        >
+          Cobertura por transportadora
+        </button>
+        {view === 'lista' && (
+          <input
+            type="text"
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            placeholder="Buscar transportadora, origem ou arquivo…"
+            style={{ marginLeft: 8, flex: 1, maxWidth: 400, fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 6 }}
+          />
+        )}
+      </div>
+
+      {carregando && !todasTabelas && (
+        <div style={{ color: 'var(--muted)', fontSize: 13 }}>Carregando…</div>
+      )}
+
+      {view === 'lista' && todasTabelas !== null && (
+        <>
+          {filtradas.length === 0 ? (
+            <div style={{ color: 'var(--muted)', fontSize: 13 }}>
+              {busca ? 'Nenhum resultado para a busca.' : 'Nenhuma tabela cadastrada ainda.'}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {filtradas.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 10,
+                    padding: '8px 14px', background: '#fff',
+                    border: '1px solid var(--border)', borderRadius: 6,
+                  }}
+                >
+                  <span style={{ fontSize: 20 }}>{icone(item)}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      {item.origem && (
+                        <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1' }}>
+                          {item.origem}
+                        </span>
+                      )}
+                      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.nome_arquivo}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                      <strong>{item.transportadora_nome}</strong>
+                      {item.data_documento ? ` · Vigência: ${item.data_documento}` : ''}
+                      {` · ${formatarTamanho(item.tamanho_bytes)}`}
+                      {` · ${new Date(item.enviado_em).toLocaleDateString('pt-BR')}`}
+                      {item.enviado_por ? ` · por ${item.enviado_por}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: 11, padding: '3px 10px', whiteSpace: 'nowrap' }}
+                    onClick={() => { const url = urlTabelaFisica(item.caminho_storage); if (url) window.open(url, '_blank'); }}
+                  >
+                    Abrir
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-danger-sm"
+                    style={{ fontSize: 11, padding: '3px 10px' }}
+                    onClick={() => remover(item)}
+                  >
+                    Remover
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {view === 'cobertura' && todasTabelas !== null && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {cobertura.length === 0 ? (
+            <div style={{ color: 'var(--muted)', fontSize: 13 }}>Nenhuma transportadora com origens cadastradas.</div>
+          ) : (
+            cobertura.map((t) => (
+              <div
+                key={t.id}
+                style={{ padding: '12px 16px', background: '#fff', border: '1px solid var(--border)', borderRadius: 8 }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6 }}>
+                  <div style={{ flex: 1 }}>
+                    <strong style={{ fontSize: 14 }}>{t.nome}</strong>
+                    <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--muted)' }}>
+                      {t.comTabela}/{t.totalOrigens} origem(ns) com tabela · {t.arquivos} arquivo(s)
+                    </span>
+                  </div>
+                </div>
+                <BarraProgresso pct={t.pct} />
+                {t.origensSemTabela.length > 0 && (
+                  <div style={{ marginTop: 6, fontSize: 11, color: 'var(--muted)' }}>
+                    <span style={{ color: '#dc2626', fontWeight: 600 }}>Sem tabela: </span>
+                    {t.origensSemTabela.join(', ')}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
