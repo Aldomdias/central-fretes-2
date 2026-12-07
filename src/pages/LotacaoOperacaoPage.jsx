@@ -437,6 +437,7 @@ function calcularIndicadoresAprovacoes(solicitacoes = []) {
 const TERMOS_GENERICOS_TRANSPORTADORA = new Set([
   'TRANSPORTE', 'TRANSPORTES', 'TRANSPORTADORA', 'LOGISTICA', 'RODOVIARIO', 'RODOVIARIA',
   'LTDA', 'EIRELI', 'EPP', 'ME', 'SA', 'S', 'A', 'DE', 'DA', 'DO', 'DAS', 'DOS', 'E',
+  'TABELA', 'MEDIA', 'PONDERADA', 'ESTIMADA', 'PROVISORIA', 'PROVISORIO', 'NEGOCIADA',
 ]);
 
 export function chavesCoberturaTransportadora(nome = '', mapaVinculos = new Map()) {
