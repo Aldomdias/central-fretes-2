@@ -237,12 +237,27 @@ export async function calcularSavingSimuladoPorRota(tabela, tabelas = [], { rota
   ibgeToCityKeys.forEach((cks, ibge) => {
     if (cks.has(rotaKeyAlvo) || (rotaKeyAlt && cks.has(rotaKeyAlt))) ibgesQueCorrespondem.add(ibge);
   });
+  // "JABOATAO" vs "JABOATAO DOS GUARARAPES": um é prefixo do outro numa fronteira
+  // de palavra (espaço/fim). Evita falsos positivos como "JABOTA" vs "JABOTAOBAI".
+  function partesRotaCompativeis(keyA, keyB) {
+    if (keyA === keyB) return true;
+    const pA = keyA.split('|'); const pB = keyB.split('|');
+    if (pA.length !== pB.length) return false;
+    return pA.every((a, i) => {
+      const b = pB[i];
+      if (a === b) return true;
+      const [lng, sht] = a.length >= b.length ? [a, b] : [b, a];
+      if (!lng.startsWith(sht)) return false;
+      const next = lng[sht.length];
+      return !next || next === ' ' || next === '-';
+    });
+  }
   const realizadosDaRota = candidatos.filter((row) => {
     const classificado = classificarRotaFaixaCte(row, { canalPadrao });
     if (classificado.faixa.toLowerCase().trim() !== faixaNorm) return false;
     if (row.chaveRotaIbge && ibgesQueCorrespondem.has(row.chaveRotaIbge)) return true;
     const keyDoCte = rotaKeyFromCte(row);
-    return keyDoCte === rotaKeyAlvo || (rotaKeyAlt !== null && keyDoCte === rotaKeyAlt);
+    return partesRotaCompativeis(keyDoCte, rotaKeyAlvo) || (rotaKeyAlt !== null && partesRotaCompativeis(keyDoCte, rotaKeyAlt));
   });
   if (!realizadosDaRota.length) throw new Error(`Nenhum CT-e encontrado para essa rota/faixa${competencia && competencia !== 'TODAS' ? ` em ${competencia}` : ''}.`);
   return simularContraMalha({ tabela, tabelas, realizados: realizadosDaRota, origem, janela, onProgress });
