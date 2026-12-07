@@ -480,12 +480,13 @@ export function calcularCoberturaTabelaPorMes(cargas = [], nomesComTabela = new 
   const porMes = new Map();
 
   (cargas || []).forEach((carga) => {
+    if (!carga.transportadora) return; // sem transportadora não entra na métrica de cobertura
     const mes = mesReferenciaCarga(carga);
     if (!porMes.has(mes)) {
       porMes.set(mes, { mes, total: 0, comTabela: 0, semTabela: 0, transportadoras: new Map() });
     }
     const grupo = porMes.get(mes);
-    const nomeTransportadora = carga.transportadora || 'Sem transportadora';
+    const nomeTransportadora = carga.transportadora;
     const temTabela = Boolean(carga.transportadora)
       && [...chavesCoberturaTransportadora(carga.transportadora, mapaVinculos)].some((chave) => nomesComTabela.has(chave));
 
