@@ -9,7 +9,7 @@ import {
 } from '../services/iaPerguntasService';
 import {
   anexoFracionadoComoArquivo, baixarAnexoFracionado, carregarAnexosFracionado, cancelarConviteFracionado, carregarAtendimentoFracionado, carregarRespostasFracionado, excluirConviteFracionado, gerarConviteFracionado,
-  gerarVolumetriaPronta, linkConviteFracionado, listarConvitesFracionado, listarOrigensCadastradas, listarEnviosFracionado, reabrirConviteFracionado, renovarConviteFracionado, statusVolumetriaConvite,
+  gerarVolumetriaPronta, linkConviteFracionado, linkGrupoFracionado, listarConvitesFracionado, listarOrigensCadastradas, listarEnviosFracionado, reabrirConviteFracionado, renovarConviteFracionado, statusVolumetriaConvite,
 } from '../services/fracionadoCotacaoService';
 import {
   CANAIS_FRACIONADO, FAIXAS_PADRAO_FRACIONADO, MODALIDADES_FRACIONADO, REGIOES_FRACIONADO, UFS_FRACIONADO,
@@ -483,6 +483,7 @@ export default function FracionadoPortalPage() {
   };
 
   const copiar = (cv) => navigator.clipboard?.writeText(linkConviteFracionado(cv.token)).then(() => aviso('Link copiado.'));
+  const copiarGrupo = (cv) => cv.grupo_token && navigator.clipboard?.writeText(linkGrupoFracionado(cv.grupo_token)).then(() => aviso('Link único copiado — envie este link para a transportadora ver todas as cotações de uma vez.'));
   const email = (cv) => {
     const canalTxt = CANAIS_FRACIONADO[cv.canal] || cv.canal;
     const modTxt = MODALIDADES_FRACIONADO[cv.modalidade] || cv.modalidade;
@@ -576,8 +577,14 @@ export default function FracionadoPortalPage() {
           {ultimo && (
             <>
               <input readOnly style={{ ...inp, flex: 1, minWidth: 320 }} value={linkConviteFracionado(ultimo.token)} onFocus={(e) => e.target.select()} />
-              <button style={btnSec} onClick={() => copiar(ultimo)}>Copiar</button>
+              <button style={btnSec} onClick={() => copiar(ultimo)}>Copiar link</button>
               <button style={btnSec} onClick={() => email(ultimo)}>E-mail</button>
+              {ultimo.grupo_token && (
+                <>
+                  <span style={{ color: '#64748b', fontSize: 13 }}>ou</span>
+                  <button style={{ ...btnSec, background: '#eff6ff', borderColor: '#3b82f6', color: '#1d4ed8', fontWeight: 700 }} onClick={() => copiarGrupo(ultimo)} title="Link único que mostra todas as cotações desta transportadora">🔗 Copiar link único</button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -615,6 +622,7 @@ export default function FracionadoPortalPage() {
                     <td style={{ ...td, whiteSpace: 'nowrap' }}>
                       <button style={btnSec} onClick={() => abrir(cv)}>{aberto?.id === cv.id ? 'Fechar' : 'Ver'}</button>{' '}
                       <button style={btnSec} onClick={() => copiar(cv)}>Link</button>{' '}
+                      {cv.grupo_token && <><button style={{ ...btnSec, borderColor: '#3b82f6', color: '#1d4ed8' }} onClick={() => copiarGrupo(cv)} title="Link único — abre painel com todas as cotações desta transportadora">🔗 Link único</button>{' '}</>}
                       <button style={btnSec} onClick={() => email(cv)}>E-mail</button>{' '}
                       {st !== 'CANCELADO' && <button style={btnSec} disabled={ocupado} onClick={() => executar(() => renovarConviteFracionado(cv.id, 5), 'Validade renovada por mais 5 dias.')}>+5 dias</button>}{' '}
                       {st === 'CANCELADO'

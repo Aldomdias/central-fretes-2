@@ -5,6 +5,10 @@ export function linkConviteFracionado(token) {
   return `${urlBaseApp()}/api/fracionado-cotacao/${token}`;
 }
 
+export function linkGrupoFracionado(grupoToken) {
+  return `${urlBaseApp()}/api/fracionado-cotacao/grupo/${grupoToken}`;
+}
+
 function client() {
   if (!isSupabaseConfigured()) throw new Error('Supabase não configurado.');
   return getSupabaseClient();
@@ -19,9 +23,18 @@ function erroMigration(error) {
 
 export async function gerarConviteFracionado({ transportadora, campanha, origens = [], canal, modalidade, faixas, dias = 5, cnpjRaizes = [], criadoPor }) {
   const expira = new Date(Date.now() + Number(dias || 5) * 86400000).toISOString();
+  // Reutiliza o grupo_token de convite ativo da mesma transportadora+campanha; senão cria um novo.
+  let q = client().from('fracionado_convites').select('grupo_token')
+    .eq('transportadora', transportadora)
+    .not('status', 'in', '("CANCELADO")')
+    .not('grupo_token', 'is', null);
+  if (campanha) q = q.eq('campanha', campanha); else q = q.is('campanha', null);
+  const { data: existing } = await q.order('created_at', { ascending: false }).limit(1);
+  const grupoToken = existing?.[0]?.grupo_token || crypto.randomUUID();
   const { data, error } = await client().from('fracionado_convites').insert({
     transportadora, campanha: campanha || null, origens: origens.length ? origens : null, origem: origens[0] || null, canal, modalidade,
     faixas: modalidade === 'FAIXA_PESO' ? faixas : null, cnpj_raizes: cnpjRaizes, expira_em: expira, criado_por: criadoPor || null,
+    grupo_token: grupoToken,
   }).select().single();
   if (error) throw erroMigration(error);
   return data;
