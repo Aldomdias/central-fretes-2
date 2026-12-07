@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import { triarTabela } from '../scripts/ada/tabelas.mjs';
-import { compararComCadastro, compararGrupo, converter, gerarMigrationSQL, montarTabelaAmd, semDivergencia } from '../scripts/ada/tabelasAmd.mjs';
+import { compararComCadastro, compararGrupo, converter, gerarMigrationSQL, impedimentosMigration, montarTabelaAmd, semDivergencia } from '../scripts/ada/tabelasAmd.mjs';
 import { negociacaoDoPacote } from '../src/utils/pacoteAmd.js';
 import { converterTabelaNegociacaoParaSimulador } from '../src/utils/tabelasNegociacaoSimuladorAdapter.js';
 import { calcularFreteFaixaPeso } from '../src/services/freteCalcEngine.js';
@@ -118,11 +118,12 @@ test('fecha o ciclo: texto do batimento e arquivos anexados', async () => {
   const t = percentual();
   const r = await montarTabelaAmd(bancoFalso(doBanco(converter(t))), t);
   assert.match(r.texto, /2 rotas, 2 preços, 1 taxas por destino[\s\S]*igual ao cadastro/);
-  assert.deepEqual(r.arquivos.map((a) => a.nome.replace('alfa-ltda-serra-b2c-', '')), ['rotas-verum.xlsx', 'fretes-verum.xlsx', 'conferencia.xlsx', 'amd.json', 'migration.sql']);
-  const sql = r.arquivos.at(-1).bytes.toString();
+  assert.deepEqual(r.arquivos.map((a) => a.nome.replace('alfa-ltda-serra-b2c-', '')), ['rotas-verum.xlsx', 'fretes-verum.xlsx', 'conferencia.xlsx', 'amd.json']);
+  const sql = gerarMigrationSQL(r.conv, r.comp);
   assert.match(sql, /begin;[\s\S]*delete from public\.rotas[\s\S]*insert into public\.cotacoes[\s\S]*insert into public\.generalidades[\s\S]*delete from public\.taxas_especiais[\s\S]*commit;/);
   assert.match(sql, /coalesce\(grupo_tabela_alternativa, ''\) = ''/);
   assert.doesNotMatch(sql, /delete from public\.cotacoes where origem_id = 'o1';/);
+  assert.doesNotMatch(sql, /tas=excluded\.tas/); // campo ausente na planilha não pode zerar o cadastro
   // O arquivo Verum gerado volta a ser lido igual.
   const volta = converter(triarTabela({ arquivos: r.arquivos.slice(0, 2), texto: 'correção' }), { nomeOrigem: 'Serra' });
   assert.deepEqual(volta.cotacoes.map((x) => [x.rota, x.percentual, x.freteMinimo]), r.conv.cotacoes.map((x) => [x.rota, x.percentual, x.freteMinimo]));
@@ -130,9 +131,41 @@ test('fecha o ciclo: texto do batimento e arquivos anexados', async () => {
 
 test('migration preserva outros grupos e escapa texto SQL', () => {
   const c = converter(percentual(), { ibgeOrigem: '3205002' });
+  const nomeAntigo = c.rotas[0].cotacao;
   c.rotas[0].cotacao = "ROTA D'ÁGUA";
+  c.cotacoes.find((x) => x.rota === nomeAntigo).rota = "ROTA D'ÁGUA";
   const sql = gerarMigrationSQL(c, { achou: true, origemCadastro: { id: 'o1', cidade: 'SERRA' }, transportadora: { nome: 'ALFA' }, grupo: 'BLACK' });
   assert.match(sql, /ROTA D''ÁGUA/);
   assert.match(sql, /coalesce\(grupo_tabela_alternativa, ''\) = 'BLACK'/);
   assert.match(sql, /grupo_tabela_alternativa\)[\s\S]*'BLACK'/);
+  assert.match(sql, /Validação obrigatória[\s\S]*raise exception[\s\S]*commit;/);
+});
+
+test('migration e bloqueada quando o cruzamento tem ambiguidade', () => {
+  const c = converter(percentual(), { ibgeOrigem: '3205002' });
+  const comp = { achou: true, origemCadastro: { id: 'o1' }, ambiguas: ['3550308'] };
+  assert.match(impedimentosMigration(c, comp).join(' '), /ambígua/);
+  assert.equal(gerarMigrationSQL(c, comp), null);
+});
+
+test('cadastro novo ganha UUIDs e SQL explicito sem gravar no banco', async () => {
+  const c = converter(percentual(), { ibgeOrigem: '3205002' });
+  const b = doBanco(c); b.origens = [];
+  const comp = await compararComCadastro(bancoFalso(b), c);
+  assert.equal(comp.novaOrigem, true);
+  assert.equal(comp.novaTransportadora, false);
+  const sql = gerarMigrationSQL(c, comp);
+  assert.match(sql, /insert into public\.origens/);
+  assert.match(sql, /insert into public\.rotas/);
+});
+
+test('equivalencia de origem encontra um unico cadastro ativo', async () => {
+  const c = converter(percentual(), { ibgeOrigem: '3205002' });
+  c.origem = 'VITORIA';
+  const b = doBanco(c);
+  b.origem_equivalencias = [{ id: 'e1', transportadora_norm: 'alfa', origem_tabela: 'SERRA', origem_tabela_norm: 'serra', origem_cte: 'VITORIA', origem_cte_norm: 'vitoria', ibge_tabela: '3205002', ibge_cte: '3205309' }];
+  const comp = await compararComCadastro(bancoFalso(b), c);
+  assert.equal(comp.achou, true);
+  assert.equal(comp.origemCadastro.id, 'o1');
+  assert.equal(comp.equivalencia.id, 'e1');
 });
