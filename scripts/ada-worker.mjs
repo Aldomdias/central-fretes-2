@@ -21,6 +21,7 @@ import { agoraIso, amostraAnexos, anexosDoPedido, avisarAndamento, chamarModelo,
 import { responderAda, validarUrlLocal } from './ada/nucleo.mjs';
 import { respostaTriagem } from './ada/tabelas.mjs';
 import { montarTabelaAmd } from './ada/tabelasAmd.mjs';
+import { cadastrarTabelaDireto, podeCadastrarDireto, pediuCadastroDireto } from './ada/cadastro.mjs';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.ADA_DIR || path.join(process.env.USERPROFILE || process.env.HOME || '.', 'amd-ada');
@@ -93,11 +94,11 @@ export function pedidoDeTabela(p) {
   if (p.categoria === 'FORMATAR_TABELA') return true;
   const doUsuario = conversaDe(p).filter((m) => m.autor === 'usuario');
   const anexou = doUsuario.some((m) => (m.anexos || []).some((a) => /\.(xlsx?|xlsm|xlsb|csv|pdf|png|jpe?g|webp|bmp|tiff?)$/i.test(a.nome || '')));
-  return anexou && /\btabela|\bverum\b|\bmodelo amd\b/i.test(doUsuario.map((m) => m.texto).join(' ')) && /\b(format|coloqu|convert|modelo|cadastr|confer|confir|compar|mont|ger|implant|audit|avali)/i.test(doUsuario.map((m) => m.texto).join(' '));
+  return anexou && /\btabela|\bverum\b|\bmodelo amd\b/i.test(doUsuario.map((m) => m.texto).join(' ')) && /\b(format|coloqu|convert|modelo|cadastr|confer|confir|compar|mont|ger|implant|audit|avali|atualiz|verific|analis|espelh)/i.test(doUsuario.map((m) => m.texto).join(' '));
 }
 
 // Atende UMA pergunta (ja travada). Separado do laco para teste com banco/runtime simulados.
-export async function atenderPergunta(db, p, ia, { responder = responderAda, chamar = chamarModelo, formatar = formatarTabela, anexosDe = anexosDoPedido, montar = montarTabelaAmd, subir = subirArquivos } = {}) {
+export async function atenderPergunta(db, p, ia, { responder = responderAda, chamar = chamarModelo, formatar = formatarTabela, anexosDe = anexosDoPedido, montar = montarTabelaAmd, cadastrar = cadastrarTabelaDireto, subir = subirArquivos } = {}) {
   let mensagens = conversaDe(p);
   if (pedidoDeTabela(p)) {
     if (process.env.ADA_FORMATAR_TABELA !== '1') {
@@ -107,9 +108,21 @@ export async function atenderPergunta(db, p, ia, { responder = responderAda, cha
       const tabela = await montar(db, r.triagem);
       if (tabela) {
         r.texto = `${r.texto}\n\n${tabela.texto}`;
+        if (pediuCadastroDireto(texto) && !r.triagem.travas.length && !r.triagem.problemas.some((x) => x.grave)) {
+          const solicitante = await solicitanteDe(db, p);
+          if (!podeCadastrarDireto(solicitante.perfil)) {
+            r.texto += `\n\n**Cadastro não executado:** o perfil ${solicitante.perfil || 'não identificado'} não tem permissão para editar tabelas de transportadora.`;
+          } else {
+            const salvo = await cadastrar(db, p, tabela.conv, tabela.comp);
+            r.texto += `\n\n**Cadastro concluído no AMD**\n- ${salvo.rotas} rotas, ${salvo.cotacoes} preços e ${salvo.taxas} taxas conferidos após a gravação.\n- Originais arquivados: ${salvo.arquivo.arquivados}/${salvo.arquivo.total}.\n- Backup recuperável: ${salvo.backup}.`;
+            r.avaliacao.precisa_humano = false;
+            r.avaliacao.acao_sugerida = 'Nenhuma: cadastro executado e conferido.';
+          }
+        }
         if (tabela.arquivos.length) {
           r.anexos = await subir(db, p, tabela.arquivos);
-          r.avaliacao.acao_sugerida = 'Conferir o batimento e escolher: enviar para Negociações ou cadastrar na transportadora.';
+          const temSql = tabela.arquivos.some((a) => a.nome.endsWith('.sql'));
+          r.avaliacao.acao_sugerida = temSql ? 'Revisar o arquivo *-migration.sql gerado e aplicar no Supabase (SQL Editor). Depois conferir cobertura e cotações.' : 'Conferir o batimento e escolher: enviar para Negociações ou cadastrar na transportadora.';
         }
       }
       await finalizar(db, p, ia, r, mensagens);

@@ -181,18 +181,27 @@ export async function acharOrigem(db, { transportadora, origem, canal }) {
   if (!cand.length) cand = ts.filter((t) => nomeLimpo(t.nome) && nomeLimpo(t.nome) === nomeLimpo(transportadora));
   if (cand.length !== 1) {
     const perto = cand.length ? cand : ts.filter((t) => nomeLimpo(transportadora).length > 2 && nomeLimpo(t.nome).includes(nomeLimpo(transportadora)));
-    return { achou: false, motivo: perto.length ? `não sei qual é a transportadora no cadastro: ${perto.slice(0, 5).map((t) => t.nome).join('; ')}` : `"${transportadora}" não está no cadastro`, candidatas: perto };
+    return { achou: false, podeCriarTransportadora: !perto.length, motivo: perto.length ? `não sei qual é a transportadora no cadastro: ${perto.slice(0, 5).map((t) => t.nome).join('; ')}` : `"${transportadora}" não está no cadastro`, candidatas: perto };
   }
   const origens = await tudo(db, 'origens', 'id,cidade,canal,status', (q) => q.eq('transportadora_id', cand[0].id));
-  const naCidade = origens.filter((o) => norm(o.cidade) === norm(origem));
+  const ativas = origens.filter((o) => !/^inativ[ao]$/i.test(txt(o.status)));
+  let naCidade = ativas.filter((o) => norm(o.cidade) === norm(origem));
+  let equivalencia = null;
+  if (!naCidade.length) {
+    const eqs = await tudo(db, 'origem_equivalencias', 'id,transportadora_norm,origem_tabela,origem_tabela_norm,origem_cte,origem_cte_norm,ibge_tabela,ibge_cte', (q) => q);
+    const aliases = eqs.filter((e) => nomeLimpo(e.transportadora_norm) === nomeLimpo(cand[0].nome)
+      && [e.origem_tabela_norm, e.origem_cte_norm].includes(norm(origem)));
+    const destinos = ativas.filter((o) => aliases.some((e) => [e.origem_tabela_norm, e.origem_cte_norm].includes(norm(o.cidade))));
+    if (destinos.length === 1) { naCidade = destinos; [equivalencia] = aliases; }
+  }
   // No cadastro o combo aparece como AMBOS, B2C+ATACADO ou ATACADO+B2C.
   const canalDe = (o) => (/\+|AMBOS/.test(o.canal) ? 'AMBOS' : o.canal);
   const cobre = (o) => canalDe(o) === canal || canalDe(o) === 'AMBOS' || canal === 'AMBOS';
   const exatas = naCidade.filter((o) => canalDe(o) === canal);
   const lista = exatas.length ? exatas : naCidade.filter(cobre);
-  if (!lista.length) return { achou: false, transportadora: cand[0], motivo: naCidade.length ? `${cand[0].nome} em ${origem} só tem o canal ${naCidade.map((o) => o.canal).join(', ')}` : `${cand[0].nome} não tem a origem ${origem}`, origens };
+  if (!lista.length) return { achou: false, podeCriarOrigem: !naCidade.length, transportadora: cand[0], motivo: naCidade.length ? `${cand[0].nome} em ${origem} só tem o canal ${naCidade.map((o) => o.canal).join(', ')}` : `${cand[0].nome} não tem a origem ${origem}`, origens: ativas };
   if (lista.length > 1) return { achou: false, transportadora: cand[0], motivo: `${cand[0].nome} tem ${lista.length} cadastros de ${origem} (${lista.map((o) => o.canal).join(', ')})`, origens };
-  return { achou: true, transportadora: cand[0], origem: lista[0] };
+  return { achou: true, transportadora: cand[0], origem: lista[0], equivalencia };
 }
 
 const deDb = {
@@ -310,7 +319,14 @@ function compararTaxas(conv, cad, grupo) {
 
 export async function compararComCadastro(db, conv) {
   const alvo = await acharOrigem(db, conv);
-  if (!alvo.achou) return alvo;
+  if (!alvo.achou) {
+    if (alvo.podeCriarTransportadora || alvo.podeCriarOrigem) {
+      const transportadora = alvo.transportadora || { id: crypto.randomUUID(), nome: conv.transportadora };
+      const origemCadastro = { id: crypto.randomUUID(), cidade: conv.origem, canal: conv.canal, status: 'Ativa' };
+      return { ...alvo, achou: true, novaTransportadora: Boolean(alvo.podeCriarTransportadora), novaOrigem: true, transportadora, origem: origemCadastro, origemCadastro, vazia: true, grupo: '', taxas: [] };
+    }
+    return alvo;
+  }
   const cad = await carregarCadastro(db, alvo.origem.id);
   const grupos = [...new Set([...cad.rotas.map((r) => r.grupo), ...cad.cotacoes.map((c) => c.grupo)])];
   if (!grupos.length) return { ...alvo, vazia: true, taxas: compararTaxas(conv, cad, '') };
@@ -331,6 +347,9 @@ export function textoComparacao(c, conv) {
   const L = ['**Batimento com o cadastro do AMD**'];
   if (!c.achou) return [...L, `Não comparei: ${c.motivo}.`].join('\n');
   L.push(`${c.transportadora.nome} · ${c.origem.cidade} · ${c.origem.canal}${c.vazia ? '' : ` · tabela ${c.grupoNome}`}`);
+  if (c.equivalencia) L.push(`- Origem localizada pela equivalência ${c.equivalencia.origem_cte} ↔ ${c.equivalencia.origem_tabela}.`);
+  if (c.novaTransportadora) return [...L, 'A transportadora e a origem ainda não existem: a migration preparará ambas com novos UUIDs para revisão.'].join('\n');
+  if (c.novaOrigem) return [...L, 'A transportadora existe, mas esta origem não: a migration preparará a nova origem para revisão.'].join('\n');
   if (c.vazia) return [...L, 'A origem existe, mas está sem rotas e sem preços: seria um cadastro novo.'].join('\n');
   if (conv.rotas.length || conv.cotacoes.length) {
     L.push(`- Cidades com preço igual: **${br(c.iguais)}**; com preço diferente: **${br(c.cidadesDiferentes)}**.`);
@@ -383,8 +402,8 @@ export function gerarArquivos(conv, comp, municipios = new Map()) {
   // O pacote que a tela usa para enviar a Negociacoes ou ao cadastro.
   const { conferencia, semRota, ...pacote } = conv;
   out.push({ nome: `${base}-amd.json`, bytes: Buffer.from(JSON.stringify({ versao: 1, ...pacote })) });
-  const migration = gerarMigrationSQL(conv, comp);
-  if (migration) out.push({ nome: `${base}-migration.sql`, bytes: Buffer.from(migration) });
+  const sql = gerarMigrationSQL(conv, comp);
+  if (sql) out.push({ nome: `${base}-migration.sql`, bytes: Buffer.from(sql) });
   return out;
 }
 
@@ -409,8 +428,28 @@ function extraCotJSON(c) {
   });
 }
 
+export function impedimentosMigration(conv, comp) {
+  const erros = [];
+  if (!comp?.achou || !comp.origemCadastro?.id) erros.push('origem de destino não definida');
+  if ((comp?.ambiguas || []).length) erros.push(`${comp.ambiguas.length} município(s) com correspondência ambígua`);
+  if (!(conv?.rotas || []).length) erros.push('nenhuma rota válida');
+  if (!(conv?.cotacoes || []).length) erros.push('nenhuma cotação válida');
+  const porIbge = new Map();
+  for (const r of conv?.rotas || []) {
+    const chave = `${r.ibgeDestino}|${r.cepInicial || ''}|${r.cepFinal || ''}`;
+    if (!porIbge.has(chave)) porIbge.set(chave, new Set());
+    porIbge.get(chave).add(norm(r.cotacao));
+  }
+  const conflitos = [...porIbge.values()].filter((nomes) => nomes.size > 1).length;
+  if (conflitos) erros.push(`${conflitos} destino(s) apontando para cotações diferentes na mesma faixa de CEP`);
+  const nomesRotas = new Set((conv?.rotas || []).map((r) => norm(r.cotacao)));
+  const semCidade = [...new Set((conv?.cotacoes || []).filter((c) => !nomesRotas.has(norm(c.rota))).map((c) => c.rota))];
+  if (semCidade.length) erros.push(`${semCidade.length} cotação(ões) sem município`);
+  return erros;
+}
+
 export function gerarMigrationSQL(conv, comp) {
-  if (!comp?.achou || !comp.origemCadastro?.id) return null;
+  if (impedimentosMigration(conv, comp).length) return null;
   const origemId = comp.origemCadastro.id;
   const transp = comp.transportadora?.nome || conv.transportadora || '';
   const origem = comp.origemCadastro.cidade || conv.origem || '';
@@ -425,6 +464,15 @@ export function gerarMigrationSQL(conv, comp) {
   L.push('');
   L.push('begin;');
   L.push('');
+  if (comp.novaTransportadora) {
+    L.push('-- 0. Criar transportadora e origem inexistentes ─────────────────────');
+    L.push(`insert into public.transportadoras (id, nome) values (${pgStr(comp.transportadora.id)}, ${pgStr(conv.transportadora)});`);
+  }
+  if (comp.novaOrigem) {
+    L.push(`${comp.novaTransportadora ? '' : '-- 0. Criar origem inexistente\n'}insert into public.origens (id, transportadora_id, cidade, canal, status)`);
+    L.push(`values (${pgStr(origemId)}, ${pgStr(comp.transportadora.id)}, ${pgStr(conv.origem)}, ${pgStr(conv.canal)}, 'Ativa');`);
+    L.push('');
+  }
   L.push(`-- Escopo protegido: origem ${origemId}; grupo ${grupo || 'principal'}.`);
   L.push('-- Não altera os demais grupos/tabelas alternativas da origem.');
   L.push('');
@@ -465,13 +513,18 @@ export function gerarMigrationSQL(conv, comp) {
 
   if (conv.generalidades) {
     const g = conv.generalidades;
-    L.push('-- 3. Espelhar generalidades informadas ──────────────────────────────');
-    L.push('insert into public.generalidades');
-    L.push('  (origem_id, grupo_tabela_alternativa, incide_icms, aliquota_icms, ad_valorem, ad_valorem_minimo, pedagio, gris, gris_minimo, tas, ctrc, cubagem, tipo_calculo, observacoes, frete_minimo, regra_calculo, taxa_emergencial)');
-    L.push(`values (${pgStr(origemId)}, ${grupoSql}, ${pgBool(g.incideIcms)}, ${pgNum(g.aliquotaIcms)}, ${pgNum(g.adValorem)}, ${pgNum(g.adValoremMinimo)}, ${pgNum(g.pedagio)}, ${pgNum(g.gris)}, ${pgNum(g.grisMinimo)}, ${pgNum(g.tas)}, ${pgNum(g.ctrc)}, ${pgNum(g.cubagem)}, ${pgStr(g.tipoCalculo || 'PERCENTUAL')}, ${pgStr(g.observacoes || '')}, ${pgNum(g.freteMinimo)}, ${pgStr(g.regraCalculo || '')}, ${pgNum(g.taxaEmergencial)})`);
-    L.push('on conflict (origem_id, grupo_tabela_alternativa) do update set');
-    L.push('  incide_icms=excluded.incide_icms, aliquota_icms=excluded.aliquota_icms, ad_valorem=excluded.ad_valorem, ad_valorem_minimo=excluded.ad_valorem_minimo, pedagio=excluded.pedagio, gris=excluded.gris, gris_minimo=excluded.gris_minimo, tas=excluded.tas, ctrc=excluded.ctrc, cubagem=excluded.cubagem, tipo_calculo=excluded.tipo_calculo, observacoes=excluded.observacoes, frete_minimo=excluded.frete_minimo, regra_calculo=excluded.regra_calculo, taxa_emergencial=excluded.taxa_emergencial;');
-    L.push('');
+    const tipos = { incideIcms: pgBool, tipoCalculo: pgStr };
+    const informadas = new Set(conv.informadas || []);
+    const campos = GEN.filter(([k]) => informadas.has(k)).map(([k, db]) => ({ k, db, sql: (tipos[k] || pgNum)(g[k]) }));
+    if (campos.length) {
+      L.push('-- 3. Atualizar somente as generalidades informadas ──────────────────');
+      L.push('insert into public.generalidades');
+      L.push(`  (origem_id, grupo_tabela_alternativa, ${campos.map((x) => x.db).join(', ')})`);
+      L.push(`values (${pgStr(origemId)}, ${grupoSql}, ${campos.map((x) => x.sql).join(', ')})`);
+      L.push('on conflict (origem_id, grupo_tabela_alternativa) do update set');
+      L.push(`  ${campos.map((x) => `${x.db}=excluded.${x.db}`).join(', ')};`);
+      L.push('');
+    }
   }
 
   if ((conv.taxas || []).length) {
@@ -486,6 +539,22 @@ export function gerarMigrationSQL(conv, comp) {
     });
     L.push('');
   }
+
+  const nomes = [...new Set(conv.rotas.map((r) => r.cotacao))];
+  L.push('-- 5. Validação obrigatória antes do commit ──────────────────────────');
+  L.push('do $$');
+  L.push('declare v_rotas bigint; v_cotacoes bigint; v_duplicadas bigint; v_sem_preco bigint;');
+  L.push('begin');
+  L.push(`  select count(*) into v_rotas from public.rotas where origem_id = ${pgStr(origemId)} and ${escopoGrupo};`);
+  L.push(`  if v_rotas <> ${conv.rotas.length} then raise exception 'Validação ADA: esperado ${conv.rotas.length} rotas, encontrado %', v_rotas; end if;`);
+  L.push(`  select count(*) into v_cotacoes from public.cotacoes where origem_id = ${pgStr(origemId)} and ${escopoGrupo};`);
+  L.push(`  if v_cotacoes <> ${conv.cotacoes.length} then raise exception 'Validação ADA: esperado ${conv.cotacoes.length} cotações, encontrado %', v_cotacoes; end if;`);
+  L.push(`  select count(*) into v_duplicadas from (select ibge_destino, coalesce(cep_inicial,''), coalesce(cep_final,'') from public.rotas where origem_id = ${pgStr(origemId)} and ${escopoGrupo} group by 1,2,3 having count(*) > 1) d;`);
+  L.push("  if v_duplicadas > 0 then raise exception 'Validação ADA: % destinos duplicados', v_duplicadas; end if;");
+  L.push(`  select count(*) into v_sem_preco from (select unnest(array[${nomes.map(pgStr).join(', ')}]) rota) r where not exists (select 1 from public.cotacoes c where c.origem_id = ${pgStr(origemId)} and coalesce(c.grupo_tabela_alternativa, '') = ${grupoSql} and c.rota = r.rota);`);
+  L.push("  if v_sem_preco > 0 then raise exception 'Validação ADA: % nomes de rota sem cotação', v_sem_preco; end if;");
+  L.push('end $$;');
+  L.push('');
 
   L.push('commit;');
   return L.join('\n');
@@ -516,6 +585,8 @@ export async function montarTabelaAmd(db, triagem) {
   conv.conferencia.descartados.forEach((x) => L.push(`- Fora: ${br(x.qtd)} ${x.parte}, ${x.motivo}${x.exemplo ? ` (ex.: ${x.exemplo})` : ''}.`));
   if (conv.semRota.length) L.push(`- ${br(conv.semRota.length)} cotações têm preço e nenhuma cidade.`);
   L.push('', textoComparacao(comp, conv));
-  if (comp?.achou) L.push('', '**Migration SQL**', '- Gerei um SQL transacional para revisão e aplicação manual. Ele espelha somente o grupo comparado e preserva as demais tabelas alternativas.');
+  const bloqueios = impedimentosMigration(conv, comp);
+  if (bloqueios.length) L.push('', '**Cadastro bloqueado**', `- ${bloqueios.join('; ')}. Corrija esses pontos antes de cadastrar.`);
+  else if (comp?.achou) L.push('', '**Pronta para cadastrar**', '- A Ada poderá arquivar os originais, salvar um backup recuperável, espelhar a tabela no AMD e conferir novamente o que ficou gravado.');
   return { texto: L.join('\n'), arquivos: gerarArquivos(conv, comp, mapa), conv, comp };
 }
