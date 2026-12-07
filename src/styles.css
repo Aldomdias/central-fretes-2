@@ -559,8 +559,96 @@ button { cursor: pointer; }
   border-top: 1px solid rgba(255,255,255,0.07);
 }
 
-.menu-section-title {
+/* ── Busca no sidebar ── */
+.sidebar-search-wrap {
+  position: relative;
+  margin: 0 10px 4px;
+  flex-shrink: 0;
+}
+
+.sidebar-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  color: rgba(255,255,255,0.35);
+  pointer-events: none;
+}
+
+.sidebar-search {
+  width: 100%;
+  background: rgba(255,255,255,0.08);
+  border: 1px solid rgba(255,255,255,0.10);
+  border-radius: 8px;
+  color: #fff;
+  font-size: 12px;
+  padding: 7px 28px 7px 30px;
+  outline: none;
+  box-sizing: border-box;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.sidebar-search::placeholder {
+  color: rgba(255,255,255,0.35);
+}
+
+.sidebar-search:focus {
+  background: rgba(255,255,255,0.12);
+  border-color: rgba(255,255,255,0.22);
+}
+
+.sidebar-search::-webkit-search-cancel-button {
+  display: none;
+}
+
+.sidebar-search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: rgba(255,255,255,0.45);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.sidebar-search-clear:hover {
+  color: #fff;
+}
+
+.sidebar-search-empty {
+  padding: 20px 10px;
+  text-align: center;
+  color: rgba(255,255,255,0.35);
+  font-size: 12px;
+}
+
+/* ── Cabeçalho de seção com toggle ── */
+.menu-section-header {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  background: none;
+  border: none;
   padding: 8px 10px 6px;
+  cursor: pointer;
+  border-radius: 6px;
+  gap: 4px;
+}
+
+.menu-section-header:hover .menu-section-title {
+  color: rgba(255,255,255,0.65);
+}
+
+.menu-section-title {
+  flex: 1;
+  text-align: left;
   letter-spacing: 0;
   text-transform: none;
   color: rgba(255,255,255,0.42);
@@ -568,9 +656,31 @@ button { cursor: pointer; }
   font-weight: 700;
 }
 
+.menu-section-chevron {
+  width: 12px;
+  height: 12px;
+  color: rgba(255,255,255,0.28);
+  flex-shrink: 0;
+  transition: transform 0.18s ease;
+  transform: rotate(0deg);
+}
+
+.menu-section-chevron.is-open {
+  transform: rotate(90deg);
+}
+
 .menu-section-items {
   display: grid;
   gap: 2px;
+}
+
+/* Esconder busca e header de seção no modo ícone recolhido */
+.sidebar-app.is-collapsed:not(:hover):not(.is-mobile-open) .sidebar-search-wrap {
+  display: none;
+}
+
+.sidebar-app.is-collapsed:not(:hover):not(.is-mobile-open) .menu-section-header {
+  display: none;
 }
 
 .nav-item {

@@ -1,3 +1,4 @@
+import { useState, useCallback } from 'react';
 import { usuarioTemAcesso } from '../utils/authLocal';
 import amdLogo from '../assets/amd-log.png';
 
@@ -144,6 +145,20 @@ function Icon({ chave }) {
   );
 }
 
+function ChevronIcon({ aberto }) {
+  return (
+    <svg
+      className={`menu-section-chevron ${aberto ? 'is-open' : ''}`}
+      fill="none"
+      stroke="currentColor"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+    </svg>
+  );
+}
+
 function BotaoMenu({ item, paginaAtual, onMudarPagina, onFecharMobile }) {
   const ativo = paginaAtual === item.chave;
   return (
@@ -163,6 +178,15 @@ function BotaoMenu({ item, paginaAtual, onMudarPagina, onFecharMobile }) {
   );
 }
 
+function lerGruposRecolhidos() {
+  try {
+    const saved = localStorage.getItem('sidebar-grupos-recolhidos');
+    return saved ? new Set(JSON.parse(saved)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
 export default function Sidebar({
   paginaAtual,
   onMudarPagina,
@@ -175,12 +199,29 @@ export default function Sidebar({
   onPreferencias,
 }) {
   const inicial = (usuario?.nome || 'A')[0].toUpperCase();
+  const [busca, setBusca] = useState('');
+  const [gruposRecolhidos, setGruposRecolhidos] = useState(lerGruposRecolhidos);
+
+  const toggleGrupo = useCallback((titulo) => {
+    setGruposRecolhidos((prev) => {
+      const next = new Set(prev);
+      if (next.has(titulo)) next.delete(titulo);
+      else next.add(titulo);
+      try { localStorage.setItem('sidebar-grupos-recolhidos', JSON.stringify([...next])); } catch {}
+      return next;
+    });
+  }, []);
+
+  const termoBusca = busca.trim().toLowerCase();
+
   const grupos = MENU_GRUPOS
     .map((grupo) => ({
       ...grupo,
       itens: grupo.itens.filter((item) => {
         if (item.soSemAcesso && usuarioTemAcesso(usuario, item.soSemAcesso)) return false;
-        return item.chave === 'conceito-app' || usuarioTemAcesso(usuario, item.chave);
+        if (item.chave !== 'conceito-app' && !usuarioTemAcesso(usuario, item.chave)) return false;
+        if (termoBusca) return item.label.toLowerCase().includes(termoBusca);
+        return true;
       }),
     }))
     .filter((grupo) => grupo.itens.length);
@@ -204,23 +245,64 @@ export default function Sidebar({
           </div>
         </div>
 
+        <div className="sidebar-search-wrap">
+          <svg className="sidebar-search-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-4.35-4.35M17 11A6 6 0 115 11a6 6 0 0112 0z" />
+          </svg>
+          <input
+            type="search"
+            className="sidebar-search"
+            placeholder="Buscar..."
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            aria-label="Buscar no menu"
+          />
+          {busca && (
+            <button
+              type="button"
+              className="sidebar-search-clear"
+              onClick={() => setBusca('')}
+              aria-label="Limpar busca"
+            >
+              ×
+            </button>
+          )}
+        </div>
+
         <nav className="sidebar-nav" aria-label="Menu principal">
-          {grupos.map((grupo) => (
-            <section className="menu-section" key={grupo.titulo}>
-              <div className="menu-section-title">{grupo.titulo}</div>
-              <div className="menu-section-items">
-                {grupo.itens.map((item) => (
-                  <BotaoMenu
-                    key={item.chave}
-                    item={item}
-                    paginaAtual={paginaAtual}
-                    onMudarPagina={onMudarPagina}
-                    onFecharMobile={onFecharMobile}
-                  />
-                ))}
-              </div>
-            </section>
-          ))}
+          {grupos.map((grupo) => {
+            const estaAberto = termoBusca || !gruposRecolhidos.has(grupo.titulo);
+            return (
+              <section className="menu-section" key={grupo.titulo}>
+                <button
+                  type="button"
+                  className="menu-section-header"
+                  onClick={() => toggleGrupo(grupo.titulo)}
+                  aria-expanded={estaAberto}
+                  title={estaAberto ? `Recolher ${grupo.titulo}` : `Expandir ${grupo.titulo}`}
+                >
+                  <span className="menu-section-title">{grupo.titulo}</span>
+                  <ChevronIcon aberto={estaAberto} />
+                </button>
+                {estaAberto && (
+                  <div className="menu-section-items">
+                    {grupo.itens.map((item) => (
+                      <BotaoMenu
+                        key={item.chave}
+                        item={item}
+                        paginaAtual={paginaAtual}
+                        onMudarPagina={onMudarPagina}
+                        onFecharMobile={onFecharMobile}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+          {termoBusca && grupos.length === 0 && (
+            <div className="sidebar-search-empty">Nenhum resultado</div>
+          )}
         </nav>
 
         <div className="sidebar-footer-note">
