@@ -3788,6 +3788,38 @@ function TabelasOrigemTab({ transportadora, origem, sessao }) {
   );
 }
 
+class OrigemDetailErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidCatch(error, info) {
+    console.error('[OrigemDetail] erro de renderização:', error, info?.componentStack || '');
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="page-shell">
+          <button className="back-link" onClick={this.props.onBack}>← Voltar</button>
+          <div className="mini-feedback error" style={{ marginTop: 24 }}>
+            Não foi possível carregar os dados desta origem. Tente recarregar a página.
+            {this.state.error?.message ? <><br /><small style={{ opacity: 0.7 }}>{this.state.error.message}</small></> : null}
+          </div>
+          <div className="toolbar-wrap top-space">
+            <button className="btn-secondary" onClick={() => this.setState({ hasError: false, error: null })}>
+              Tentar novamente
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
   const [aba, setAba] = useState('cadastro');
   const [inconsistenciasOpen, setInconsistenciasOpen] = useState(false);
@@ -3945,7 +3977,7 @@ export default function TransportadorasPage({ transportadoras, transportadoraSel
         ? <TransportadorasList items={transportadoras} onOpen={onOpenTransportadora} store={store} />
         : !origem
           ? <OrigensList transportadora={transportadora} onBack={onVoltar} onOpenOrigin={onOpenOrigem} store={store} sessao={sessao} />
-          : <OrigemDetail transportadora={transportadora} origem={origem} onBack={onVoltar} store={store} sessao={sessao} />}
+          : <OrigemDetailErrorBoundary onBack={onVoltar}><OrigemDetail transportadora={transportadora} origem={origem} onBack={onVoltar} store={store} sessao={sessao} /></OrigemDetailErrorBoundary>}
     </>
   );
 }

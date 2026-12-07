@@ -687,16 +687,23 @@ export function useFreteStore(sessao = null) {
         try {
           const origemCompleta = await carregarOrigemCompletaDb(origemId);
           if (origemCompleta) {
-            setTransportadoras((prev) => (prev || []).map((item) =>
-              String(item.id) !== String(transportadoraId)
-                ? item
-                : normalizeTransportadora({
-                    ...item,
-                    origens: (item.origens || []).map((origem) =>
-                      String(origem.id) === String(origemId) ? { ...origem, ...origemCompleta } : origem
-                    ),
-                  })
-            ));
+            setTransportadoras((prev) => {
+              try {
+                return (prev || []).map((item) =>
+                  String(item.id) !== String(transportadoraId)
+                    ? item
+                    : normalizeTransportadora({
+                        ...item,
+                        origens: (item.origens || []).map((origem) =>
+                          String(origem.id) === String(origemId) ? { ...origem, ...origemCompleta } : origem
+                        ),
+                      })
+                );
+              } catch (err) {
+                console.error('[carregarOrigemCompleta] falha ao normalizar dados:', err);
+                return prev;
+              }
+            });
           }
           setSyncStatus((prev) => ({ ...prev, carregandoDetalheId: null }));
           return Boolean(origemCompleta);
