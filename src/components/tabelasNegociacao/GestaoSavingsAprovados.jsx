@@ -39,7 +39,9 @@ function formatPercent(value) {
 }
 
 const STATUS_ELEGIVEIS = ['APROVADA_GESTOR', 'PUBLICADA_OFICIAL'];
-const VERSAO_METRICA_SAVING = 8;
+// v9: invalida caches anteriores ao fallback de grade padrão para tabelas por percentual
+// (faixa única 0-9999999999 agora usa grade B2C/ATACADO em vez de um único balde).
+const VERSAO_METRICA_SAVING = 9;
 
 function nomeArquivoSeguro(v) {
   return String(v || 'relatorio')
