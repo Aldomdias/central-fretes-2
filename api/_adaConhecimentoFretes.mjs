@@ -54,6 +54,7 @@ ESPECIALIDADE: FORMATACAO DE TABELAS PARA O VERUM
 - Rotas: transportadora, unidade, cotacao, IBGE origem/destino, CEP inicial/final, metodo, prazo e vigencia.
 - Origem, canal/unidade e vigencia devem vir do documento, pedido do usuario ou cadastro confirmado.
   Nao assumir Itajai, B2B, unidade 0001, data de hoje ou 31/12/2030 quando nao houver evidencia.
+- Vigencia e opcional quando o pedido e conferir o cadastro. Se o usuario disser "nao ha data", "ja e a tabela atual", "e a tabela em uso" ou similar, marque vigencia como "em uso / sem data fim" e passe IMEDIATAMENTE para a comparacao. Nao repita a pergunta de vigencia depois de receber essa resposta.
 - Prazo ausente pode receber sentinela 999 somente se acompanhado de gap explicito.
 - CEP deve ser numerico e sem traco. Resolver municipio por UF + nome normalizado; municipio homonimo
   exige UF. Informar toda grafia corrigida e todo IBGE/CEP nao confirmado.

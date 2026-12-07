@@ -248,6 +248,10 @@ export function lerPedido(texto = '', referencia = '') {
   if (o && !/^(n[aã]o|qual|da|do)\b/i.test(o[1])) d.origem = o[1].trim();
   const v = bruto.match(/(vig[eê]ncia|a partir|v[aá]lid[ao]|inicia?)[^\n]{0,40}?(\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2} de [a-zç]+ de \d{4})/i);
   if (v) d.vigencia = lerData(v[2]);
+  // "já é a tabela atual / sem data fim / em uso" → resolve a trava sem data numérica
+  if (!d.vigencia && /\b(nao (ha|tem) data|sem data|ja.?(e|eh|esta|é) (a |atual|em uso|vigente)|tabela (atual|em uso|vigente|ja (esta|está)|ja vale)|ja e atual|em uso|e a tabela em uso|nao ha data fim|tabela atual)\b/i.test(t)) {
+    d.vigencia = 'em uso';
+  }
   if (/icms (ja )?(incluso|incluido|embutido)|com icms incluso|ja (tem|inclui) icms/.test(t) && !/nao (esta )?(incluso|incluido)|icms nao/.test(t)) d.icms = 'incluso';
   else if (/icms (a incluir|por fora|nao incluso|nao incluido|nao esta incluso|a parte)|sem icms|acrescid[oa] (o |de )?icms/.test(t)) d.icms = 'a incluir';
   if (/peso (todo|total)|sobre tudo/.test(t)) d.excedente = 'peso todo'; else if (/so (o )?que passa|sobre o excedente|que passar|somente o excedente|so o excedente/.test(t)) d.excedente = 'só o que passa';
