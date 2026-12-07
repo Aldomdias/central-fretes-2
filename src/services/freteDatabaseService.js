@@ -4432,6 +4432,7 @@ function normalizeRealizadoDbRow(row = {}) {
     cepOrigem: row.cep_origem || row.cepOrigem || '',
     cidadeOrigem: row.cidade_origem || row.cidadeOrigem || '',
     cidadeDestino: row.cidade_destino || row.cidadeDestino || '',
+    chaveRotaIbge: row.chave_rota_ibge || row.chaveRotaIbge || '',
     transportadoraContratada: row.transportadora_contratada || row.transportadoraContratada || '',
     prazoEntregaCliente: row.prazo_entrega_cliente ?? row.prazoEntregaCliente ?? 0,
     raw: row.raw || {},

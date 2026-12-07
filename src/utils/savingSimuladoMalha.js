@@ -204,10 +204,45 @@ export async function calcularSavingSimuladoPorRota(tabela, tabelas = [], { rota
     );
   }
   const rotaKeyAlvo = rotaKeyFromLabel(rota);
+  // "TABOQUINHAS(ITACARE)" → também tenta "ITACARE" como chave alternativa
+  function rotaKeyParenContent(rotaStr) {
+    const fixSeta = rotaStr.replace(/â†'/g, '→');
+    const idx = fixSeta.indexOf('→');
+    if (idx === -1) return null;
+    const parseP = (parte) => { const s = parte.trim(); const si = s.lastIndexOf('/'); return si === -1 ? { cidade: s, uf: '' } : { cidade: s.slice(0, si), uf: s.slice(si + 1) }; };
+    const { cidade: cO, uf: uO } = parseP(fixSeta.slice(0, idx));
+    const { cidade: cD, uf: uD } = parseP(fixSeta.slice(idx + 1));
+    const xParen = (s) => { const m = String(s).match(/\(([^)]+)\)/); return m ? m[1].trim() : null; };
+    const strip = (s) => String(s).replace(/\s*\(.*?\)\s*/g, '').trim();
+    const n = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toUpperCase();
+    const pO = xParen(cO); const pD = xParen(cD);
+    if (!pO && !pD) return null;
+    return [n(pO || strip(cO)), n(uO), n(pD || strip(cD)), n(uD)].join('|');
+  }
+  const rotaKeyAlt = rotaKeyParenContent(rota);
   const faixaNorm = faixa.toLowerCase().trim();
-  const realizadosDaRota = filtrarPorCompetencia(realizados, competencia).filter((row) => {
+  // O SQL agrupa por chave_rota_ibge: múltiplos CT-es com nomes de cidade diferentes
+  // (ex: "JABOATAO(GUARARAPES)" e "JABOATAO DOS GUARARAPES") ficam no mesmo balde.
+  // Replicar esse agrupamento: se qualquer CT-e de um IBGE casa com o nome alvo,
+  // incluir TODOS do mesmo IBGE na confirmação.
+  const candidatos = filtrarPorCompetencia(realizados, competencia);
+  const ibgeToCityKeys = new Map();
+  candidatos.forEach((row) => {
+    if (!row.chaveRotaIbge) return;
+    const ck = rotaKeyFromCte(row);
+    if (!ibgeToCityKeys.has(row.chaveRotaIbge)) ibgeToCityKeys.set(row.chaveRotaIbge, new Set());
+    ibgeToCityKeys.get(row.chaveRotaIbge).add(ck);
+  });
+  const ibgesQueCorrespondem = new Set();
+  ibgeToCityKeys.forEach((cks, ibge) => {
+    if (cks.has(rotaKeyAlvo) || (rotaKeyAlt && cks.has(rotaKeyAlt))) ibgesQueCorrespondem.add(ibge);
+  });
+  const realizadosDaRota = candidatos.filter((row) => {
     const classificado = classificarRotaFaixaCte(row, { canalPadrao });
-    return rotaKeyFromCte(row) === rotaKeyAlvo && classificado.faixa.toLowerCase().trim() === faixaNorm;
+    if (classificado.faixa.toLowerCase().trim() !== faixaNorm) return false;
+    if (row.chaveRotaIbge && ibgesQueCorrespondem.has(row.chaveRotaIbge)) return true;
+    const keyDoCte = rotaKeyFromCte(row);
+    return keyDoCte === rotaKeyAlvo || (rotaKeyAlt !== null && keyDoCte === rotaKeyAlt);
   });
   if (!realizadosDaRota.length) throw new Error(`Nenhum CT-e encontrado para essa rota/faixa${competencia && competencia !== 'TODAS' ? ` em ${competencia}` : ''}.`);
   return simularContraMalha({ tabela, tabelas, realizados: realizadosDaRota, origem, janela, onProgress });
