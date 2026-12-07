@@ -324,7 +324,7 @@ export default function App() {
     'consulta-tracking': <ConsultaTrackingPage />,
     'painel-black': <PainelBlackPage />,
     metas: <MetasPage />,
-    'tabelas-originais': <TabelasOriginaisPage transportadoras={transportadorasMemo} />,
+    'tabelas-originais': <TabelasOriginaisPage transportadoras={transportadorasMemo} sessao={sessao} />,
     transportadoras: <TransportadorasPage transportadoras={transportadorasMemo} transportadoraSelecionadaId={transportadoraSelecionadaId} origemSelecionadaId={origemSelecionadaId} onOpenTransportadora={abrirTransportadora} onOpenOrigem={setOrigemSelecionadaId} onVoltar={voltarTransportadoras} store={store} sessao={sessao} />,
   };
 

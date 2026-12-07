@@ -6,6 +6,7 @@ import {
   removerTabelaFisica,
   urlTabelaFisica,
 } from '../services/tabelasFisicasService';
+import { criarPergunta } from '../services/iaPerguntasService';
 
 function canaisOrigem(origem = {}) {
   const raw = Array.isArray(origem.canal) ? origem.canal.join('+') : String(origem.canal || 'ATACADO');
@@ -83,7 +84,7 @@ function LinhaArquivo({ item, canais, selecionado, onToggle }) {
   );
 }
 
-function ListaArquivos({ arquivos, origemCanalMap, onRemover, semMensagem }) {
+function ListaArquivos({ arquivos, origemCanalMap, onRemover, semMensagem, onVerificarComAda }) {
   const [selecionados, setSelecionados] = useState(new Set());
 
   const toggle = (id) => setSelecionados((prev) => {
@@ -124,6 +125,12 @@ function ListaArquivos({ arquivos, origemCanalMap, onRemover, semMensagem }) {
             🗑 Remover {selecionados.size} selecionado(s)
           </button>
         )}
+        {onVerificarComAda && (
+          <button type="button" onClick={() => onVerificarComAda(arquivos)}
+            style={{ fontSize: 12, padding: '4px 12px', background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 4, color: '#1d4ed8', fontWeight: 600, cursor: 'pointer' }}>
+            Verificar com Ada
+          </button>
+        )}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         {arquivos.map((item) => (
@@ -137,7 +144,7 @@ function ListaArquivos({ arquivos, origemCanalMap, onRemover, semMensagem }) {
   );
 }
 
-function DrilldownTransp({ todasTabelas, origemCanalMap, onRemover }) {
+function DrilldownTransp({ todasTabelas, origemCanalMap, onRemover, onVerificarComAda }) {
   const [transpSel, setTranspSel] = useState(null);
   const [origemSel, setOrigemSel] = useState(null);
 
@@ -176,7 +183,7 @@ function DrilldownTransp({ todasTabelas, origemCanalMap, onRemover }) {
           { label: transpSel.nome, onClick: () => setOrigemSel(null) },
           { label: origemSel || '(sem origem)' },
         ]} />
-        <ListaArquivos arquivos={arquivosFinal} origemCanalMap={origemCanalMap} onRemover={onRemover} semMensagem="Nenhum arquivo nesta origem." />
+        <ListaArquivos arquivos={arquivosFinal} origemCanalMap={origemCanalMap} onRemover={onRemover} semMensagem="Nenhum arquivo nesta origem." onVerificarComAda={onVerificarComAda ? (arqs) => onVerificarComAda(arqs, transpSel, origemSel) : undefined} />
       </>
     );
   }
@@ -232,7 +239,7 @@ function DrilldownTransp({ todasTabelas, origemCanalMap, onRemover }) {
   );
 }
 
-function DrilldownOrigem({ todasTabelas, origemCanalMap, onRemover }) {
+function DrilldownOrigem({ todasTabelas, origemCanalMap, onRemover, onVerificarComAda }) {
   const [origemSel, setOrigemSel] = useState(null);
   const [transpSel, setTranspSel] = useState(null);
 
@@ -271,7 +278,7 @@ function DrilldownOrigem({ todasTabelas, origemCanalMap, onRemover }) {
           { label: origemSel || '(sem origem)', onClick: () => setTranspSel(null) },
           { label: transpSel.nome },
         ]} />
-        <ListaArquivos arquivos={arquivosFinal} origemCanalMap={origemCanalMap} onRemover={onRemover} semMensagem="Nenhum arquivo." />
+        <ListaArquivos arquivos={arquivosFinal} origemCanalMap={origemCanalMap} onRemover={onRemover} semMensagem="Nenhum arquivo." onVerificarComAda={onVerificarComAda ? (arqs) => onVerificarComAda(arqs, transpSel, origemSel) : undefined} />
       </>
     );
   }
@@ -329,10 +336,11 @@ function DrilldownOrigem({ todasTabelas, origemCanalMap, onRemover }) {
 
 const CANAIS = ['TODOS', 'B2C', 'ATACADO', 'AMBOS'];
 
-export default function TabelasOriginaisPage({ transportadoras = [] }) {
+export default function TabelasOriginaisPage({ transportadoras = [], sessao }) {
   const [todasTabelas, setTodasTabelas] = useState(null);
   const [carregando, setCarregando] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [adaLink, setAdaLink] = useState(null);
   const [busca, setBusca] = useState('');
   const [view, setView] = useState('por-transportadora');
   const [canalFiltro, setCanalFiltro] = useState('TODOS');
@@ -433,6 +441,37 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
     if (silencioso) await carregar();
   };
 
+  const verificarComAda = async (arquivos, transp, origem) => {
+    const xlsx = arquivos.filter((a) => /\.(xlsx?|xlsm|xlsb)$/i.test(a.nome_arquivo || ''));
+    const alvo = xlsx.length ? xlsx : arquivos;
+    setFeedback('Baixando arquivos para a Ada...');
+    setAdaLink(null);
+    try {
+      const files = [];
+      for (const a of alvo) {
+        const url = urlTabelaFisica(a.caminho_storage);
+        // eslint-disable-next-line no-await-in-loop
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`Não consegui baixar "${a.nome_arquivo}" (HTTP ${resp.status}).`);
+        // eslint-disable-next-line no-await-in-loop
+        files.push(new File([await resp.blob()], a.nome_arquivo, { type: resp.headers.get('content-type') || '' }));
+      }
+      const nomeTransp = transp?.nome || alvo[0]?.transportadora_nome || '';
+      const pergunta = await criarPergunta({
+        sessao,
+        categoria: 'FORMATAR_TABELA',
+        atendente: 'ADA',
+        referencia: [nomeTransp, origem].filter(Boolean).join(' · '),
+        pergunta: `Verifica essa tabela e compara com o cadastro do AMD. Transportadora: ${nomeTransp}. Origem: ${origem || 'não informada'}.`,
+        arquivos: files,
+      });
+      setFeedback(`Pedido enviado para a Ada (nº ${pergunta.numero}).`);
+      setAdaLink(pergunta.numero);
+    } catch (e) {
+      setFeedback(`Erro: ${e.message}`);
+    }
+  };
+
   const enviar = async (event) => {
     const arquivos = Array.from(event.target.files || []);
     if (!arquivos.length) return;
@@ -510,7 +549,10 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
       )}
 
       {feedback ? (
-        <div style={{ marginBottom: 12, fontSize: 13, color: feedback.startsWith('Erro') ? 'var(--danger)' : 'var(--success)' }}>{feedback}</div>
+        <div style={{ marginBottom: 12, fontSize: 13, color: feedback.startsWith('Erro') ? 'var(--danger)' : 'var(--success)', display: 'flex', gap: 8, alignItems: 'center' }}>
+          {feedback}
+          {adaLink && <a href={`/perguntas-ia?numero=${adaLink}`} style={{ color: '#1d4ed8', fontWeight: 600 }}>Abrir na Ada →</a>}
+        </div>
       ) : null}
 
       {/* Filtro de canal */}
@@ -551,11 +593,11 @@ export default function TabelasOriginaisPage({ transportadoras = [] }) {
       {carregando && !todasTabelas && <div style={{ color: 'var(--muted)', fontSize: 13 }}>Carregando…</div>}
 
       {todasTabelas !== null && view === 'por-transportadora' && (
-        <DrilldownTransp key={canalFiltro} todasTabelas={tabelasFiltradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} />
+        <DrilldownTransp key={canalFiltro} todasTabelas={tabelasFiltradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} onVerificarComAda={verificarComAda} />
       )}
 
       {todasTabelas !== null && view === 'por-origem' && (
-        <DrilldownOrigem key={canalFiltro} todasTabelas={tabelasFiltradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} />
+        <DrilldownOrigem key={canalFiltro} todasTabelas={tabelasFiltradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} onVerificarComAda={verificarComAda} />
       )}
 
       {todasTabelas !== null && view === 'lista' && (
