@@ -481,6 +481,7 @@ export function calcularCoberturaTabelaPorMes(cargas = [], nomesComTabela = new 
 
   (cargas || []).forEach((carga) => {
     if (!carga.transportadora) return; // sem transportadora não entra na métrica de cobertura
+    if (carga.transportadora.toUpperCase().includes('MWM')) return; // MWM sem origem cadastrada, fora da métrica
     const mes = mesReferenciaCarga(carga);
     if (!porMes.has(mes)) {
       porMes.set(mes, { mes, total: 0, comTabela: 0, semTabela: 0, transportadoras: new Map() });
