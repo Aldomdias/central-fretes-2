@@ -271,7 +271,7 @@ export default function Sidebar({
 
         <nav className="sidebar-nav" aria-label="Menu principal">
           {grupos.map((grupo) => {
-            const estaAberto = termoBusca || !gruposRecolhidos.has(grupo.titulo);
+            const estaAberto = recolhida || termoBusca || !gruposRecolhidos.has(grupo.titulo);
             return (
               <section className="menu-section" key={grupo.titulo}>
                 <button
