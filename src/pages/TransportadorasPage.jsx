@@ -729,6 +729,9 @@ function formatCoringasTaxa(taxasExtras = []) {
   }).join(' | ');
 }
 
+const TAXA_ESP_VAZIA = { ibgeDestino: '', tda: '', trt: '', suframa: '', outras: '', gris: '', grisMinimo: '', adVal: '', adValMinimo: '', taxasExtras: [] };
+const CORINGA_VAZIO = { nome: '', pct: '', min: '', valor: '', valorPorPeso: '', pesoBase: '', valorKg: '', franquiaKg: '' };
+
 function TaxasEspeciaisTab({ origem, transportadora, store, grupoTabelaAlternativa = null }) {
   const [configVerumOpen, setConfigVerumOpen] = useState(false);
   const [configVerum, setConfigVerum] = useState({});
