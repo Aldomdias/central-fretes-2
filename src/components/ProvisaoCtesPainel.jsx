@@ -542,8 +542,8 @@ export default function ProvisaoCtesPainel() {
     }
   };
 
-  // Salva nova provisão a partir de um snapshot já aberto (reclassifica canais sem recarregar da base).
-  // Busca canal_original atual para os CT-es do snapshot — sem trazer CT-es novos da base.
+  // Salva nova provisão a partir de um snapshot já aberto (reclassifica canais sem recarregar a base de CT-es).
+  // Carrega tracking do mês do snapshot para derivar o sub-canal pelo mesmo pipeline do cálculo normal.
   const salvarReclassificada = async () => {
     if (!itens || !snapshot) return;
     const origem = `${competenciaBr(snapshot.competencia)} — ${snapshot.descricao || dataHoraBr(snapshot.criado_em)}`;
@@ -552,14 +552,24 @@ export default function ProvisaoCtesPainel() {
     setErro(''); setAviso('');
     try {
       const provisao = itens.filter((c) => c.provisao);
-      // Busca canal_original atual na base só para as chaves já no snapshot.
+      // Carrega tracking do mês para derivar sub-canal (mesmo pipeline do cálculo normal).
+      setProgresso('Carregando tracking do mês para reclassificar canais...');
+      const linhasTracking = await carregarTrackingCompetencia(snapshot.competencia, setProgresso);
+      const { nfs: nfsTracking } = agruparNfsTracking(linhasTracking);
+      const canalMapTracking = construirCanalPorCte(nfsTracking);
+      // Busca canal_original da base como complemento (pode ter sub-canal gravado diretamente).
       const chaves = provisao.map((c) => c.chave_cte).filter(Boolean);
-      const canalMap = chaves.length > 0 ? await buscarCanalOriginalNaBase(chaves, setProgresso) : new Map();
-      // Aplica canal_original buscado sobre os itens do snapshot.
+      const canalMapBase = chaves.length > 0 ? await buscarCanalOriginalNaBase(chaves, setProgresso) : new Map();
+      // Aplica: canal_original da base tem prioridade; fallback = canal do tracking.
+      const CANONICOS = new Set(['B2C', 'ATACADO', 'B2B', 'A DEFINIR', '']);
       const provisaoEnriquecida = provisao.map((c) => {
         const chave = String(c.chave_cte || '').replace(/\D/g, '');
-        const canalAtual = canalMap.get(chave);
-        return canalAtual !== undefined ? { ...c, canal_original: canalAtual } : c;
+        const fromBase = canalMapBase.get(chave) || '';
+        const fromTracking = canalMapTracking.get(chave) || '';
+        const subCanal = (!CANONICOS.has(fromBase.trim().toUpperCase()) ? fromBase : null)
+          || (!CANONICOS.has(fromTracking.trim().toUpperCase()) ? fromTracking : null)
+          || '';
+        return subCanal ? { ...c, canal_original: subCanal } : c;
       });
       const linhas = [
         ...provisaoEnriquecida.map((c) => ({ tipo: 'CTE', dados: pegar(c, CAMPOS_CTE) })),
