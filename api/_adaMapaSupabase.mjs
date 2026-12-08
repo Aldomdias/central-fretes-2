@@ -43,6 +43,11 @@ export const MAPA_SUPABASE_ADA = {
     tabelas: ['tabelas_negociacao', 'tabelas_negociacao_itens'],
     ligacoes: ['tabelas_negociacao.id = tabelas_negociacao_itens.tabela_negociacao_id'],
   },
+  ROBO_AUDITOR: {
+    finalidade: 'Estatisticas do Robo Auditor: quantas faturas foram analisadas e enviadas para aprovacao da gestao por periodo.',
+    tabelas: ['auditor_robo_rodadas', 'auditor_robo_execucoes'],
+    ligacoes: ['auditor_robo_rodadas.id = auditor_robo_execucoes.rodada_id'],
+  },
 };
 
 export const DESCRICOES_TABELAS_ADA = {
@@ -54,6 +59,8 @@ export const DESCRICOES_TABELAS_ADA = {
   transporte_autorizacoes: 'Fila e historico das autorizacoes de transporte/lotacao.',
   entrega_pendencias: 'Pendencias de entrega ligadas a fatura e CT-e.',
   importacoes_registro: 'Registro operacional das importacoes, com tipo, status, quantidade e horario.',
+  auditor_robo_rodadas: 'Cada execucao do Robo Auditor. Colunas: created_at, analisadas (faturas processadas), enviadas_gestao (foram direto para aprovacao), laudos (precisaram de laudo), reavaliadas, estourou_tempo (bool), erros, origem. NAO use execucoes para contar: some analisadas+enviadas_gestao das rodadas.',
+  auditor_robo_execucoes: 'Detalhe por fatura em uma rodada. Colunas: fatura_id, numero_fatura, transportadora, decisao (ENVIAR_APROVACAO|ENVIAR_LAUDO|REVISAO_AUDITOR), acao_executada (bool), executado_em, valor_fatura, valor_descontar, auditor_nome.',
 };
 
 export const TABELAS_ADA_PRIORITARIAS = [...new Set(Object.values(MAPA_SUPABASE_ADA).flatMap((d) => d.tabelas))];

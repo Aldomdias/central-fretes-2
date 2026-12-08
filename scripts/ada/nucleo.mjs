@@ -245,6 +245,52 @@ export function janelaDia(agora = Date.now(), deslocamento = 0) {
 }
 const CONTAGEM = /^\s*quantas faturas (?:entraram|entrou|foram importadas|chegaram)(?: n[oa] (?:amd(?: log)?|sistema))?,? (hoje|ontem)(?: n[oa] (?:amd(?: log)?|sistema))?\s*[?.!]*\s*$/i;
 
+// Robô Auditor: detecta perguntas sobre estatísticas do robô de auditoria e responde sem modelo.
+const ROBO_AUDITOR = /rob[oô]\s*(auditor|de\s*audit|analis)?|enviadas?\s*(gest[aã]o|para\s*aprov)|percentual\s*(do\s*)?rob|auditor.*envia|envia.*rob[oô]|quanto[s]?\s*(fat|o\s*rob)|rob[oô]\s*(processa|analisa|faz)/i;
+
+async function diagnosticarRoboAuditor(db, col, ultima, agora = Date.now()) {
+  let dias = 30;
+  if (/\bhoje\b/i.test(ultima)) dias = 1;
+  else if (/\bontem\b/i.test(ultima)) dias = 2;
+  else if (/\b7\s*dias?|(?:essa?|esta?|na\s+)?\s*semana\b/i.test(ultima)) dias = 7;
+  else if (/\b(mes|mês|30\s*dias?)\b/i.test(ultima)) dias = 30;
+  else if (/\b60\s*dias?|2\s*meses?\b/i.test(ultima)) dias = 60;
+
+  const desde = new Date(agora - dias * 864e5).toISOString().slice(0, 10);
+  // Consulta direta: bypassa o cap de 50 do consultar_tabela para agregar todas as rodadas.
+  const { data, error } = await db.from('auditor_robo_rodadas')
+    .select('analisadas,enviadas_gestao,laudos,reavaliadas,estourou_tempo')
+    .gte('created_at', `${desde}T00:00:00Z`);
+  if (error) return null;
+
+  col.consultas.push({ ferramenta: 'consultar_tabela', args: { tabela: 'auditor_robo_rodadas', filtros: [`created_at >= ${desde}`] }, linhas: data?.length });
+
+  const rodadas = data || [];
+  const soma = (campo) => rodadas.reduce((s, x) => s + Number(x[campo] || 0), 0);
+  const analisadas = soma('analisadas');
+  const enviadas = soma('enviadas_gestao');
+  const laudos = soma('laudos');
+  const reavaliadas = soma('reavaliadas');
+  const timeouts = rodadas.filter((x) => x.estourou_tempo).length;
+  const pct = analisadas ? (enviadas / analisadas * 100).toFixed(1) : '0';
+  const pctLaudo = analisadas ? (laudos / analisadas * 100).toFixed(1) : '0';
+
+  const periodo = dias === 1 ? 'hoje' : dias === 2 ? 'ontem e hoje' : `últimos ${dias} dias`;
+
+  return [
+    `**Robô Auditor — ${periodo}** (${rodadas.length} rodadas): [E1]`,
+    `- Faturas analisadas: **${analisadas}**`,
+    `- Enviadas para aprovação da gestão: **${enviadas}** (${pct}%)`,
+    `- Enviadas com laudo: **${laudos}** (${pctLaudo}%)`,
+    ...(reavaliadas ? [`- Reavaliadas: ${reavaliadas}`] : []),
+    ...(timeouts ? [`- Rodadas com timeout: ${timeouts}`] : []),
+    '',
+    'Decisões possíveis: **ENVIAR_APROVACAO** (vai direto para gestão), **ENVIAR_LAUDO** (precisa de laudo), **REVISAO_AUDITOR** (fica para o auditor).',
+    '',
+    `Evidências:\n[E1] auditor_robo_rodadas, created_at >= ${desde}: ${rodadas.length} rodadas.`,
+  ].join('\n');
+}
+
 // O modelo pequeno costuma esquecer o % do ilike, e a consulta devolve zero indevidamente.
 export const completarIlike = (nome, args) => (nome !== 'consultar_tabela' || !Array.isArray(args?.filtros) ? args : {
   ...args, filtros: args.filtros.map((f) => (f?.operador === 'ilike' && !String(f.valor).includes('%') ? { ...f, valor: `%${f.valor}%` } : f)),
@@ -319,7 +365,9 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
   // Pedido de escrita: regex ampla + correspondencia com aprendizados passados.
   // A ADA e somente leitura; redireciona imediatamente sem tentar processar.
   const ESCRITA = /\b(cri[ae][mr]?|cadastr[ae][mr]?|regist[ar][ae][mr]?|vincul[ae][mr]?|alter[ae][mr]?|atualiz[ae][mr]?|inclui[ar]?|adicion[ae][mr]?|salv[ae][mr]?|remov[ae][mr]?|exclu[íi][ar]?|delet[ae][mr]?|apag[au][mr]?|insert[ae][mr]?)\b|(quero|preciso|pode|consegue|faz pra mim)\s+(abrir|criar|cadastrar|registrar|vincular|alterar|atualizar|adicionar|incluir|salvar)\b|nova\s+(negociac|tratativa|solicitac|chamado)|abrir\s+(chamado|tratativa|negociac|solicitac|protocolo)/i;
-  const parecidoComAprendizado = aprendizados.length > 0 && aprendizados.some((a) => {
+  // Compara apenas com aprendizados de ESCRITA: leitura nao deve bloquear perguntas de consulta.
+  const escritaAprendizados = aprendizados.filter((a) => a.ferramenta !== 'leitura');
+  const parecidoComAprendizado = escritaAprendizados.some((a) => {
     if (!a.pergunta_resumo) return false;
     const palavras = String(a.pergunta_resumo).toLowerCase().split(/\W+/).filter((w) => w.length > 4);
     const ulNorm = ultima.toLowerCase();
@@ -442,6 +490,12 @@ async function analisarAda({ db, pergunta, ia, perguntasBase = [], solicitante =
     avaliacao: { tipo: 'DUVIDA', prioridade: 'BAIXA', precisa_humano: !ok, acao_sugerida: acao, resumo: String(resumo).slice(0, 160), fontes: fontesUsadas }, meta: { caminho }, arquivos,
   });
   if (semReferencia && pedeAjuda(ultima)) return pronta(AJUDA, { resumo: 'Apresentação da ADA', caminho: 'ajuda', semLicoes: true });
+
+  // Robô Auditor: estatísticas de rodadas sem modelo (pronta ja esta definida aqui).
+  if (semReferencia && ROBO_AUDITOR.test(ultima)) {
+    const textoRobo = await diagnosticarRoboAuditor(db, col, ultima);
+    if (textoRobo) return pronta(textoRobo, { resumo: 'Robô Auditor: estatísticas', caminho: 'robo-auditor', semLicoes: false });
+  }
 
   const pedidoFrete = semReferencia ? doUsuario.findLastIndex(pareceFrete) : -1;
   // A continuacao ("NF de 1.500") e curta; assunto novo nao cai no frete.
