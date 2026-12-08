@@ -433,6 +433,8 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
   const [laudoPendente, setLaudoPendente] = useState(null);
   const [excluindo, setExcluindo] = useState({});
   const [erroExcluindo, setErroExcluindo] = useState({});
+  // Transportadoras temporariamente fora da soma (flag sem exclusão real)
+  const [transportadorasExcluidas, setTransportadorasExcluidas] = useState(new Set());
 
   async function handleExcluirNegociacao(item) {
     const nome = item.nome && item.nome !== item.transportadora ? `"${item.nome}" (${item.transportadora})` : `"${item.transportadora}"`;
@@ -1059,6 +1061,16 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
   });
   const negociacoesCalculadas = negociacoesFiltradas.filter((item) => resultados[item.id]);
   const negociacoesPendentes = negociacoesFiltradas.filter((item) => !resultados[item.id]);
+  // Versão filtrada para soma: exclui transportadoras temporariamente desflagadas
+  const negociacoesNaContagem = negociacoesCalculadas.filter((item) => !transportadorasExcluidas.has(item.transportadora));
+
+  function toggleTransportadoraExcluida(nome) {
+    setTransportadorasExcluidas((prev) => {
+      const next = new Set(prev);
+      if (next.has(nome)) next.delete(nome); else next.add(nome);
+      return next;
+    });
+  }
   function savingNoEscopo(item) {
     const resultado = resultados[item.id];
     if (!resultado) return 0;
@@ -1078,7 +1090,7 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
       .filter((mes) => String(mes.competencia).startsWith(competenciaFiltro))
       .reduce((acc, mes) => acc + Number(mes.saving || 0), 0);
   }
-  const savingTotal = negociacoesCalculadas.reduce((acc, item) => acc + savingNoEscopo(item), 0);
+  const savingTotal = negociacoesNaContagem.reduce((acc, item) => acc + savingNoEscopo(item), 0);
   // Versão dos resultados com o saving já trocado pelo valor "com tabela" (quando o
   // flag está ligado) — usada nos laudos/e-mail pra não divergir do que os cards mostram.
   // Carrega também o histórico puro e se houve substituição, pro laudo poder marcar
@@ -1110,7 +1122,7 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
       }];
     }))
     : resultados;
-  const savingMensal = [...negociacoesCalculadas.reduce((mapa, item) => {
+  const savingMensal = [...negociacoesNaContagem.reduce((mapa, item) => {
     mensalComTabela(item).filter((mes) => competenciaFiltro === 'TODAS' || String(mes.competencia).startsWith(competenciaFiltro)).forEach((mes) => {
       const atual = mapa.get(mes.competencia) || { competencia: mes.competencia, saving: 0, ctesAtual: 0, transportadoras: new Set() };
       atual.saving += Number(mes.saving || 0);
@@ -1121,7 +1133,7 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
     return mapa;
   }, new Map()).values()].sort((a, b) => String(a.competencia).localeCompare(String(b.competencia)));
   const transportadorasAcompanhadas = new Set(negociacoesCalculadas.map((item) => item.transportadora)).size;
-  const rankingCanais = [...negociacoesCalculadas.reduce((mapa, item) => {
+  const rankingCanais = [...negociacoesNaContagem.reduce((mapa, item) => {
     const canal = item.canal || 'SEM CANAL';
     const atual = mapa.get(canal) || { canal, saving: 0, negociacoes: 0, rotas: 0 };
     atual.saving += savingNoEscopo(item);
@@ -1131,12 +1143,17 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
     return mapa;
   }, new Map()).values()].sort((a, b) => b.saving - a.saving);
   const rankingTransportadoras = [...negociacoesCalculadas.reduce((mapa, item) => {
-    const atual = mapa.get(item.transportadora) || { nome: item.transportadora, saving: 0, negociacoes: 0 };
-    atual.saving += savingNoEscopo(item);
+    const excluida = transportadorasExcluidas.has(item.transportadora);
+    const atual = mapa.get(item.transportadora) || { nome: item.transportadora, saving: 0, negociacoes: 0, excluida };
+    if (!excluida) atual.saving += savingNoEscopo(item);
     atual.negociacoes += 1;
+    atual.excluida = excluida;
     mapa.set(item.transportadora, atual);
     return mapa;
-  }, new Map()).values()].sort((a, b) => b.saving - a.saving);
+  }, new Map()).values()].sort((a, b) => {
+    if (a.excluida !== b.excluida) return a.excluida ? 1 : -1;
+    return b.saving - a.saving;
+  });
   const maiorSavingCanal = Math.max(1, ...rankingCanais.map((item) => Math.abs(item.saving)));
   const savingPositivo = negociacoesCalculadas.filter((item) => savingNoEscopo(item) >= 0);
   const savingNegativo = negociacoesCalculadas.filter((item) => savingNoEscopo(item) < 0);
@@ -1484,9 +1501,19 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
                 <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>Ranking de transportadoras</h3>
                 <div style={{ display: 'grid', gap: 7 }}>
                   {rankingTransportadoras.slice(0, 8).map((item, index) => (
-                    <button key={item.nome} type="button" onClick={() => setTransportadoraFiltro(item.nome)} style={{ display: 'grid', gridTemplateColumns: '24px minmax(0, 1fr) auto', gap: 7, alignItems: 'center', border: 0, borderBottom: '1px solid #f1f5f9', background: 'transparent', padding: '5px 0', textAlign: 'left', cursor: 'pointer' }}>
-                      <span style={{ color: '#94a3b8', fontWeight: 800 }}>{index + 1}</span><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.nome}</span><strong style={{ color: item.saving >= 0 ? '#087f3f' : '#c1121f' }}>{formatMoney(item.saving)}</strong>
-                    </button>
+                    <div key={item.nome} style={{ display: 'grid', gridTemplateColumns: '24px minmax(0, 1fr) auto auto', gap: 7, alignItems: 'center', borderBottom: '1px solid #f1f5f9', padding: '5px 0', opacity: item.excluida ? 0.45 : 1 }}>
+                      <span style={{ color: '#94a3b8', fontWeight: 800 }}>{index + 1}</span>
+                      <button type="button" onClick={() => setTransportadoraFiltro(item.nome)} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', border: 0, background: 'transparent', textAlign: 'left', cursor: 'pointer', padding: 0, textDecoration: item.excluida ? 'line-through' : 'none', color: 'inherit' }}>{item.nome}</button>
+                      <strong style={{ color: item.excluida ? '#94a3b8' : (item.saving >= 0 ? '#087f3f' : '#c1121f') }}>{item.excluida ? '—' : formatMoney(item.saving)}</strong>
+                      <button
+                        type="button"
+                        title={item.excluida ? 'Incluir na soma total' : 'Retirar da soma total'}
+                        onClick={() => toggleTransportadoraExcluida(item.nome)}
+                        style={{ border: `1px solid ${item.excluida ? '#fca5a5' : '#bbf7d0'}`, borderRadius: 4, background: item.excluida ? '#fff1f2' : '#f0fdf4', padding: '2px 7px', cursor: 'pointer', fontSize: 11, fontWeight: 700, color: item.excluida ? '#c1121f' : '#087f3f', lineHeight: 1.4 }}
+                      >
+                        {item.excluida ? 'Off' : 'On'}
+                      </button>
+                    </div>
                   ))}
                 </div>
               </div>
