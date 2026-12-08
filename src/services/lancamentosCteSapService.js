@@ -142,17 +142,27 @@ export async function carregarTrackingCompetencia(competencia, onProgress) {
   return todos;
 }
 
-// Das chaves informadas, busca canal_original atual na base. Map(chave -> canal_original).
+// Das chaves informadas, busca canal_original atual na base e (como fallback) canal do tracking.
+// Retorna Map(chave -> canal) — prioridade: canal_original da base > canal do tracking_rows.
 export async function buscarCanalOriginalNaBase(chaves = [], onProgress) {
   const client = getSupabaseClient();
   const unicas = [...new Set(chaves.map((c) => String(c || '').replace(/\D/g, '')).filter((c) => c.length === 44))];
   const mapa = new Map();
   const LOTE = 150;
+  // 1) canal_original da base de CT-es
   for (let i = 0; i < unicas.length; i += LOTE) {
     const { data, error } = await client.from('realizado_local_ctes').select('chave_cte,canal_original').in('chave_cte', unicas.slice(i, i + LOTE));
     if (error) throw new Error(`Erro ao buscar canal_original: ${error.message}`);
-    (data || []).forEach((d) => mapa.set(String(d.chave_cte).replace(/\D/g, ''), d.canal_original || ''));
-    onProgress?.(`Buscando canal dos CT-es: ${Math.min(i + LOTE, unicas.length).toLocaleString('pt-BR')}/${unicas.length.toLocaleString('pt-BR')}`);
+    (data || []).forEach((d) => { if (d.canal_original) mapa.set(String(d.chave_cte).replace(/\D/g, ''), d.canal_original); });
+    onProgress?.(`Buscando canal dos CT-es (base): ${Math.min(i + LOTE, unicas.length).toLocaleString('pt-BR')}/${unicas.length.toLocaleString('pt-BR')}`);
+  }
+  // 2) fallback: canal do tracking para chaves ainda sem sub-canal
+  const semCanal = unicas.filter((c) => !mapa.get(c));
+  for (let i = 0; i < semCanal.length; i += LOTE) {
+    const { data, error } = await client.from('tracking_rows').select('chave_cte,canal').in('chave_cte', semCanal.slice(i, i + LOTE));
+    if (error) break; // falha silenciosa no fallback
+    (data || []).forEach((d) => { if (d.canal && !mapa.has(String(d.chave_cte).replace(/\D/g, ''))) mapa.set(String(d.chave_cte).replace(/\D/g, ''), d.canal); });
+    onProgress?.(`Buscando canal dos CT-es (tracking): ${Math.min(i + LOTE, semCanal.length).toLocaleString('pt-BR')}/${semCanal.length.toLocaleString('pt-BR')}`);
   }
   return mapa;
 }
