@@ -62,7 +62,7 @@ const COLUNAS = {
   transportadora: /^(nome da transportadora|transportadora)$/, unidade: /^codigo da? unidade$/, cotacao: /^cotacao$/, rotaFrete: /^rota do frete$/,
   ibgeOrigem: /^(codigo )?ibge (de )?origem$/, ibgeDestino: /^((cod(igo)?|cd) )?ibge( (de )?destino| municipio)?$|^cod ibge$/, cidade: /^(cidade( de)? destino|municipio|cidade|localidade|nm cidade)$/,
   cidadeOrigem: /^(cidade (de )?origem|origem)$/, uf: /^(uf( de)? destino|uf|estado destino|estado|uf tarifa)$/, cepIni: /^(cep (inicial|de|inicio|ini)|cepi)$/, cepFim: /^(cep (final|ate|fim)|cepf)$/,
-  prazo: /^prazo|^prazo de entrega|dias uteis/, prazoDevol: /^prazo (devoluc|retorno|reversa)/, regiao: /^(regiao|praca|regiao igual aba tabela|regiao tarifaria|mesoregiao|mesorregiao|ds tarifa)/, faixa: /^(faixa( de)? peso( kg)?|tabela peso|faixa)$/,
+  prazo: /^prazo|^prazo de entrega|dias uteis/, prazoDevol: /^prazo (devoluc|retorno|reversa)/, prazoMax: /^prazo (max|maximo|limite|final|maxi)/, regiao: /^(regiao|praca|regiao igual aba tabela|regiao tarifaria|mesoregiao|mesorregiao|ds tarifa)/, faixa: /^(faixa( de)? peso( kg)?|tabela peso|faixa)$/,
   pesoMin: /^peso (minimo|min|inicial|de)$/, pesoMax: /^peso (limite|maximo|max|final|ate)$/, excesso: /^(excesso de peso|excedente)/, taxa: /^taxa aplicada/, percentual: /^frete percentual|^frete %$/,
   minimo: /^frete minimo|^minimo( r\$)?$/, frete: /^frete( kg| r\$| percentual| %|$)/, adValorem: /^ad valorem(?! minimo)/, regra: /^regra de calculo$/, composicao: /^composicao do frete$/,
   iniVig: /^(inicio da vigencia|dt inicio vigencia)$/, fimVig: /^(fim|termino) da vigencia$|^dt final vigencia$/, tda: /^tda/, trt: /^trt/, suframa: /^suframa/, gris: /^gris/, icms: /^incide icms$/, veiculo: /^(tipo de )?veiculo$/, destino: /^destino$/, pedagio: /^pedagio/, cubagem: /^cubagem/,
@@ -148,13 +148,23 @@ export const dadosDaAba = (aba) => dados(aba);
 const chave = (v) => norm(v);
 
 const pracaDe = (aba, l) => String(celula(l, col(aba, aba.papel === 'VERUM_ROTAS' ? 'cotacao' : (aba.cab.cols.regiao ? 'regiao' : 'cotacao'))) ?? '').trim().replace(/^-+$/, '');
+// Pior cenário para prazo: "2 a 4 dias" → 4; número → número (prazo ofertado ao cliente nunca pode ser menor que o real).
+const prazoVal = (v) => {
+  if (typeof v === 'number') return v;
+  const t = String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const faixa = t.match(/(\d+)\s*(?:a|ate|-|\/)\s*(\d+)/);
+  if (faixa) return Math.max(Number(faixa[1]), Number(faixa[2]));
+  return num(v);
+};
 function lerDestinos(aba) {
-  // Exclui colunas de prazo de devolução/retorno; se houver apenas devolução (caso raro), cai para ela.
+  // Exclui colunas de devolução/retorno; prefere coluna prazoMax quando explicitamente nomeada.
   const jDevol = new Set(aba.cab.cols.prazoDevol || []);
-  const jPrazo = (aba.cab.cols.prazo || []).find((j) => !jDevol.has(j)) ?? col(aba, 'prazoDevol');
+  const prazoMaxSet = new Set(aba.cab.cols.prazoMax || []);
+  const entregaCols = (aba.cab.cols.prazo || []).filter((j) => !jDevol.has(j));
+  const jPrazo = entregaCols.find((j) => prazoMaxSet.has(j)) ?? entregaCols[0] ?? col(aba, 'prazoDevol');
   return dados(aba).map(({ l, n }) => ({
     n, ibge: String(celula(l, col(aba, 'ibgeDestino')) ?? '').replace(/\D/g, ''), uf: String(celula(l, col(aba, 'uf')) ?? '').trim().toUpperCase(), cidade: String(celula(l, col(aba, 'cidade')) ?? '').trim(),
-    praca: pracaDe(aba, l), cep: String(celula(l, col(aba, 'cepIni')) ?? '').trim(), cepFim: String(celula(l, col(aba, 'cepFim')) ?? '').trim(), prazo: celula(l, jPrazo),
+    praca: pracaDe(aba, l), cep: String(celula(l, col(aba, 'cepIni')) ?? '').trim(), cepFim: String(celula(l, col(aba, 'cepFim')) ?? '').trim(), prazo: prazoVal(celula(l, jPrazo)),
   })).filter((d) => /\d{6,7}/.test(d.ibge) || d.cidade.length > 1);
 }
 
@@ -451,6 +461,11 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '' }) {
   const abasComDevol = uteis.filter((a) => ['ATENDIMENTO', 'VERUM_ROTAS'].includes(a.papel) && a.cab?.cols?.prazoDevol?.length && (a.cab?.cols?.prazo?.length || 0) > 1);
   if (abasComDevol.length) {
     prob(false, 'A tabela tem prazo de entrega e prazo de devolução por linha (ex.: 14 e 29 dias). Usando o prazo de entrega; o de devolução foi ignorado na montagem das rotas.');
+  }
+  // Tabelas com coluna de prazo máximo explícita: avisa que o pior cenário foi usado (padrão para prazo ofertado ao cliente).
+  const abasComPrazoMax = uteis.filter((a) => ['ATENDIMENTO', 'VERUM_ROTAS'].includes(a.papel) && a.cab?.cols?.prazoMax?.length);
+  if (abasComPrazoMax.length) {
+    prob(false, 'A tabela tem coluna de prazo máximo. Usando o prazo máximo como prazo de entrega (pior cenário para o cliente).');
   }
   const cd = conferirDestinos(todosDestinos);
   if (cd.ibgeRuim.length) prob(true, `${umOuMais(cd.ibgeRuim.length, 'código IBGE inválido', 'códigos IBGE inválidos')}: ${listar(cd.ibgeRuim, 5)}.`);
