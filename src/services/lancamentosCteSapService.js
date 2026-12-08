@@ -142,6 +142,21 @@ export async function carregarTrackingCompetencia(competencia, onProgress) {
   return todos;
 }
 
+// Das chaves informadas, busca canal_original atual na base. Map(chave -> canal_original).
+export async function buscarCanalOriginalNaBase(chaves = [], onProgress) {
+  const client = getSupabaseClient();
+  const unicas = [...new Set(chaves.map((c) => String(c || '').replace(/\D/g, '')).filter((c) => c.length === 44))];
+  const mapa = new Map();
+  const LOTE = 150;
+  for (let i = 0; i < unicas.length; i += LOTE) {
+    const { data, error } = await client.from('realizado_local_ctes').select('chave_cte,canal_original').in('chave_cte', unicas.slice(i, i + LOTE));
+    if (error) throw new Error(`Erro ao buscar canal_original: ${error.message}`);
+    (data || []).forEach((d) => mapa.set(String(d.chave_cte).replace(/\D/g, ''), d.canal_original || ''));
+    onProgress?.(`Buscando canal dos CT-es: ${Math.min(i + LOTE, unicas.length).toLocaleString('pt-BR')}/${unicas.length.toLocaleString('pt-BR')}`);
+  }
+  return mapa;
+}
+
 // Das chaves informadas, quais CT-es existem na base (qualquer mes). Map(chave -> valor_cte).
 export async function buscarCtesNaBase(chaves = [], onProgress) {
   const client = getSupabaseClient();

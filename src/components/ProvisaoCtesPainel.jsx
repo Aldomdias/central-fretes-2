@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { exportarExcelMultiAbas } from '../utils/exportarExcelFormatado';
 import {
-  buscarCtesNaBase, carregarCtesCompetencia, carregarLancamentosPorCnpj, carregarSnapshotProvisao,
+  buscarCanalOriginalNaBase, buscarCtesNaBase, carregarCtesCompetencia, carregarLancamentosPorCnpj, carregarSnapshotProvisao,
   carregarTrackingCompetencia, excluirSnapshotProvisao, listarSnapshotsProvisao, salvarSnapshotProvisao,
 } from '../services/lancamentosCteSapService';
 import { carregarParametrosRemotos, salvarPendentesEscrituracao } from '../services/robosParametrosService';
@@ -543,6 +543,7 @@ export default function ProvisaoCtesPainel() {
   };
 
   // Salva nova provisão a partir de um snapshot já aberto (reclassifica canais sem recarregar da base).
+  // Busca canal_original atual para os CT-es do snapshot — sem trazer CT-es novos da base.
   const salvarReclassificada = async () => {
     if (!itens || !snapshot) return;
     const origem = `${competenciaBr(snapshot.competencia)} — ${snapshot.descricao || dataHoraBr(snapshot.criado_em)}`;
@@ -551,8 +552,17 @@ export default function ProvisaoCtesPainel() {
     setErro(''); setAviso('');
     try {
       const provisao = itens.filter((c) => c.provisao);
+      // Busca canal_original atual na base só para as chaves já no snapshot.
+      const chaves = provisao.map((c) => c.chave_cte).filter(Boolean);
+      const canalMap = chaves.length > 0 ? await buscarCanalOriginalNaBase(chaves, setProgresso) : new Map();
+      // Aplica canal_original buscado sobre os itens do snapshot.
+      const provisaoEnriquecida = provisao.map((c) => {
+        const chave = String(c.chave_cte || '').replace(/\D/g, '');
+        const canalAtual = canalMap.get(chave);
+        return canalAtual !== undefined ? { ...c, canal_original: canalAtual } : c;
+      });
       const linhas = [
-        ...provisao.map((c) => ({ tipo: 'CTE', dados: pegar(c, CAMPOS_CTE) })),
+        ...provisaoEnriquecida.map((c) => ({ tipo: 'CTE', dados: pegar(c, CAMPOS_CTE) })),
         ...nfsPendentesCarregadas.map((n) => ({ tipo: n.situacao === 'SEM_CTE' ? 'NF_SEM_CTE' : 'CTE_FORA_BASE', dados: pegar(n, CAMPOS_NF) })),
         ...nfsNfseCarregadas.map((n) => ({ tipo: 'NFSE', dados: pegar(n, CAMPOS_NF) })),
       ];
@@ -561,11 +571,11 @@ export default function ProvisaoCtesPainel() {
       await salvarSnapshotProvisao({
         competencia: snapshot.competencia,
         descricao: descricao.trim() || null,
-        resumo: { ...resumoSalvar, porTransportadora: resumirProvisao(provisao).porTransportadora },
+        resumo: { ...resumoSalvar, porTransportadora: resumirProvisao(provisaoEnriquecida).porTransportadora },
         tracking_resumo: resumoTrackingCarregado || snapshot.tracking_resumo || null,
         centros_custo: snapshot.centros_custo || centros,
-        qtd_provisao: resumoSalvar.total?.provisao?.qtd ?? provisao.length,
-        valor_provisao: r2(resumoSalvar.total?.provisao?.valor ?? provisao.reduce((s, c) => s + Number(c.valor_cte || 0), 0)),
+        qtd_provisao: resumoSalvar.total?.provisao?.qtd ?? provisaoEnriquecida.length,
+        valor_provisao: r2(resumoSalvar.total?.provisao?.valor ?? provisaoEnriquecida.reduce((s, c) => s + Number(c.valor_cte || 0), 0)),
         qtd_nf_sem_cte: resumoTrackingCarregado?.total.pendente.qtd || snapshot.qtd_nf_sem_cte || 0,
         valor_estimado_nf_sem_cte: r2(resumoTrackingCarregado?.total.pendente.estimado || snapshot.valor_estimado_nf_sem_cte || 0),
         criado_por: sessao.usuario?.email || sessao.email || sessao.nome || null,
