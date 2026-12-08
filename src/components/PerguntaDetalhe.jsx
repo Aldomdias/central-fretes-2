@@ -60,6 +60,38 @@ function proximaPassagem() {
   return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }
 
+const COR_IA = {
+  ADA: '#7c3aed',
+  OPENAI: '#059669',
+  CLAUDE: '#d97706',
+  KIMI: '#2563eb',
+  HUMANO: '#2f855a',
+};
+
+function corIa(nome) {
+  if (!nome) return 'var(--brand)';
+  const n = String(nome).toUpperCase();
+  if (n.includes('ADA')) return COR_IA.ADA;
+  if (n.includes('OPENAI')) return COR_IA.OPENAI;
+  if (n.includes('CLAUDE')) return COR_IA.CLAUDE;
+  if (n.includes('KIMI')) return COR_IA.KIMI;
+  return 'var(--brand)';
+}
+
+function labelIaBadge(nome) {
+  if (!nome) return 'IA';
+  const n = String(nome).toUpperCase();
+  if (n.includes('ADA')) return 'ADA';
+  if (n.includes('OPENAI')) return 'OpenAI';
+  if (n.includes('CLAUDE')) return 'Claude';
+  if (n.includes('KIMI')) return 'Kimi';
+  return nome.replace(/^IA\s*\(/, '').replace(/\)$/, '');
+}
+
+const CHIP = (cor, label) => (
+  <span style={{ display: 'inline-flex', alignItems: 'center', padding: '1px 7px', borderRadius: 999, background: cor, color: '#fff', fontWeight: 700, fontSize: 10, lineHeight: '16px', flexShrink: 0 }}>{label}</span>
+);
+
 export const estilos = {
   selo: (cor) => ({ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, color: '#fff', background: cor }),
   bolha: (autor) => ({
@@ -198,21 +230,67 @@ export function DetalhePergunta({ pergunta, sessao, equipe, onAtualizada, chat =
         </span>
       </div>
 
-      <div style={{ display: 'grid', gap: 8 }} {...(chat ? { role: 'log', 'aria-label': 'Conversa com a ADA' } : {})}>
-        {mensagens.map((m, i) => (
-          // eslint-disable-next-line react/no-array-index-key
-          <div key={i} className={chat ? `ada-chat-msg ada-chat-msg-${m.autor}` : undefined}>
-            <div style={estilos.meta}>
-              {m.autor === 'ia' ? (m.nome || 'IA') : m.autor === 'humano' ? `Equipe · ${m.nome || ''}` : (m.nome || 'Usuário')} · {dataHora(m.em)}
+      <div style={{ display: 'grid', gap: 10 }} {...(chat ? { role: 'log', 'aria-label': 'Conversa com a ADA' } : {})}>
+        {mensagens.map((m, i) => {
+          const eIa = m.autor === 'ia';
+          const eHumano = m.autor === 'humano';
+          const eUsuario = !eIa && !eHumano;
+          const ultimaIa = eIa && mensagens.slice(i + 1).every((x) => x.autor !== 'ia');
+          const corBordo = eIa ? corIa(m.nome) : eHumano ? COR_IA.HUMANO : undefined;
+
+          if (chat) {
+            return (
+              // eslint-disable-next-line react/no-array-index-key
+              <div key={i} className={`ada-chat-msg ada-chat-msg-${m.autor}`}>
+                <div style={estilos.meta}>
+                  {m.autor === 'ia' ? (m.nome || 'IA') : m.autor === 'humano' ? `Equipe · ${m.nome || ''}` : (m.nome || 'Usuário')} · {dataHora(m.em)}
+                </div>
+                <div style={m.tipo === 'andamento' ? { ...estilos.bolha(m.autor), borderLeft: '4px solid #6b46c1' } : estilos.bolha(m.autor)}>
+                  {m.tipo === 'andamento' && <strong style={{ color: '#6b46c1' }}>⏳ Em andamento · </strong>}
+                  {m.texto}
+                  <ListaAnexos anexos={m.anexos} />
+                  <CorrecaoMensagem pergunta={pergunta} mensagem={m} indice={i} sessao={sessao} ocupado={ocupado} executar={executar} />
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            // eslint-disable-next-line react/no-array-index-key
+            <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: eUsuario ? 'flex-end' : 'flex-start', gap: 3 }}>
+              {/* cabeçalho da mensagem */}
+              <div style={{ display: 'flex', gap: 5, alignItems: 'center', fontSize: 11, color: 'var(--muted)' }}>
+                {eIa && CHIP(corBordo, labelIaBadge(m.nome))}
+                {eHumano && CHIP(COR_IA.HUMANO, 'Equipe')}
+                <span>{eIa ? '' : (m.nome || (eHumano ? '' : 'Usuário'))}{eHumano ? (m.nome ? ` ${m.nome}` : '') : ''}</span>
+                <span>·</span>
+                <span>{dataHora(m.em)}</span>
+                {ultimaIa && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, padding: '1px 7px', borderRadius: 999, background: '#d97706', color: '#fff', fontWeight: 700, fontSize: 10, lineHeight: '16px' }}>
+                    ✓ Resposta atual
+                  </span>
+                )}
+              </div>
+              {/* bolha */}
+              <div style={{
+                maxWidth: '88%',
+                padding: '10px 14px',
+                borderRadius: eUsuario ? '12px 12px 0 12px' : '0 12px 12px 12px',
+                whiteSpace: 'pre-wrap',
+                lineHeight: 1.5,
+                fontSize: 13,
+                background: eUsuario ? 'var(--panel-soft)' : 'var(--panel)',
+                border: ultimaIa ? `2px solid ${corBordo}` : '1px solid var(--border)',
+                borderLeft: !eUsuario && corBordo ? `4px solid ${corBordo}` : undefined,
+              }}>
+                {m.tipo === 'andamento' && <strong style={{ color: '#6b46c1' }}>⏳ Em andamento · </strong>}
+                {m.texto}
+                <ListaAnexos anexos={m.anexos} />
+                <CorrecaoMensagem pergunta={pergunta} mensagem={m} indice={i} sessao={sessao} ocupado={ocupado} executar={executar} />
+              </div>
             </div>
-            <div style={m.tipo === 'andamento' ? { ...estilos.bolha(m.autor), borderLeft: '4px solid #6b46c1' } : estilos.bolha(m.autor)}>
-              {m.tipo === 'andamento' && <strong style={{ color: '#6b46c1' }}>⏳ Em andamento · </strong>}
-              {m.texto}
-              <ListaAnexos anexos={m.anexos} />
-              <CorrecaoMensagem pergunta={pergunta} mensagem={m} indice={i} sessao={sessao} ocupado={ocupado} executar={executar} />
-            </div>
-          </div>
-        ))}
+          );
+        })}
         {['PENDENTE', 'EM_ANALISE'].includes(pergunta.status) && (
           <div style={{ fontSize: 12, color: 'var(--muted)' }}>
             {pergunta.status === 'EM_ANALISE' ? 'A IA está trabalhando nesta solicitação.' : (pergunta.atendente === 'ADA' ? 'Na fila da ADA: responde em poucos minutos com o worker ligado.' : `Na fila da IA — próxima passagem por volta de ${proximaPassagem()}.`)}
