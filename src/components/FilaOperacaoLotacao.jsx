@@ -312,7 +312,7 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
                   <td>{l.abertoPor || '-'}{l.copias > 1 && <small style={{ display: 'block' }}>{l.copias} pedidos iguais</small>}</td>
                   <td style={{ fontSize: 11 }}><strong style={{ fontSize: 13 }}>{l.numeroCte || '-'}</strong>{l.chaveCte && <div>{l.chaveCte}</div>}{l.fatura && <div>Fatura {l.fatura}</div>}</td>
                   <td style={{ whiteSpace: 'nowrap' }}>{data(dadosCte.get(l.chaveCte)?.dataEmissao)}</td>
-                  <td style={{ fontSize: 12 }}>{(() => { const chNf = dadosCte.get(l.chaveCte)?.chaveNfe || (l.fonte === 'AUTORIZACAO' ? l.bruto?.chave_nfe : ''); const num = nfNumero(chNf); return num ? <span title={chNf}><strong style={{ color: '#b91c1c' }}>{num}</strong></span> : '-'; })()}</td>
+                  <td style={{ fontSize: 11 }}>{(() => { const chNf = dadosCte.get(l.chaveCte)?.chaveNfe || (l.fonte === 'AUTORIZACAO' ? l.bruto?.chave_nfe : ''); const num = nfNumero(chNf); return chNf ? <><strong style={{ color: '#b91c1c', fontSize: 13 }}>{num || '-'}</strong><div>{chNf}</div></> : '-'; })()}</td>
                   <td>{l.transportadora || '-'}</td>
                   <td>{l.origem || '-'} → {l.destino || '-'}</td>
                   <td>{dinheiro(l.valorCte)}</td>
