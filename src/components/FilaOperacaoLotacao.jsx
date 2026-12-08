@@ -11,9 +11,15 @@ import {
 } from '../services/lotacaoFilaOperacaoService';
 import { decidirAutorizacao, fonteAutorizacao, listarAutorizacoes } from '../services/transporteAutorizacoesService';
 import { isStatusAguardandoOperacao } from '../services/lotacaoPendenciaFlow';
+import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 
 const dinheiro = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const data = (v) => (v ? new Date(v).toLocaleDateString('pt-BR') : '-');
+const soDigitos = (v) => String(v || '').replace(/\D/g, '');
+function nfNumero(chave) {
+  const d = soDigitos(chave);
+  return d.length === 44 ? String(Number(d.slice(25, 34))) : '';
+}
 const diasDesde = (v) => (v ? Math.max(0, Math.floor((Date.now() - new Date(v).getTime()) / 86400000)) : 0);
 const numeroDaChave = (chave) => {
   const d = String(chave || '').replace(/\D/g, '');
@@ -87,6 +93,7 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
   const [viagens, setViagens] = useState({});
   const [marcados, setMarcados] = useState([]);
   const [justificativaMassa, setJustificativaMassa] = useState('');
+  const [dadosCte, setDadosCte] = useState(new Map());
 
   const campo = (id, k, padrao = '') => form[id]?.[k] ?? padrao;
   const editar = (id, k, v) => setForm((p) => ({ ...p, [id]: { ...p[id], [k]: v } }));
@@ -114,6 +121,23 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
       ].sort((a, b) => new Date(a.abertoEm || 0) - new Date(b.abertoEm || 0));
       setLinhas(lista);
       setMarcados((prev) => prev.filter((k) => lista.some((l) => l.chaveLinha === k)));
+      // Busca data de emissão e chave NF da base para exibir na fila.
+      if (isSupabaseConfigured()) {
+        const chaves = [...new Set(lista.map((l) => l.chaveCte).filter(Boolean))];
+        if (chaves.length) {
+          const client = getSupabaseClient();
+          const mapa = new Map();
+          try {
+            for (let i = 0; i < chaves.length; i += 100) {
+              const { data: rows } = await client.from('realizado_local_ctes').select('chave_cte,data_emissao,chave_nfe').in('chave_cte', chaves.slice(i, i + 100));
+              (rows || []).forEach((row) => mapa.set(row.chave_cte, { dataEmissao: row.data_emissao, chaveNfe: row.chave_nfe }));
+            }
+          } catch (e) {
+            console.warn('[FilaOperacaoLotacao] dados adicionais CT-e indisponiveis.', e?.message || e);
+          }
+          setDadosCte(mapa);
+        }
+      }
     } catch (error) {
       setErro(error.message || String(error));
     } finally {
@@ -270,7 +294,7 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
           <thead>
             <tr>
               <th><input type="checkbox" checked={todosMarcados} onChange={alternarTodos} title="Marcar todos os excedentes visiveis" /></th>
-              <th>Tipo</th><th>Aguardando</th><th>Solicitante</th><th>CT-e / Fatura</th><th>Transportadora</th><th>Origem → Destino</th>
+              <th>Tipo</th><th>Aguardando</th><th>Solicitante</th><th>CT-e / Fatura</th><th>Emissão</th><th>NF</th><th>Transportadora</th><th>Origem → Destino</th>
               <th>Valor CT-e</th><th>Viagem (DIST)</th><th>Valor viagem / saldo</th><th>Excedente</th><th>Pedido da auditoria</th>
               <th>Decisao</th><th>Justificativa *</th><th />
             </tr>
@@ -287,6 +311,8 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
                   <td style={{ whiteSpace: 'nowrap' }}><strong style={{ color: diasDesde(l.abertoEm) > 1 ? '#9b1111' : undefined }}>{diasDesde(l.abertoEm)} dia(s)</strong><small style={{ display: 'block' }}>{data(l.abertoEm)}</small></td>
                   <td>{l.abertoPor || '-'}{l.copias > 1 && <small style={{ display: 'block' }}>{l.copias} pedidos iguais</small>}</td>
                   <td style={{ fontSize: 11 }}><strong style={{ fontSize: 13 }}>{l.numeroCte || '-'}</strong>{l.chaveCte && <div>{l.chaveCte}</div>}{l.fatura && <div>Fatura {l.fatura}</div>}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{data(dadosCte.get(l.chaveCte)?.dataEmissao)}</td>
+                  <td style={{ fontSize: 12 }}>{(() => { const chNf = dadosCte.get(l.chaveCte)?.chaveNfe || (l.fonte === 'AUTORIZACAO' ? l.bruto?.chave_nfe : ''); const num = nfNumero(chNf); return num ? <span title={chNf}><strong style={{ color: '#b91c1c' }}>{num}</strong></span> : '-'; })()}</td>
                   <td>{l.transportadora || '-'}</td>
                   <td>{l.origem || '-'} → {l.destino || '-'}</td>
                   <td>{dinheiro(l.valorCte)}</td>
@@ -331,7 +357,7 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
                 </tr>
               );
             })}
-            {!filtradas.length && <tr><td colSpan={15}>{carregando ? 'Carregando...' : linhas.length ? 'Nada com esses filtros.' : 'Nada aguardando a Operacao.'}</td></tr>}
+            {!filtradas.length && <tr><td colSpan={17}>{carregando ? 'Carregando...' : linhas.length ? 'Nada com esses filtros.' : 'Nada aguardando a Operacao.'}</td></tr>}
           </tbody>
         </table>
       </div>
