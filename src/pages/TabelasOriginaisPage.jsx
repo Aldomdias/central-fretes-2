@@ -14,6 +14,11 @@ function canaisOrigem(origem = {}) {
   return raw.split('+').map((c) => c.trim().toUpperCase()).filter(Boolean);
 }
 
+function normalizarOrigem(str) {
+  if (!str) return '';
+  return str.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+}
+
 function CardResumo({ label, valor, cor }) {
   return (
     <div style={{ padding: '12px 20px', background: '#fff', border: '1px solid var(--border)', borderRadius: 8, minWidth: 120 }}>
@@ -246,17 +251,19 @@ function DrilldownOrigem({ todasTabelas, origemCanalMap, onRemover, onVerificarC
   const origemList = useMemo(() => {
     const map = {};
     todasTabelas.forEach((t) => {
-      const o = t.origem || '';
-      if (!map[o]) map[o] = { origem: o, transps: new Set(), total: 0 };
-      map[o].transps.add(t.transportadora_id);
-      map[o].total++;
+      const raw = t.origem || '';
+      const key = normalizarOrigem(raw);
+      if (!map[key]) map[key] = { origem: raw, key, transps: new Set(), total: 0 };
+      map[key].transps.add(t.transportadora_id);
+      map[key].total++;
     });
     return Object.values(map).sort((a, b) => (a.origem || '').localeCompare(b.origem || '', 'pt-BR'));
   }, [todasTabelas]);
 
   const transpsOrigem = useMemo(() => {
     if (origemSel === null) return [];
-    const arqs = todasTabelas.filter((t) => t.origem === origemSel);
+    const keyBusca = normalizarOrigem(origemSel);
+    const arqs = todasTabelas.filter((t) => normalizarOrigem(t.origem) === keyBusca);
     const map = {};
     arqs.forEach((t) => {
       if (!map[t.transportadora_id]) map[t.transportadora_id] = { id: t.transportadora_id, nome: t.transportadora_nome, canais: origemCanalMap[t.transportadora_id]?.[origemSel] || [], total: 0 };
@@ -267,7 +274,8 @@ function DrilldownOrigem({ todasTabelas, origemCanalMap, onRemover, onVerificarC
 
   const arquivosFinal = useMemo(() => {
     if (origemSel === null || !transpSel) return [];
-    return todasTabelas.filter((t) => t.origem === origemSel && t.transportadora_id === transpSel.id);
+    const keyBusca = normalizarOrigem(origemSel);
+    return todasTabelas.filter((t) => normalizarOrigem(t.origem) === keyBusca && t.transportadora_id === transpSel.id);
   }, [origemSel, transpSel, todasTabelas]);
 
   if (origemSel !== null && transpSel) {
@@ -572,6 +580,26 @@ export default function TabelasOriginaisPage({ transportadoras = [], sessao }) {
         </div>
       )}
 
+      {/* Campo de busca global */}
+      <div style={{ marginBottom: 12 }}>
+        <input
+          type="text"
+          value={busca}
+          onChange={(e) => setBusca(e.target.value)}
+          placeholder="Buscar transportadora, origem ou arquivo…"
+          style={{ width: '100%', maxWidth: 480, fontSize: 13, padding: '6px 12px', border: '1px solid var(--border)', borderRadius: 6 }}
+        />
+        {busca.trim() && (
+          <span style={{ marginLeft: 10, fontSize: 12, color: 'var(--muted)' }}>
+            {filtradas.length} resultado(s)
+            <button type="button" onClick={() => setBusca('')}
+              style={{ marginLeft: 8, background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: 12, padding: 0 }}>
+              Limpar
+            </button>
+          </span>
+        )}
+      </div>
+
       {/* Abas de visão */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 16, alignItems: 'center' }}>
         <button type="button" className={view === 'por-transportadora' ? 'tab-btn active' : 'tab-btn'} onClick={() => setView('por-transportadora')}>
@@ -583,21 +611,16 @@ export default function TabelasOriginaisPage({ transportadoras = [], sessao }) {
         <button type="button" className={view === 'lista' ? 'tab-btn active' : 'tab-btn'} onClick={() => setView('lista')}>
           Lista completa
         </button>
-        {view === 'lista' && (
-          <input type="text" value={busca} onChange={(e) => setBusca(e.target.value)}
-            placeholder="Buscar transportadora, origem ou arquivo…"
-            style={{ marginLeft: 8, flex: 1, maxWidth: 400, fontSize: 13, padding: '5px 10px', border: '1px solid var(--border)', borderRadius: 6 }} />
-        )}
       </div>
 
       {carregando && !todasTabelas && <div style={{ color: 'var(--muted)', fontSize: 13 }}>Carregando…</div>}
 
       {todasTabelas !== null && view === 'por-transportadora' && (
-        <DrilldownTransp key={canalFiltro} todasTabelas={tabelasFiltradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} onVerificarComAda={verificarComAda} />
+        <DrilldownTransp key={canalFiltro} todasTabelas={filtradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} onVerificarComAda={verificarComAda} />
       )}
 
       {todasTabelas !== null && view === 'por-origem' && (
-        <DrilldownOrigem key={canalFiltro} todasTabelas={tabelasFiltradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} onVerificarComAda={verificarComAda} />
+        <DrilldownOrigem key={canalFiltro} todasTabelas={filtradas} origemCanalMap={origemCanalMap} onRemover={removerEAtualizar} onVerificarComAda={verificarComAda} />
       )}
 
       {todasTabelas !== null && view === 'lista' && (
