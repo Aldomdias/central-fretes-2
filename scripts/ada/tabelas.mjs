@@ -156,16 +156,25 @@ const prazoVal = (v) => {
   if (faixa) return Math.max(Number(faixa[1]), Number(faixa[2]));
   return num(v);
 };
-function lerDestinos(aba) {
+function lerDestinos(aba, resolverIbge, _ibgeResolvidos) {
   // Exclui colunas de devolução/retorno; prefere coluna prazoMax quando explicitamente nomeada.
   const jDevol = new Set(aba.cab.cols.prazoDevol || []);
   const prazoMaxSet = new Set(aba.cab.cols.prazoMax || []);
   const entregaCols = (aba.cab.cols.prazo || []).filter((j) => !jDevol.has(j));
   const jPrazo = entregaCols.find((j) => prazoMaxSet.has(j)) ?? entregaCols[0] ?? col(aba, 'prazoDevol');
-  return dados(aba).map(({ l, n }) => ({
-    n, ibge: String(celula(l, col(aba, 'ibgeDestino')) ?? '').replace(/\D/g, ''), uf: String(celula(l, col(aba, 'uf')) ?? '').trim().toUpperCase(), cidade: String(celula(l, col(aba, 'cidade')) ?? '').trim(),
-    praca: pracaDe(aba, l), cep: String(celula(l, col(aba, 'cepIni')) ?? '').trim(), cepFim: String(celula(l, col(aba, 'cepFim')) ?? '').trim(), prazo: prazoVal(celula(l, jPrazo)),
-  })).filter((d) => /\d{6,7}/.test(d.ibge) || d.cidade.length > 1);
+  return dados(aba).map(({ l, n }) => {
+    let ibge = String(celula(l, col(aba, 'ibgeDestino')) ?? '').replace(/\D/g, '');
+    const uf = String(celula(l, col(aba, 'uf')) ?? '').trim().toUpperCase();
+    const cidade = String(celula(l, col(aba, 'cidade')) ?? '').trim();
+    if (!ibge && resolverIbge && cidade && uf) {
+      const resolvido = resolverIbge(cidade, uf);
+      if (resolvido) { ibge = resolvido; if (_ibgeResolvidos) _ibgeResolvidos.n++; }
+    }
+    return {
+      n, ibge, uf, cidade,
+      praca: pracaDe(aba, l), cep: String(celula(l, col(aba, 'cepIni')) ?? '').trim(), cepFim: String(celula(l, col(aba, 'cepFim')) ?? '').trim(), prazo: prazoVal(celula(l, jPrazo)),
+    };
+  }).filter((d) => /\d{6,7}/.test(d.ibge) || d.cidade.length > 1);
 }
 
 // Limite 0 no Verum = faixa aberta.
@@ -333,7 +342,7 @@ function formatoGeral(abas) {
 const CONHECIDOS = ['F1', 'F3', 'F4', 'F6'];
 
 // Triagem completa. arquivos: [{ nome, bytes }]
-export function triarTabela({ arquivos = [], texto = '', referencia = '' }) {
+export function triarTabela({ arquivos = [], texto = '', referencia = '', resolverIbge = null }) {
   const { abas, recusados } = lerAbas(arquivos);
   const pedido = lerPedido(texto, referencia);
   // Aba oculta costuma ser sobra de modelo: so vale se nao houver preco visivel.
@@ -342,10 +351,11 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '' }) {
   const temVisivel = abas.some((a) => usavel(a) && !a.oculta && lerSePreco(a).length);
   const uteis = abas.filter((a) => usavel(a) && !(temVisivel && a.oculta));
   const [codigo, formato] = formatoGeral(uteis);
-  const destinos = uteis.filter((a) => ['VERUM_ROTAS', 'ATENDIMENTO'].includes(a.papel)).flatMap((a) => lerDestinos(a));
+  const ibgeResolvidos = { n: 0 };
+  const destinos = uteis.filter((a) => ['VERUM_ROTAS', 'ATENDIMENTO'].includes(a.papel)).flatMap((a) => lerDestinos(a, resolverIbge, ibgeResolvidos));
   const matrizesComCidade = uteis.filter((a) => a.papel === 'MATRIZ_FAIXAS' && (a.cab.cols.ibgeDestino || a.cab.cols.cidade));
   const precos = uteis.filter((a) => DE_PRECO.includes(a.papel)).flatMap(lerSePreco);
-  const todosDestinos = [...destinos, ...matrizesComCidade.flatMap((a) => lerDestinos(a))];
+  const todosDestinos = [...destinos, ...matrizesComCidade.flatMap((a) => lerDestinos(a, resolverIbge, ibgeResolvidos))];
 
   // Dados gerais: o que a pessoa disse vale mais; depois o arquivo. Guarda a fonte.
   const fichas = uteis.filter((a) => a.papel === 'FICHA' || a.papel === 'DESCONHECIDA' || a.papel === 'MATRIZ_FAIXAS');
@@ -467,6 +477,9 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '' }) {
   if (abasComPrazoMax.length) {
     prob(false, 'A tabela tem coluna de prazo máximo. Usando o prazo máximo como prazo de entrega (pior cenário para o cliente).');
   }
+  if (ibgeResolvidos.n) {
+    prob(false, `${ibgeResolvidos.n} código(s) IBGE não estavam na planilha e foram resolvidos automaticamente pela base de municípios.`);
+  }
   const cd = conferirDestinos(todosDestinos);
   if (cd.ibgeRuim.length) prob(true, `${umOuMais(cd.ibgeRuim.length, 'código IBGE inválido', 'códigos IBGE inválidos')}: ${listar(cd.ibgeRuim, 5)}.`);
   if (cd.ufErrada.length) prob(true, `${umOuMais(cd.ufErrada.length, 'cidade com IBGE de outra UF', 'cidades com IBGE de outra UF')} (homônimo?): ${listar(cd.ufErrada, 4)}.`);
@@ -540,8 +553,8 @@ function montarResultado(x) {
 }
 
 // Resposta no formato do worker.
-export function respostaTriagem(arquivos, { texto, referencia }) {
-  const t = triarTabela({ arquivos, texto, referencia });
+export function respostaTriagem(arquivos, { texto, referencia, resolverIbge = null }) {
+  const t = triarTabela({ arquivos, texto, referencia, resolverIbge });
   return {
     texto: t.texto, status: 'AGUARDANDO_HUMANO', tokens: 0, triagem: t, arquivos: [],
     avaliacao: { tipo: 'TAREFA', prioridade: 'MEDIA', precisa_humano: true, resumo: `Triagem de tabela: ${t.formato}; ${t.travas.length} pergunta(s), ${t.problemas.filter((p) => p.grave).length} problema(s)`, acao_sugerida: t.travas.length ? 'Responder as perguntas da triagem.' : 'Passar para o Claude gerar a tabela ou importar no MD.' },

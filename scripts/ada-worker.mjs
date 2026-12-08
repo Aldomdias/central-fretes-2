@@ -20,8 +20,11 @@ import { fileURLToPath } from 'node:url';
 import { agoraIso, amostraAnexos, anexosDoPedido, avisarAndamento, chamarModelo, conversaDe, finalizar, formatarTabela, subirArquivos } from '../api/_iaAgente.mjs';
 import { responderAda, validarUrlLocal } from './ada/nucleo.mjs';
 import { respostaTriagem } from './ada/tabelas.mjs';
+import { carregarBaseIbge } from './ada/ibge.mjs';
 import { montarTabelaAmd } from './ada/tabelasAmd.mjs';
 import { cadastrarTabelaDireto, podeCadastrarDireto, pediuCadastroDireto } from './ada/cadastro.mjs';
+
+let ibgeResolve = null;
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = process.env.ADA_DIR || path.join(process.env.USERPROFILE || process.env.HOME || '.', 'amd-ada');
@@ -104,7 +107,7 @@ export async function atenderPergunta(db, p, ia, { responder = responderAda, cha
     if (process.env.ADA_FORMATAR_TABELA !== '1') {
       // Triagem em codigo, sem o modelo: reconhece, confere e pede o que falta.
       const texto = mensagens.filter((m) => m.autor === 'usuario').map((m) => m.texto).join('\n');
-      const r = respostaTriagem(await anexosDe(db, p), { texto, referencia: p.referencia || '' });
+      const r = respostaTriagem(await anexosDe(db, p), { texto, referencia: p.referencia || '', resolverIbge: ibgeResolve });
       const tabela = await montar(db, r.triagem);
       if (tabela) {
         r.texto = `${r.texto}\n\n${tabela.texto}`;
@@ -230,6 +233,8 @@ async function rodar() {
   const db = conectar();
   const log = (t) => console.log(`${new Date().toISOString()} ${t}`);
   log('worker iniciado');
+  ibgeResolve = await carregarBaseIbge(db).catch(() => null);
+  if (ibgeResolve) log('base IBGE carregada');
   for (;;) {
     try { await rodada(db, configAda(), { log }); } catch (e) { log(`erro na rodada: ${e.message}`); } // eslint-disable-line no-await-in-loop
     await dormir(INTERVALO_MS); // eslint-disable-line no-await-in-loop
