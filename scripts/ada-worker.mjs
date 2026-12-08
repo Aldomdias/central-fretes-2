@@ -70,6 +70,34 @@ export function configAda() {
   };
 }
 
+// Fallback: OpenAI entra quando a ADA local nao tem evidencia suficiente.
+// Configurar OPENAI_API_KEY no .env para habilitar. ADA_OPENAI_MODELO para escolher o modelo (padrao: gpt-4o-mini).
+export function configOpenAI() {
+  const apiKey = lerEnv('OPENAI_API_KEY');
+  if (!apiKey) return null;
+  return {
+    atendente: 'ADA', nome: 'ADA+OpenAI', apiKey,
+    baseUrl: 'https://api.openai.com/v1',
+    model: lerEnv('ADA_OPENAI_MODELO') || 'gpt-4o-mini',
+    timeoutMs: 60000, maxPassos: 8, prazoMs: 55000, concorrenciaLotes: 1, loteLinhas: 8,
+    corpoExtra: { temperature: 0.1 },
+  };
+}
+
+// Fallback necessario quando o modelo local nao teve evidencia para uma resposta confiavel.
+const deveUsarFallback = (r) => r.meta?.caminho === 'agente' && !r.meta?.confiavel;
+
+async function registrarFallback(db, p, resumo, consultas) {
+  try {
+    await db.from('ada_aprendizados').insert({
+      ferramenta: 'leitura',
+      pergunta_resumo: String(p.pergunta || '').slice(0, 200),
+      resultado_resumo: String(resumo || '').slice(0, 200),
+      args_resumo: JSON.stringify((consultas || []).slice(0, 5).map((c) => ({ f: c.ferramenta, t: c.args?.tabela }))),
+    });
+  } catch { /* nao quebra */ }
+}
+
 export async function runtimeNoAr(ia, buscar = fetch) {
   try {
     const r = await buscar(`${ia.baseUrl}/models`, { headers: { Authorization: `Bearer ${ia.apiKey}` }, signal: AbortSignal.timeout(5000) });
@@ -138,7 +166,18 @@ export async function atenderPergunta(db, p, ia, { responder = responderAda, cha
     return 'tabela formatada';
   }
   const [solicitante, perguntasBase, anexos] = await Promise.all([solicitanteDe(db, p), baseDeConhecimento(db), amostraAnexos(db, p)]);
-  const r = await responder({ db, pergunta: p, ia, perguntasBase, solicitante, anexos, chamar });
+  let r = await responder({ db, pergunta: p, ia, perguntasBase, solicitante, anexos, chamar });
+  // Fallback: OpenAI complementa quando o modelo local nao teve evidencia suficiente.
+  if (deveUsarFallback(r)) {
+    const iaOpenAI = configOpenAI();
+    if (iaOpenAI) {
+      try {
+        const rFallback = await responder({ db, pergunta: p, ia: iaOpenAI, perguntasBase, solicitante, anexos, chamar });
+        await registrarFallback(db, p, rFallback.avaliacao?.resumo, rFallback.consultas);
+        r = { ...rFallback, texto: `${rFallback.texto}\n\n_⚡ OpenAI complementou (modelo local sem evidência suficiente)._`, meta: { ...rFallback.meta, fallback: 'openai' } };
+      } catch { /* OpenAI falhou: mantém resposta original da ADA */ }
+    }
+  }
   if (r.arquivos?.length) r.anexos = await subirArquivos(db, p, r.arquivos);
   await finalizar(db, p, ia, r, mensagens);
   return r.avaliacao?.resumo || 'respondida';
