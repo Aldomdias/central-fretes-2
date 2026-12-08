@@ -234,7 +234,7 @@ async function iniciar() {
     fs.writeFileSync(ARQ_CHAVE, chave, { mode: 0o600 });
     const log = fs.openSync(path.join(DIR, 'runtime.log'), 'w');
     // Chave por variavel (nao aparece na lista de processos); --offline impede qualquer download pelo runtime.
-    const filho = spawn(servidor, ['-m', modelo, '--host', '127.0.0.1', '--port', String(PORTA), '-c', process.env.ADA_CONTEXTO || '8192', '-np', '1', '-t', process.env.ADA_THREADS || '8', '-ngl', process.env.ADA_GPU_CAMADAS || '99', '--jinja', '--offline', '--cache-ram', '0', '--no-ui'],
+    const filho = spawn(servidor, ['-m', modelo, '--host', '127.0.0.1', '--port', String(PORTA), '-c', lerEnv('ADA_CONTEXTO') || '16384', '-np', '1', '-t', lerEnv('ADA_THREADS') || process.env.ADA_THREADS || '8', '-ngl', lerEnv('ADA_GPU_CAMADAS') || process.env.ADA_GPU_CAMADAS || '99', '--jinja', '--offline', '--cache-ram', '0', '--no-ui'],
       { detached: true, stdio: ['ignore', log, log], windowsHide: true, cwd: path.dirname(servidor), env: { ...process.env, LLAMA_API_KEY: chave } });
     filho.unref();
     pidRuntime = filho.pid;
