@@ -169,4 +169,31 @@ CHECKLIST POS-MIGRATION:
 - Sem duplicatas de ibge_destino na mesma origem.
 `;
 
-export const CONHECIMENTO_COMPLETO_ADA = `${CONHECIMENTO_AMD_EMPRESA}\n${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}\n${CONHECIMENTO_ESPELHAMENTO_TABELAS}`;
+export const CONHECIMENTO_DIAGNOSTICO_SIMULADOR = `
+DIAGNOSTICO: TRANSPORTADORA NAO ESTA SIMULANDO
+Quando um usuario diz que uma transportadora nao aparece ou nao retorna resultado no simulador, seguir esta sequencia de consultas antes de qualquer conclusao:
+
+1. TRANSPORTADORA: consultar_tabela transportadoras ilike %nome% -> confirmar se existe, pegar id e cnpj_raiz.
+
+2. ORIGENS: consultar_tabela origens filtro transportadora_id = id (passo 1) -> verificar:
+   - Ha origem cadastrada para a cidade/CD mencionado?
+   - O canal bate? B2C+ATACADO cobre ambos. Canal vazio ou INATIVO bloqueia.
+   - Status != INATIVA.
+
+3. TABELAS DE NEGOCIACAO: consultar_tabela tabelas_negociacao ilike %nome% -> verificar para cada tabela:
+   - incluir_simulacao = true (false = excluida do simulador intencionalmente)
+   - tipo_tabela = FRACIONADO (LOTACAO e ignorada pelo simulador fracionado)
+   - canal bate com o pedido (B2C+ATACADO cobre ATACADO e B2C)
+   - status PROMOVIDA PARA OFICIAL = tabela em producao; EM TESTE = cadastrada mas ainda nao ativa para simulacao em producao
+
+4. ITENS DA TABELA: para cada tabela relevante, consultar_tabela tabelas_negociacao_itens filtro tabela_negociacao_id = id:
+   - Contar linhas. Zero linhas = tabela vazia, nao simula.
+   - Checar se ha linhas com frete_minimo > 0 OU taxa_aplicada > 0.
+     Todas zeradas = importacao incorreta, tabela nao simula mesmo com dados.
+
+CONCLUSAO TIPICA: a causa mais comum e (a) tabela com 0 itens (foi criada mas nao importada) ou (b) itens todos com frete e taxa = 0 (planilha foi importada sem os valores de tarifa). Em ambos os casos a solucao e reimportar a planilha original com os valores corretos.
+
+CANAL B2C+ATACADO: no simulador o canal "B2C+ATACADO" (ou "ATACADO+B2C") atende tanto ATACADO quanto B2C. Nao e falta de cobertura que a tabela seja B2C+ATACADO quando o pedido e so ATACADO.
+`;
+
+export const CONHECIMENTO_COMPLETO_ADA = `${CONHECIMENTO_AMD_EMPRESA}\n${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}\n${CONHECIMENTO_ESPELHAMENTO_TABELAS}\n${CONHECIMENTO_DIAGNOSTICO_SIMULADOR}`;

@@ -39,14 +39,15 @@ export const MAPA_SUPABASE_ADA = {
     ligacoes: ['tratativas.id = tratativa_historico.tratativa_id'],
   },
   NEGOCIACOES: {
-    finalidade: 'Negociacoes de tabela de frete: novas transportadoras e reajustes em andamento ou concluidos.',
-    tabelas: ['tabelas_negociacao'],
-    ligacoes: [],
+    finalidade: 'Negociacoes de tabela de frete: novas transportadoras e reajustes em andamento ou concluidos. tabelas_negociacao_itens tem as linhas de frete (rotas, faixas de peso e valores).',
+    tabelas: ['tabelas_negociacao', 'tabelas_negociacao_itens'],
+    ligacoes: ['tabelas_negociacao.id = tabelas_negociacao_itens.tabela_negociacao_id'],
   },
 };
 
 export const DESCRICOES_TABELAS_ADA = {
-  tabelas_negociacao: 'Negociacoes de frete (novas tabelas e reajustes). Colunas: transportadora, canal (ATACADO/B2C/AMBOS), origem, tipo_negociacao (NOVA_TABELA/REAJUSTE_TABELA_EXISTENTE), status_gestao (EM_NEGOCIACAO/CONCLUIDA/CANCELADA), data_inicio_prevista, numero_amd, observacao, usuario_nome (negociador responsavel), created_at. Para contar abertas: filtrar status_gestao = EM_NEGOCIACAO.',
+  tabelas_negociacao: 'Negociacoes de frete (novas tabelas e reajustes). Colunas: transportadora (nome texto), canal (ATACADO/B2C/B2C+ATACADO), origem (cidade texto), tipo_negociacao (NOVA_TABELA/REAJUSTE_TABELA_EXISTENTE), status (EM TESTE/PROMOVIDA PARA OFICIAL/CANCELADA), status_gestao (EM_NEGOCIACAO/CONCLUIDA/CANCELADA), incluir_simulacao (bool: true = aparece no simulador), tipo_tabela (FRACIONADO/LOTACAO), transportadora_id (UUID FK se vinculada), cnpj_raiz_transportadora, data_inicio_vigencia, numero_amd. Para simulacao: filtrar incluir_simulacao=true e tipo_tabela=FRACIONADO.',
+  tabelas_negociacao_itens: 'Linhas de frete de uma negociacao. FK: tabela_negociacao_id. Colunas: cidade_origem, uf_origem, cidade_destino, uf_destino, ibge_destino, peso_inicial, peso_final, frete_minimo, taxa_aplicada, excesso_kg, valor_excedente, gris, advalorem, pedagio, tda, tde. Tabela valida tem frete_minimo>0 OU taxa_aplicada>0 em pelo menos parte das linhas; tabela importada errada tem todos esses campos = 0.',
   provisao_ctes_snapshots: 'Cabecalho dos snapshots de provisao de CT-es; use o snapshot mais recente compativel com o periodo pedido.',
   provisao_ctes_snapshot_itens: 'Itens detalhados de um snapshot de provisao; sempre filtrar por snapshot_id ou referencia especifica.',
   tracking_rows: 'Eventos e situacao de tracking; base grande, sempre filtrar por chave, CT-e, pedido ou periodo.',
@@ -77,5 +78,7 @@ export const CONHECIMENTO_MAPA_SUPABASE_ADA = `MAPA DO SUPABASE DA ADA:
 - Provisao: provisao_ctes_snapshots -> provisao_ctes_snapshot_itens.
 - Operacao: lotacao_cargas, transporte_autorizacoes, entrega_pendencias, tracking_rows e importacoes_registro.
 - Tratativas (central de solicitacoes): usar buscar_tratativa (protocolo TRT-NNN, fatura, cte ou transportadora); historico em tratativa_historico.
-- NEGOCIACOES de tabela de frete: tabela = tabelas_negociacao. Colunas principais: transportadora, canal (ATACADO/B2C/AMBOS), origem, tipo_negociacao (NOVA_TABELA/REAJUSTE_TABELA_EXISTENTE), status_gestao (EM_NEGOCIACAO = abertas, CONCLUIDA, CANCELADA), usuario_nome (negociador responsavel), data_inicio_prevista, numero_amd, created_at. Para contar abertas: filtrar status_gestao eq EM_NEGOCIACAO com contar=true. Para listar por negociador: agrupar por usuario_nome.
+- NEGOCIACOES de tabela de frete: tabela = tabelas_negociacao. Colunas principais: transportadora, canal (ATACADO/B2C/B2C+ATACADO), origem, tipo_negociacao (NOVA_TABELA/REAJUSTE_TABELA_EXISTENTE), status_gestao (EM_NEGOCIACAO = abertas, CONCLUIDA, CANCELADA), incluir_simulacao (bool), tipo_tabela (FRACIONADO/LOTACAO), data_inicio_vigencia, numero_amd. Para contar abertas: filtrar status_gestao eq EM_NEGOCIACAO com contar=true.
+- ITENS DA NEGOCIACAO: tabelas_negociacao_itens (FK: tabela_negociacao_id). Tem as linhas de frete com faixas de peso e valores. Checar se ha itens e se frete_minimo ou taxa_aplicada > 0.
+- DIAGNOSTICO "nao esta simulando" (transportadora nao aparece ou retorna zero no simulador): (1) buscar transportadora: transportadoras ilike %nome% -> pegar id e cnpj_raiz; (2) buscar origens: origens filtro transportadora_id -> checar canal (B2C+ATACADO cobre ambos), status (nao pode ser INATIVA); (3) buscar tabelas: tabelas_negociacao ilike %nome% -> checar incluir_simulacao=true e tipo_tabela=FRACIONADO. Status PROMOVIDA PARA OFICIAL e o status operacional; EM TESTE ainda nao esta em producao; (4) para cada tabela encontrada: tabelas_negociacao_itens filtro tabela_negociacao_id -> contar linhas e checar se frete_minimo>0 ou taxa_aplicada>0. Tabela com 0 linhas OU com todos os valores zerados nao simula. Essa e a causa mais comum de "nao esta simulando".
 Escolha primeiro o dominio, depois consulte. Uma linha vazia nao prova ausencia. Informe tabela, filtros e data da evidencia. Nao consulte senhas, tokens, sessoes, dados bancarios, backups, temporarias ou lixeiras.`;
