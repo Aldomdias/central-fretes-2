@@ -542,6 +542,43 @@ export default function ProvisaoCtesPainel() {
     }
   };
 
+  // Salva nova provisão a partir de um snapshot já aberto (reclassifica canais sem recarregar da base).
+  const salvarReclassificada = async () => {
+    if (!itens || !snapshot) return;
+    const origem = `${competenciaBr(snapshot.competencia)} — ${snapshot.descricao || dataHoraBr(snapshot.criado_em)}`;
+    const descricao = window.prompt(`Salvar nova provisão reclassificada a partir de "${origem}". Descrição:`, `Reclassificada — ${snapshot.descricao || competenciaBr(snapshot.competencia)}`);
+    if (descricao === null) return;
+    setErro(''); setAviso('');
+    try {
+      const provisao = itens.filter((c) => c.provisao);
+      const linhas = [
+        ...provisao.map((c) => ({ tipo: 'CTE', dados: pegar(c, CAMPOS_CTE) })),
+        ...nfsPendentesCarregadas.map((n) => ({ tipo: n.situacao === 'SEM_CTE' ? 'NF_SEM_CTE' : 'CTE_FORA_BASE', dados: pegar(n, CAMPOS_NF) })),
+        ...nfsNfseCarregadas.map((n) => ({ tipo: 'NFSE', dados: pegar(n, CAMPOS_NF) })),
+      ];
+      const resumoSalvar = snapshot.resumo || {};
+      const sessao = carregarSessao?.() || {};
+      await salvarSnapshotProvisao({
+        competencia: snapshot.competencia,
+        descricao: descricao.trim() || null,
+        resumo: { ...resumoSalvar, porTransportadora: resumirProvisao(provisao).porTransportadora },
+        tracking_resumo: resumoTrackingCarregado || snapshot.tracking_resumo || null,
+        centros_custo: snapshot.centros_custo || centros,
+        qtd_provisao: resumoSalvar.total?.provisao?.qtd ?? provisao.length,
+        valor_provisao: r2(resumoSalvar.total?.provisao?.valor ?? provisao.reduce((s, c) => s + Number(c.valor_cte || 0), 0)),
+        qtd_nf_sem_cte: resumoTrackingCarregado?.total.pendente.qtd || snapshot.qtd_nf_sem_cte || 0,
+        valor_estimado_nf_sem_cte: r2(resumoTrackingCarregado?.total.pendente.estimado || snapshot.valor_estimado_nf_sem_cte || 0),
+        criado_por: sessao.usuario?.email || sessao.email || sessao.nome || null,
+      }, linhas, setProgresso);
+      setAviso(`Nova provisão reclassificada de ${competenciaBr(snapshot.competencia)} salva no histórico (${num(linhas.length)} linhas).`);
+      atualizarHistorico();
+    } catch (e) {
+      setErro(e.message || String(e));
+    } finally {
+      setProgresso('');
+    }
+  };
+
   // Abas do Excel da provisao. comTodos = inclui a aba com todos os CT-es (fica de fora no anexo do e-mail).
   const montarAbasProvisao = (comTodos = true) => {
     const t = resumo.total;
@@ -870,6 +907,7 @@ export default function ProvisaoCtesPainel() {
               </label>
             )}
             {itens && !snapshot && <button type="button" className="btn-secondary" disabled={Boolean(progresso)} onClick={salvar}>Salvar provisão (histórico)</button>}
+            {itens && snapshot && <button type="button" className="btn-secondary" disabled={Boolean(progresso)} onClick={salvarReclassificada}>Salvar reclassificada (nova)</button>}
             {itens && <button type="button" className="btn-secondary" onClick={exportar}>Exportar (Excel)</button>}
             {resumoTracking && <button type="button" className="btn-secondary" onClick={exportarLaudoTracking}>Laudo tracking (Excel)</button>}
             {resumo && <button type="button" className="btn-secondary" onClick={baixarLaudoHtml}>Laudo (HTML)</button>}
