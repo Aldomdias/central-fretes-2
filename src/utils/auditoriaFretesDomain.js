@@ -693,6 +693,15 @@ export function conciliarPagamentos(faturas = [], pagamentos = []) {
         || normalizar(fatura.cnpj_transportadora) === transportadoraPagamento);
       if (filtradas.length) alvo = filtradas;
     }
+    // Pagamento anterior ao vencimento nao pertence a essa fatura: transportadoras podem
+    // zerar a numeracao e reutilizar o mesmo numero em outro periodo (ex.: FORTRANSLOG).
+    const dataPagamento = pagamento.data_pagamento ? String(pagamento.data_pagamento).slice(0, 10) : null;
+    if (dataPagamento) {
+      alvo = alvo.filter((fatura) => {
+        const venc = fatura.data_vencimento ? String(fatura.data_vencimento).slice(0, 10) : null;
+        return !venc || dataPagamento >= venc;
+      });
+    }
     if (!alvo.length) return { ...pagamento, resultado: 'NAO_LOCALIZADO' };
     if (alvo.length > 1) return { ...pagamento, resultado: 'AMBIGUO' };
     const fatura = alvo[0];
