@@ -286,9 +286,9 @@ function faltasCadastro(){var c=CAD,out=[];if(!c.razao)out.push('Informe a RAZÃ
   CFG.origens.forEach(function(o){if(!cnpjOkC(c.cnpj_origem[o]))out.push('Informe o CNPJ que vai emitir os CT-es'+(o?' saindo de '+o:''))});return out}
 function cadCampo(k,rot,obrig,ph,tipo){var v=CAD[k]||'',ok=!obrig||(tipo==='mail'?mailOk(v):tipo==='tel'?telOk(v):!!String(v).trim());
   return '<div><label>'+rot+(obrig?' <span style="color:#b91c1c">*</span>':'')+'</label><input data-cad="'+k+'" data-tipo="'+(tipo||'')+'" data-obrig="'+(obrig?1:0)+'" value="'+esc(v)+'" placeholder="'+esc(ph||'')+'"'+(tipo==='tel'?' inputmode="tel"':tipo==='mail'?' inputmode="email"':'')+' style="border:2px solid '+(ok?'#cbd5e1':'#fca5a5')+'"></div>'}
-function seloAceite(){return QST.aceite_em?'<div class="msg ok">✅ Questionário respondido e termo aceito em '+new Date(QST.aceite_em).toLocaleString('pt-BR')+' por '+esc(QST.aceite_nome||'')+'. <a href="#" onclick="verQ();return false">Ver/alterar respostas</a></div>':''}
+function seloAceite(){if(QST.aceite_em)return '<div class="msg ok">✅ Questionário respondido e termo aceito em '+new Date(QST.aceite_em).toLocaleString('pt-BR')+' por '+esc(QST.aceite_nome||'')+'. <a href="#" onclick="verQ();return false">Ver/alterar respostas</a></div>';return '<div class="msg aviso" style="font-size:15px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span><b>⚠ Questionário pendente.</b> Preencha antes de enviar a tabela — leva apenas alguns minutos.</span><button class="sec" style="padding:5px 12px;font-size:13px;white-space:nowrap" onclick="verQ()">Preencher questionário →</button></div>'}
 function blocoCadastro(){var nOri=CFG.origens,falta=faltasCadastro();
-  var h='<div class="taxas" id="cadBox" style="border-color:'+(falta.length?'#fca5a5':'#86efac')+'"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b style="font-size:17px">🪪 Dados cadastrais (pré-cadastro)</b><span id="cadSt" style="font-size:13px;color:'+(falta.length?'#b91c1c':'#166534')+';font-weight:bold">'+(falta.length?falta.length+' pendência(s)':'✅ completo')+'</span><button class="sec" style="padding:4px 10px" onclick="CADABERTO=!CADABERTO;render()">'+(CADABERTO?'Recolher ▴':'Abrir ▾')+'</button></div>';
+  var h='<div class="taxas" id="cadBox" style="border-color:'+(falta.length?'#fca5a5':'#86efac')+'"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b style="font-size:17px">🪪 Dados cadastrais (pré-cadastro)</b><span id="cadSt" style="font-size:13px;color:'+(falta.length?'#b91c1c':'#166534')+';font-weight:bold">'+(falta.length?falta.length+' pendência(s)':'✅ completo')+'</span><button class="sec" style="padding:4px 10px" onclick="CADABERTO=!CADABERTO;render()">'+(CADABERTO?'Recolher ▴':'Abrir ▾')+'</button><button class="sec" style="padding:4px 10px" onclick="document.getElementById(\'fichaArq\').click()" title="Envie uma foto ou screenshot da ficha cadastral — a IA vai preencher os campos automaticamente. Para PDF, tire um print de cada página.">📂 Importar ficha (IA)</button><input type="file" id="fichaArq" accept="image/jpeg,image/png,image/webp,image/gif" style="display:none" onchange="importarFicha(this)"></div>';
   h+='<small style="color:#64748b">Tabela: <b>'+CFG.canais.map(nomeCanal).join(' + ')+'</b> · <b>'+(CFG.modalidade==='FAIXA_PESO'?'Frete por faixa de peso':CFG.modalidade==='PROPRIA'?'Tabela própria':'Frete percentual')+'</b>'+(nOri.filter(Boolean).length?' · Origens: <b>'+nOri.map(esc).join(', ')+'</b>':'')+' · CNPJ de acesso: <b>'+esc(CNPJ)+'</b></small>';
   if(!CADABERTO)return h+'</div>';
   h+='<div class="ger" style="background:#fff;margin-top:8px">'+cadCampo('razao','Razão social',true,'Razão social completa')+cadCampo('fantasia','Nome fantasia',false,NOME)+cadCampo('ie','Inscrição estadual',false,'')+cadCampo('endereco','Endereço da matriz',false,'Rua, nº, cidade/UF')+'</div>';
@@ -350,6 +350,27 @@ function enviarQ(){QST.aceite_nome=document.getElementById('qNome').value;var f=
     document.getElementById('telaQ').style.display='none';window.scrollTo(0,0);if(document.getElementById('telaTab').innerHTML)document.getElementById('telaTab').style.display='block',render();else montar(STATUS0)})
     .catch(function(e){m.textContent='';document.getElementById('qFalta').innerHTML='<div class="msg erro" style="font-size:17px">'+esc(e.message)+'</div>'})}
 function verQ(){mostrarQ();window.scrollTo(0,0)}
+function importarFicha(inp){var f=inp.files&&inp.files[0];inp.value='';if(!f)return;
+  if(f.size>5*1024*1024){alert('Arquivo muito grande. Máximo: 5 MB.');return}
+  var msg=document.createElement('div');msg.className='msg aviso';msg.id='fichaMsg';msg.innerHTML='⏳ Lendo ficha cadastral com IA, aguarde...';
+  var box=document.getElementById('cadBox');if(box){var om=document.getElementById('fichaMsg');if(om)om.remove();box.appendChild(msg)}
+  var rd=new FileReader();rd.onload=function(ev){
+    var b64=ev.target.result.split(',')[1];
+    fetch('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acao:'importar_ficha',acesso:ACESSO,dados:b64,tipo:f.type,nome:f.name})})
+      .then(function(r){return r.json()})
+      .then(function(j){
+        var m=document.getElementById('fichaMsg');
+        if(j.erro){if(m)m.innerHTML='<span style="color:#b91c1c">❌ '+esc(j.erro)+'</span>';return}
+        var c=j.cad||{},count=0,faltou=[];
+        var CAMPOS_CAD=['razao','fantasia','ie','endereco','com_nome','com_tel','com_whats','com_email','op_nome','op_tel','op_whats','op_email','fin_nome','fin_tel','fin_email','edi_nome','edi_tel','edi_email','bco_banco','bco_agencia','bco_conta','bco_tipo','bco_pix'];
+        CAMPOS_CAD.forEach(function(k){if(c[k]){CAD[k]=c[k];count++}else faltou.push(k)});
+        if(j.cnpj_origem&&typeof j.cnpj_origem==='object'){Object.keys(j.cnpj_origem).forEach(function(o){if(j.cnpj_origem[o]){CAD.cnpj_origem[o]=j.cnpj_origem[o];count++}})}
+        CADABERTO=true;render();
+        var resumo=count+' campo(s) preenchido(s) automaticamente.'+(faltou.length?' Verifique e complete o que faltar: '+faltou.slice(0,5).map(function(k){return k.replace('_',' ')}).join(', ')+(faltou.length>5?' e mais…':'')+'.'  :'  Revise os dados antes de enviar.');
+        var mx=document.getElementById('fichaMsg');if(mx)mx.innerHTML='✅ '+resumo;
+      })
+      .catch(function(){var m=document.getElementById('fichaMsg');if(m)m.innerHTML='<span style="color:#b91c1c">❌ Erro ao processar. Tente novamente.</span>'})
+  };rd.readAsDataURL(f)}
 function cidadeOk(x){return !!(x&&x.r&&num(x.p)>0)}
 function identificar(){var b=document.getElementById('btnId');document.getElementById('erroId').innerHTML='';
   var cnpj=document.getElementById('cnpj').value,nome=document.getElementById('nome').value.trim(),email=document.getElementById('email').value.trim();
@@ -363,7 +384,7 @@ function identificar(){var b=document.getElementById('btnId');document.getElemen
       s.c[oi+'|'+l.uf_destino+'|'+l.regiao+'|'+fi]={v:fmtIn(l.frete_valor),p:fmtIn(l.frete_percentual),m:fmtIn(l.frete_minimo),k:fmtIn(l.frete_kg)}});
     (j.atendimento||[]).forEach(function(a){var s=ST[a.canal],oi=CFG.origens.indexOf(a.origem||'');if(!s||oi<0)return;
       var xa={r:a.regiao||'',p:fmtIn(a.prazo_dias)},td=a.taxas_destino||{};COLS_A.forEach(function(c){xa[c[0]]=fmtIn(c[2]?a[c[2]]:td[c[0]])});s.a[oi+'|'+a.ibge]=xa});
-    document.getElementById('telaId').style.display='none';QST=Object.assign({respostas:{},obs:{}},(j.gerais||{}).QUESTIONARIO||{});STATUS0=j.status;montar(j.status);if(!QST.aceite_em)mostrarQ();
+    document.getElementById('telaId').style.display='none';QST=Object.assign({respostas:{},obs:{}},(j.gerais||{}).QUESTIONARIO||{});STATUS0=j.status;montar(j.status);
     if(CFG.modalidade==='PROPRIA')return;
     api({acao:'municipios',acesso:ACESSO}).then(function(m){MUN=m.m.map(function(x){return{i:x[0],u:x[1],c:x[2],n:sa(x[2])}});MUN.forEach(function(x){MUNIDX[x.i]=x});render()}).catch(function(e){document.getElementById('msgTab').innerHTML='<div class="msg erro">Não consegui carregar a lista de cidades: '+esc(e.message)+'</div>'})
   }).catch(function(e){document.getElementById('erroId').innerHTML='<div class="msg erro">'+esc(e.message)+'</div>';b.disabled=false})}
@@ -1038,6 +1059,45 @@ export default async function handler(req, res) {
         });
       }
       return enviarJson(res, 200, { ok: true, salvas: linhas.length, cidades: atend.length });
+    }
+
+    if (body.acao === 'importar_ficha') {
+      if (!acessoValido(token, body.acesso, segredo)) return enviarJson(res, 401, { erro: 'Sessão expirada. Recarregue a página e se identifique novamente.' });
+      const apiKey = process.env.OPENAI_API_KEY;
+      if (!apiKey) return enviarJson(res, 503, { erro: 'Importação por IA não está configurada.' });
+      const dados = String(body.dados || '');
+      if (!dados || dados.length > 8 * 1024 * 1024 || /[^A-Za-z0-9+/=]/.test(dados)) return enviarJson(res, 400, { erro: 'Arquivo inválido ou maior que 6 MB.' });
+      const tipo = String(body.tipo || 'image/jpeg').split(';')[0].trim();
+      const isImage = tipo.startsWith('image/');
+      const baseUrl = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+      const model = process.env.OPENAI_MODEL || 'gpt-4o';
+      const promptText = 'Extraia os dados cadastrais da transportadora do documento e retorne APENAS um JSON válido (sem markdown, sem texto extra) com estes campos:\n{"razao":"Razão social","fantasia":"Nome fantasia (ou vazio)","ie":"Inscrição estadual (ou vazio)","endereco":"Endereço completo da matriz","com_nome":"Contato comercial nome","com_tel":"Telefone comercial","com_whats":"WhatsApp comercial","com_email":"E-mail comercial","op_nome":"Contato operacional nome","op_tel":"Telefone operacional","op_whats":"WhatsApp operacional","op_email":"E-mail operacional","fin_nome":"Contato financeiro nome","fin_tel":"Telefone financeiro","fin_email":"E-mail financeiro","edi_nome":"Contato EDI/TI nome","edi_tel":"Telefone EDI/TI","edi_email":"E-mail EDI/TI","bco_banco":"Banco","bco_agencia":"Agência","bco_conta":"Conta","bco_tipo":"Tipo (Corrente/Poupança)","bco_pix":"Chave PIX"}\nSe um campo não estiver no documento use "". Nunca invente dados. Telefones: só dígitos com DDD.';
+      const content = isImage
+        ? [{ type: 'image_url', image_url: { url: `data:${tipo};base64,${dados}` } }, { type: 'text', text: promptText }]
+        : [{ type: 'text', text: promptText + '\n\nConteúdo do documento (base64 ' + tipo + ', tamanho ' + Math.round(dados.length * 0.75 / 1024) + ' KB):' + '\n[arquivo anexado como base64 — extraia os dados cadastrais visíveis]' }];
+      const resp = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content }], max_tokens: 800, temperature: 0 }),
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        console.error('[importar_ficha] openai error', resp.status, txt.slice(0, 200));
+        return enviarJson(res, 502, { erro: 'A IA não conseguiu processar o arquivo. Tente novamente ou preencha manualmente.' });
+      }
+      const aiJson = await resp.json();
+      const texto = aiJson?.choices?.[0]?.message?.content || '';
+      let cad = {};
+      try {
+        const match = texto.match(/\{[\s\S]*\}/);
+        if (match) cad = JSON.parse(match[0]);
+      } catch { /* retorna vazio */ }
+      const limpo = {};
+      for (const k of ['razao', 'fantasia', 'ie', 'endereco', 'com_nome', 'com_tel', 'com_whats', 'com_email', 'op_nome', 'op_tel', 'op_whats', 'op_email', 'fin_nome', 'fin_tel', 'fin_email', 'edi_nome', 'edi_tel', 'edi_email', 'bco_banco', 'bco_agencia', 'bco_conta', 'bco_tipo', 'bco_pix']) {
+        const v = String(cad[k] || '').trim().slice(0, 200);
+        if (v) limpo[k] = v;
+      }
+      return enviarJson(res, 200, { ok: true, cad: limpo });
     }
 
     return enviarJson(res, 400, { erro: 'Ação inválida.' });
