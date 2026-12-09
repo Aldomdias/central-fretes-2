@@ -342,14 +342,13 @@ export async function conferenciaGravada(db, pergunta) {
   return (data || []).some((r) => r.pergunta_numero === pergunta.numero || (j && r.janela_inicio <= j.inicio && r.janela_fim >= j.fim));
 }
 
-// Janela do dia: comeca depois do ultimo dia gravado. Sem nenhuma gravacao, comeca no primeiro pedido (dia nao entregue acumula).
+// Janela do dia: comeca depois do ultimo dia gravado. Sem nenhuma gravacao, ancora no fim da ultima tarefa gerada (rolling).
 export async function janelaPendente(db, hoje, defasagem = 2) {
   const { data: ultima } = await db.from('conferencia_faturas_rodadas').select('janela_fim').order('janela_fim', { ascending: false }).limit(1).maybeSingle();
   if (ultima?.janela_fim) return janelaConferencia(hoje, ultima.janela_fim, defasagem);
-  const { data: primeira } = await db.from('ia_perguntas').select('pergunta').eq('categoria', 'TAREFA_FIXA').eq('origem->>tarefa_id', 'CONFERENCIA_FATURAS_EMAIL')
-    .order('criado_em', { ascending: true }).limit(1).maybeSingle();
-  const j = janelaDaPergunta(primeira?.pergunta);
+  const { data: ultima_p } = await db.from('ia_perguntas').select('pergunta').eq('categoria', 'TAREFA_FIXA').eq('origem->>tarefa_id', 'CONFERENCIA_FATURAS_EMAIL')
+    .order('criado_em', { ascending: false }).limit(1).maybeSingle();
+  const j = janelaDaPergunta(ultima_p?.pergunta);
   if (!j) return janelaConferencia(hoje, null, defasagem);
-  const vespera = new Date(new Date(`${j.inicio}T12:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10);
-  return janelaConferencia(hoje, vespera, defasagem);
+  return janelaConferencia(hoje, j.fim, defasagem);
 }
