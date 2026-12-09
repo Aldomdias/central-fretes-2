@@ -58,8 +58,10 @@ WHERE id IN (
 
 -- ============================================================
 -- PASSO 4 — Limpar link ERP incorreto e reverter status
---           Faturas cuja data_envio_erp e anterior a data_emissao
---           tiveram a partida puxada de outra fatura: zerar tudo.
+--           Margem de 15 dias para lag legítimo de processamento
+--           (ex.: CIT EXPRESS envia ao ERP dias antes do sistema
+--           registrar a data_emissao). Acima de 15 dias e vínculo
+--           de outro período (transportadora zerou numeração).
 -- ============================================================
 UPDATE faturas
 SET status                = 'RECEBIDA',
@@ -71,7 +73,7 @@ SET status                = 'RECEBIDA',
     data_pagamento        = NULL
 WHERE data_emissao IS NOT NULL
   AND data_envio_erp IS NOT NULL
-  AND data_envio_erp < data_emissao
+  AND data_envio_erp < (data_emissao::date - interval '15 days')
   AND status IN ('PAGA','PAGA_COM_DIVERGENCIA','ENVIADA_AO_FINANCEIRO','RECEBIDA');
 
 -- ============================================================
