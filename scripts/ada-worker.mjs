@@ -136,6 +136,18 @@ export async function atenderPergunta(db, p, ia, { responder = responderAda, cha
       // Triagem em codigo, sem o modelo: reconhece, confere e pede o que falta.
       const texto = mensagens.filter((m) => m.autor === 'usuario').map((m) => m.texto).join('\n');
       const r = respostaTriagem(await anexosDe(db, p), { texto, referencia: p.referencia || '', resolverIbge: ibgeResolve });
+
+      // Formato fora do que o parser local converte: delegar para a IA se disponivel.
+      // F1=Verum, F3=Cantu%, F4=Cantu faixa, F6=so taxas — resto (incluindo '' = nao reconhecido) vai para OpenAI.
+      const PARSER_CONVERTE = ['F1', 'F3', 'F4', 'F6'];
+      if (r.triagem.abas?.length && !PARSER_CONVERTE.includes(r.triagem.codigo) && ia?.chave?.()) {
+        mensagens = await avisarAndamento(db, p, ia, `Formato "${r.triagem.formato}" não reconhecido pelo parser local — passando para a IA interpretar e converter.`);
+        const rIa = await formatar(db, { ...p, mensagens }, ia, Date.now() + 60 * 60000);
+        if (!rIa.final) throw new Error(`Formatação IA parou em ${rIa.progresso}.`);
+        await finalizar(db, p, ia, rIa, mensagens);
+        return 'tabela formatada via IA (formato não reconhecido pelo parser local)';
+      }
+
       const tabela = await montar(db, r.triagem);
       if (tabela) {
         r.texto = `${r.texto}\n\n${tabela.texto}`;
