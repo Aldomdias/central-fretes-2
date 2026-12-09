@@ -276,11 +276,11 @@ export function lerPedido(texto = '', referencia = '') {
   }
   if (/icms (ja )?(incluso|incluido|embutido)|com icms incluso|ja (tem|inclui) icms/.test(t) && !/nao (esta )?(incluso|incluido)|icms nao/.test(t)) d.icms = 'incluso';
   else if (/icms (a incluir|por fora|nao incluso|nao incluido|nao esta incluso|a parte)|sem icms|acrescid[oa] (o |de )?icms/.test(t)) d.icms = 'a incluir';
-  if (/peso (todo|total)|sobre tudo|aplica[r]? (ao|no|em) peso (todo|total)/.test(t)) d.excedente = 'peso todo'; else if (/so (o )?que passa|sobre o excedente|que passar|somente o excedente|so o excedente|pega[r]? o valor da (ultima|anterior|mesma) faixa|multiplica[r]? pelo (excedente|que passa)|so os? kg (que )?(passou|passaram|excede[u]?|ultrapass)/i.test(t)) d.excedente = 'só o que passa';
+  if (/peso (todo|total)|sobre tudo|aplica[r]? (ao|no|em) peso (todo|total)/.test(t)) d.excedente = 'peso todo'; else if (/so (o )?que passa|sobre o excedente|que passar|somente o excedente|so o excedente|apenas (para |o )?(o )?que passa|so o excesso|apenas o excesso|pega[r]? o valor da (ultima|anterior|mesma) faixa|valor da faixa anterior|somar (o )?valor da faixa|multiplica[r]? pelo (excedente|que passa)|so os? kg (que )?(passou|passaram|excede[u]?|ultrapass)/i.test(t)) d.excedente = 'só o que passa';
   if (/minimo[^.]{0,25}\bpiso\b|\bpiso\b/.test(t)) d.minimo = 'piso'; else if (/minimo[^.]{0,25}soma|soma[^.]{0,25}minimo/.test(t)) d.minimo = 'somado';
   if (/1 (e |igual a )?(o )?interior 1|mesma(s)? praca|confirmo (a|as) praca/.test(t)) d.pracaCurta = 'confirmada';
   if (/\bfracao\b/.test(t)) d.escala = 'fração'; else if (/ja (e|sao|esta em) percentual|percentual mesmo/.test(t)) d.escala = 'percentual';
-  if (/nao (sao |e |esta |estao )?(atendid|atende)|ignora[r]?|tira[r]? fora|descarta[r]?|desconsiderar|sem atendimento|nao (atend|cobre)/.test(t)) d.semPreco = 'não atendidas';
+  if (/nao (sao |e |esta |estao )?(atendid|atende)|ignora[r]?|tira[r]? fora|deixa[r]? fora|descarta[r]?|desconsidera[r]?|desconsiderar|sem atendimento|nao (atend|cobre)|so o que casar|apenas o que casar/.test(t)) d.semPreco = 'não atendidas';
   if (/(advalorem|ad valorem)[^.]{0,40}(uma vez|uma so|mesmo)/.test(t)) d.advDuplo = 'uma vez'; else if (/(advalorem|ad valorem)[^.]{0,40}duas/.test(t)) d.advDuplo = 'duas';
   if (/reajust/.test(t)) d.operacao = 'reajuste'; else if (/corre(c|ç)ao|corrigir|revis[aã]o|revisad[ao]/.test(t)) d.operacao = 'correção'; else if (/tabela nova|nova tabela|\bnova\b|novo cadastro/.test(t)) d.operacao = 'nova';
   if (/\brevisa[r]?\b/.test(t)) d.revisar = true;
