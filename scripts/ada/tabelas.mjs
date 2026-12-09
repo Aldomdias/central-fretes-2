@@ -404,8 +404,16 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '', resolv
   por('icms', txtIcms ? 'a incluir' : '', 'observação do arquivo');
   const icmsCol = daColuna(['GENERALIDADES'], 'icms').map(norm); if (icmsCol.length === 1) por('icms', /sim|true|^1$/.test(icmsCol[0]) ? 'a incluir' : 'não incide', 'planilha');
   por('cubagem', valorRotulo(fichas, /^cubagem/, (v) => num(v) > 0), 'ficha');
+  // Cubagem e taxas gerais também podem estar em abas GENERALIDADES (formato MD com colunas).
+  por('cubagem', String(Math.abs(num(daColuna(['GENERALIDADES'], 'cubagem')[0]) || 0) || ''), 'planilha');
   const taxa = (re) => valorRotulo(fichas, re, (v) => num(v) !== null);
-  const taxasLidas = [['GRIS', /^gris( %)?/], ['Pedágio', /^pedagio/], ['TAS', /^tas\b/], ['CTRC', /^ctrc/], ['Ad valorem', /^ad valorem( %)?$/]].map(([n, re]) => [n, taxa(re)]);
+  const taxaGenCol = { gris: 'gris', pedagio: 'pedagio', adValorem: 'adValorem' };
+  const taxasLidas = [['GRIS', /^gris( %)?/, 'gris'], ['Pedágio', /^pedagio/, 'pedagio'], ['TAS', /^tas\b/, null], ['CTRC', /^ctrc/, null], ['Ad valorem', /^ad valorem( %)?$/, 'adValorem']].map(([n, re, colGen]) => {
+    const v = taxa(re);
+    if (!vazio(v)) return [n, v];
+    const vGen = colGen ? daColuna(['GENERALIDADES'], taxaGenCol[colGen])[0] : '';
+    return [n, vazio(vGen) ? '' : vGen];
+  });
   const temGen = uteis.some((a) => a.papel === 'GENERALIDADES');
   const taxasDestino = uteis.some((a) => a.papel === 'TAXAS_DESTINO' || (a.papel === 'ATENDIMENTO' && ['tda', 'trt', 'suframa'].some((k) => a.cab.cols[k] && dados(a).some(({ l }) => num(celula(l, col(a, k))) > 0))));
 
