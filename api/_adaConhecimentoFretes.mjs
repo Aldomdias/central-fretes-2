@@ -196,4 +196,111 @@ CONCLUSAO TIPICA: a causa mais comum e (a) tabela com 0 itens (foi criada mas na
 CANAL B2C+ATACADO: no simulador o canal "B2C+ATACADO" (ou "ATACADO+B2C") atende tanto ATACADO quanto B2C. Nao e falta de cobertura que a tabela seja B2C+ATACADO quando o pedido e so ATACADO.
 `;
 
-export const CONHECIMENTO_COMPLETO_ADA = `${CONHECIMENTO_AMD_EMPRESA}\n${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}\n${CONHECIMENTO_ESPELHAMENTO_TABELAS}\n${CONHECIMENTO_DIAGNOSTICO_SIMULADOR}`;
+export const CONHECIMENTO_CADASTRO_NEGOCIACAO_ADA = `
+CADASTRO DE TABELA DE NEGOCIACAO — PASSO A PASSO OBRIGATORIO
+
+Este fluxo se aplica quando o usuario envia um arquivo XLSB/XLSX de transportadora para cadastrar
+uma nova tabela de negociacao no sistema. Seguir TODOS os passos na ordem abaixo.
+
+=== TABELAS CORRETAS (nao substituir) ===
+- Itens da tabela   → tabelas_negociacao_itens  (filtro: tabela_negociacao_id)
+- Taxas por destino → tabelas_negociacao_taxas_destino  (filtro: tabela_negociacao_id)
+- Generalidades     → campo JSONB "generalidades" em tabelas_negociacao
+- NUNCA usar: rotas, cotacoes, taxas_especiais para dados de negociacao
+
+=== PASSO 1 — LER A FICHA DE CADASTRO ===
+Localizar a aba "FICHA DE CADASTRO" ou similar. Extrair:
+a) Transportadora, origem (cidade + UF), canal (B2C / ATACADO / AMBOS)
+b) Cubagem (kg/m³), pedagio (R$/100 kg), GRIS %, GRIS minimo (R$), Ad Valorem, TAS, CTRC
+c) ICMS Incluso: "SIM" ou "NAO". Se NAO → taxas sao NET (nao fazer gross-up). Se SIM → taxas ja tem ICMS embutido.
+
+=== PASSO 2 — ENTENDER OS FORMATOS DE NUMERO ===
+REGRA CRITICA — cada campo tem seu proprio formato. Nao misturar:
+
+CAMPO                  | FORMATO NO BANCO        | EXEMPLO FICHA → BANCO
+-----------------------|-------------------------|------------------------
+generalidades.gris     | PERCENTUAL              | 0,0015 → 0.15 (×100)
+generalidades.adValorem| PERCENTUAL              | 0,30%  → 0.3  (÷100 se ja vier como %)
+frete_percentual (item)| DECIMAL                 | 0,30%  → 0.003 (÷100)
+taxa_aplicada (item)   | R$ (valor monetario)    | R$ 23,72 → 23.72
+excesso_kg (item)      | R$/kg (valor monetario) | R$ 0,80 → 0.80
+
+A TELA CONVERTE: frete_percentual 0.003 aparece como "0,30%" na tela. Gravar o decimal cru da planilha.
+NUNCA converter frete_percentual para percentual ao gravar — ja esta correto como decimal.
+
+=== PASSO 3 — GENERALIDADES ===
+Montar o JSON com os campos abaixo. Seguir os formatos do Passo 2.
+
+{
+  "tipoCalculo": "PERCENTUAL",   // sempre para fracionado
+  "cubagem": <numero>,           // ex: 170
+  "pedagio": <R$/100kg>,         // ex: 7.46
+  "gris": <percentual>,          // ex: 0.15  (ficha mostrou 0,0015 → multiplicar ×100)
+  "grisMinimo": <R$>,            // ex: 6.69
+  "adValorem": <percentual ou 0>,// Se varia por UF/rota → 0 (valor esta nos itens). Se unico geral → valor
+  "adValoremMinimo": <R$ ou 0>,  // Zerar junto com adValorem quando for por rota
+  "tas": 0,
+  "ctrc": 0,
+  "incideIcms": true,            // quase sempre true para fracionado no Brasil
+  "aliquotaIcms": 0,             // NAO informar aliquota fixa; o sistema calcula por estado
+  "observacoes": "<texto breve sem mencionar ICMS fixo ou gross-up>"
+}
+
+REGRA adValorem: "Se tem um valor geral, e so um geral. Se tem por rota, nao tem geral."
+Nao usar adValorem nas generalidades quando cada UF/praça tem valor diferente.
+
+=== PASSO 4 — ITENS (tabelas_negociacao_itens) ===
+Cada linha da aba da origem (ex: aba "Contagem") gera dois tipos de item:
+
+ITEM ROTA (um por IBGE de destino):
+- tipo_item: 'ROTA'
+- taxa_aplicada: 0
+- peso_inicial / peso_final: null
+- frete_percentual: 0
+- observacao: nome da cotacao (ex: "SP-INT1")
+- ibge_destino: IBGE de 7 digitos do destino
+
+ITEM COTACAO (um por IBGE × faixa de peso):
+- tipo_item: 'COTACAO'
+- faixa_peso: "<nome_cotacao> | <descricao_faixa>"  ex: "SP-INT1 | 0 A 2 KG"
+- taxa_aplicada: valor R$ da faixa (NET se ICMS Incluso = NAO)
+- excesso_kg: valor R$/kg do excedente
+- frete_percentual: AdV decimal da UF (0.003 para 0,30%, 0.004 para 0,40%)
+- prazo: dias uteis
+- ibge_destino: mesmo IBGE do ROTA correspondente
+
+ICMS: se ICMS Incluso = NAO, gravar taxa_aplicada diretamente do arquivo. NAO dividir por 0.88. NAO multiplicar.
+
+=== PASSO 5 — TAXAS POR DESTINO (tabelas_negociacao_taxas_destino) ===
+Verificar colunas TDA, TRT, SUFRAMA, GRIS especifico na aba da origem.
+Se houver valores > 0 em qualquer linha:
+- Criar um registro em tabelas_negociacao_taxas_destino para cada IBGE afetado
+- Campos: tabela_negociacao_id, ibge_destino, uf_destino, cidade_destino, tda, trt, suframa, gris, gris_minimo, advalorem, advalorem_minimo, observacao
+- NAO gravar em taxas_especiais (essa tabela e para o motor de rotas, nao para negociacoes)
+
+=== PASSO 6 — AD VALOREM POR UF (atencao especial) ===
+O AdV frequentemente varia por UF na mesma tabela:
+- Verificar coluna "AD VALOREM" ou "ADV" na aba da origem
+- Se o valor muda por grupo de destinos → gravar em frete_percentual de cada item COTACAO (decimal)
+- Nao tentar "media" ou valor unico se houver variacao
+- Exemplo Patrus Contagem B2C: SP=0.003, MG=0.0025, ES-CAP=0.0025, ES-INT=0.003, BA=0.004, SE=0.004
+
+=== PASSO 7 — VERIFICACAO ANTES DE CONFIRMAR ===
+Checar obrigatoriamente:
+1. Total de itens = (qtd IBGEs × 1 ROTA) + (qtd IBGEs × qtd faixas de peso)
+2. Nenhum item com ibge_destino nulo
+3. Nenhum item COTACAO com taxa_aplicada = 0 (exceto se a tabela for so percentual)
+4. Taxas por destino: contar registros e confirmar TDA/TRT corretos
+5. Generalidades: confirmar gris em formato percentual, adValorem zerado se for por rota, aliquotaIcms = 0
+
+=== ERROS COMUNS A EVITAR ===
+❌ Gravar GRIS 0.0015 — correto e 0.15 (campo e percentual)
+❌ Gravar adValorem 0.003 nas generalidades quando varia por UF — deve ser 0
+❌ Dividir taxa_aplicada por 0.88 quando ICMS Incluso = NAO — as taxas ja sao NET
+❌ Colocar aliquotaIcms: 12 — deixar sempre 0 (o sistema calcula por estado)
+❌ Gravar TDA/TRT em taxas_especiais — usar tabelas_negociacao_taxas_destino
+❌ Usar tabelas rotas/cotacoes para negociacao — usar tabelas_negociacao_itens
+❌ Converter frete_percentual para percentual ao gravar — gravar o decimal (0.003, nao 0.3)
+`;
+
+export const CONHECIMENTO_COMPLETO_ADA = `${CONHECIMENTO_AMD_EMPRESA}\n${PERFIL_ALDO_ADA}\n${POLITICA_CONFIANCA_ADA}\n${CONHECIMENTO_GERAL_FRETES_ADA}\n${CONHECIMENTO_CENTRAL_FRETES_ADA}\n${CONHECIMENTO_VERUM_ADA}\n${CONHECIMENTO_ESPELHAMENTO_TABELAS}\n${CONHECIMENTO_DIAGNOSTICO_SIMULADOR}\n${CONHECIMENTO_CADASTRO_NEGOCIACAO_ADA}`;
