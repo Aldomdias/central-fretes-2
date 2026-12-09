@@ -1,11 +1,10 @@
 // Cadastro direto de tabela via ADA: formata e grava na negociacao em um unico passo.
 // Requer: ROBO_URL_BASE (ou VITE_APP_URL) + CRON_SECRET (se configurado no Vercel).
 
-const PALAVRAS_CADASTRO = /\b(cadastr|enviar? para negoci|lev[ae]r? para negoci|subir? para negoci|aplicar? na negoci|salvar? na negoci|gravar? na negoci)\b/i;
-
-// Detecta se o texto do usuario pediu cadastro direto na negociacao.
-export function pediuCadastroDireto(texto = '') {
-  return PALAVRAS_CADASTRO.test(texto);
+// A negociacao ja foi criada em criarPergunta (criarTabelaNegociacao), entao a
+// intencao de importar e implicita: sempre importar quando ha negociacao_id.
+export function pediuCadastroDireto() {
+  return true;
 }
 
 // Apenas GESTAO pode gravar tabelas de transportadora.
