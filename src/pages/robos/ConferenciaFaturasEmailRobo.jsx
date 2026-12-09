@@ -132,7 +132,7 @@ export default function ConferenciaFaturasEmailRobo() {
   const auditores = useMemo(() => {
     const m = new Map();
     linhas.forEach((l) => {
-      const k = String(l.auditor_email || '').toLowerCase() || SEM_AUDITOR;
+      const k = String(l.auditor_email || '').toLowerCase() || String(l.auditor_nome || '').toLowerCase() || SEM_AUDITOR;
       const a = m.get(k) || { chave: k, nome: l.auditor_nome || SEM_AUDITOR, qtd: 0, valor: 0 };
       a.qtd += 1; a.valor += Number(l.valor || 0);
       m.set(k, a);
@@ -142,7 +142,7 @@ export default function ConferenciaFaturasEmailRobo() {
 
   const filtradas = useMemo(() => {
     const b = busca.trim().toLowerCase();
-    return linhas.filter((l) => (!auditor || (String(l.auditor_email || '').toLowerCase() || SEM_AUDITOR) === auditor)
+    return linhas.filter((l) => (!auditor || (String(l.auditor_email || '').toLowerCase() || String(l.auditor_nome || '').toLowerCase() || SEM_AUDITOR) === auditor)
       && (!b || `${l.transportadora_amd || ''} ${l.transportadora_email || ''} ${l.numero_fatura} ${l.cnpj || ''}`.toLowerCase().includes(b)));
   }, [linhas, auditor, busca]);
 

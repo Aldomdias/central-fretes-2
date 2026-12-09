@@ -102,13 +102,23 @@ async function lotes(lista, tamanho, fn) {
   return out;
 }
 
+// Normaliza numero para match: strip sufixo de dígito verificador (-7, -AB) e zeros à esquerda.
+// Permite casar "258696" (e-mail) com "0258696-7" (AMD).
+const chaveNum = (v) => {
+  const t = String(v ?? '').trim().replace(/\s+/g, '');
+  const semCheck = t.replace(/-[A-Z0-9]{1,2}$/i, '');
+  return /^\d+$/.test(semCheck) ? semCheck.replace(/^0+(?=\d)/, '') : t.toUpperCase();
+};
+
 // Confere as linhas contra a AMD. Devolve as linhas com status, fatura_id, transportadora_amd, valor_amd, auditor.
 export async function conferirLinhas(db, linhas) {
   const validas = linhas.filter((l) => l.numero_fatura);
   const variantes = [...new Set(validas.flatMap((l) => {
     const n = String(l.numero_fatura).trim();
     const s = numeroSemZeros(n);
-    return [n, s, s.padStart(6, '0'), s.padStart(9, '0')];
+    if (!/^\d+$/.test(s)) return [n, s];
+    // Versões com 1-3 zeros a esquerda para achar registros com zeros no AMD
+    return [n, s, ...Array.from({ length: 3 }, (_, i) => s.padStart(s.length + i + 1, '0'))];
   }))];
   const faturas = await lotes(variantes, 150, async (lote) => {
     const { data, error } = await db.from('faturas')
@@ -117,9 +127,29 @@ export async function conferirLinhas(db, linhas) {
     if (error) throw new Error(`faturas: ${error.message}`);
     return data || [];
   });
+
+  // Segunda busca para faturas com dígito verificador (ex.: "0258696-7"):
+  // busca LIKE "0258696-%" para cada base padded não encontrada na query exata.
+  const basesPadded = [...new Set(validas.flatMap((l) => {
+    const s = numeroSemZeros(String(l.numero_fatura).trim());
+    if (!/^\d+$/.test(s)) return [];
+    return Array.from({ length: 3 }, (_, i) => s.padStart(s.length + i + 1, '0'));
+  }))];
+  if (basesPadded.length) {
+    const idsJa = new Set(faturas.map((f) => f.id));
+    const extra = await lotes(basesPadded, 30, async (lote) => {
+      const { data } = await db.from('faturas')
+        .select('id,numero_fatura,transportadora,cnpj_transportadora,cnpj_raiz_transportadora,valor_fatura,created_at,status,auditor_nome,auditor_email')
+        .or(lote.map((p) => `numero_fatura.like.${p}-%`).join(','))
+        .limit(2000);
+      return (data || []).filter((f) => !idsJa.has(f.id));
+    });
+    faturas.push(...extra);
+  }
+
   const porNumero = new Map();
   faturas.forEach((f) => {
-    const k = numeroSemZeros(f.numero_fatura);
+    const k = chaveNum(f.numero_fatura);
     porNumero.set(k, [...(porNumero.get(k) || []), f]);
   });
 
@@ -153,7 +183,7 @@ export async function conferirLinhas(db, linhas) {
   };
 
   return linhas.map((l) => {
-    const candidatos = porNumero.get(numeroSemZeros(l.numero_fatura)) || [];
+    const candidatos = porNumero.get(chaveNum(l.numero_fatura)) || [];
     const fat = l.cnpj_raiz
       ? candidatos.find((f) => f.cnpj_raiz_transportadora === l.cnpj_raiz || digitos(f.cnpj_transportadora).startsWith(l.cnpj_raiz))
       : candidatos.find((f) => nomesParecidos(l.transportadora_email, f.transportadora));
