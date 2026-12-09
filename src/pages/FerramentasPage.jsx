@@ -3,6 +3,7 @@ import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import { ImportarFluxoCard } from './LotacaoOperacaoPage';
 import { carregarVinculosTransportadoras, salvarVinculosTransportadoras, removerVinculoTransportadora } from '../services/vinculosTransportadorasService';
 import XmlMassaCard from '../components/XmlMassaCard';
+import XmlMassaOmsCard from '../components/XmlMassaOmsCard';
 import ImportarDoccobCard from '../components/ImportarDoccobCard';
 import FornecedoresComprasCadastro from '../components/FornecedoresComprasCadastro';
 import SlaAuditoriaConfig from '../components/SlaAuditoriaConfig';
@@ -1684,6 +1685,18 @@ export default function FerramentasPage({ transportadoras = [] }) {
           <span style={{fontSize:18,color:'var(--muted)'}}>{abaAberta==='xml-massa'?'△':'▽'}</span>
         </button>
         {abaAberta === 'xml-massa' && <XmlMassaCard />}
+      </div>
+
+      {/* Envio de XML ao OMS em massa */}
+      <div className="panel-card" style={{padding:0,overflow:'hidden'}}>
+        <button type="button" onClick={() => toggleAba('xml-massa-oms')} style={{width:'100%',display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 20px',border:'none',background:'none',textAlign:'left',cursor:'pointer',borderBottom:abaAberta==='xml-massa-oms'?'1px solid var(--border-soft)':'none'}}>
+          <div>
+            <div className="panel-title" style={{margin:0}}>📤 Enviar XML ao OMS em massa</div>
+            <div style={{fontSize:12,color:'var(--muted)',marginTop:2}}>Envia XMLs de CT-e de qualquer transportadora ao OMS — localiza a fatura automaticamente pela chave</div>
+          </div>
+          <span style={{fontSize:18,color:'var(--muted)'}}>{abaAberta==='xml-massa-oms'?'△':'▽'}</span>
+        </button>
+        {abaAberta === 'xml-massa-oms' && <XmlMassaOmsCard />}
       </div>
 
       {/* Importar faturas por DocCob */}
