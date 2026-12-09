@@ -4460,8 +4460,8 @@ export default function TabelasNegociacaoPage() {
                           <td>{Number(itemExibicao.peso_inicial || 0).toLocaleString('pt-BR')}</td>
                           <td>{Number(itemExibicao.peso_final || 0).toLocaleString('pt-BR')}</td>
                           <td>{formatMoney(itemExibicao.taxa_aplicada)}</td>
-                          <td>{Number(itemExibicao.frete_percentual || 0).toFixed(4)}</td>
-                          <td>{Number(itemExibicao.advalorem || 0).toFixed(4)}</td>
+                          <td>{(Number(itemExibicao.frete_percentual || 0) * 100).toFixed(2)}%</td>
+                          <td>{(Number(itemExibicao.advalorem || 0) * 100).toFixed(2)}%</td>
                           <td>{Number(itemExibicao.excesso_kg || 0) > 0 || Number(itemExibicao.valor_excedente || 0) > 0 ? (
                             <span>{Number(itemExibicao.excesso_kg || 0).toLocaleString('pt-BR')} kg · {formatMoney(itemExibicao.valor_excedente)}</span>
                           ) : '-'}</td>
