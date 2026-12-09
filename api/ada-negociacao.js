@@ -100,7 +100,7 @@ export default async function handler(req, res) {
 
   const { data: tabela, error: errTab } = await db
     .from('tabelas_negociacao')
-    .select('id, transportadora, canal, tipo_tabela, origem, uf_origem, status, generalidades')
+    .select('id, transportadora, canal, tipo_tabela, origem, uf_origem, status, generalidades, resumo_simulacao')
     .eq('id', negociacaoId).single();
   if (errTab || !tabela) return res.status(404).json({ error: 'Negociacao nao encontrada.' });
 
@@ -136,17 +136,34 @@ export default async function handler(req, res) {
     }
   }
 
+  const nRotas = conv.itens.filter((i) => i.tipo_item === 'ROTA').length;
+  const nCotacoes = conv.itens.filter((i) => i.tipo_item === 'COTACAO').length;
+  const nTaxas = conv.taxasDestino?.length || 0;
+
   const gen = generalidadesDoPacote(pacote, tabela.generalidades || {});
   const novoStatus = tabela.status === 'EM NEGOCIAÇÃO' ? 'EM TESTE' : tabela.status;
+
+  // Resumo para o card da negociacao (totais + historico de importacao).
+  const agora = new Date().toISOString();
+  const totais = { total: linhas.length, rotas: nRotas, cotacoes: nCotacoes };
+  const origens = Object.values(linhas.reduce((m, l) => {
+    const k = `${up(l.cidade_origem)}|${up(l.uf_origem)}`;
+    if (!m[k]) m[k] = { cidade: l.cidade_origem, uf: l.uf_origem, total: 0, rotas: 0, cotacoes: 0 };
+    m[k].total += 1;
+    if (l.dados_originais?.tipo_item === 'ROTA') m[k].rotas += 1; else m[k].cotacoes += 1;
+    return m;
+  }, {}));
+  const resumoAtual = tabela.resumo_simulacao && typeof tabela.resumo_simulacao === 'object' ? tabela.resumo_simulacao : {};
+  const historico = Array.isArray(resumoAtual.historico_rodadas) ? resumoAtual.historico_rodadas : [];
+  const entrada = { id: `1-${Date.now()}`, tipo_registro: 'IMPORTACAO', rodada: 1, criado_em: agora, tipos_importados: ['ROTA', 'COTACAO'], modo_substituicao: 'TOTAL', origem_importacao: 'ADA', arquivo: '', observacao: '', itens_importados: totais, itens_salvos_apos_importacao: totais, origens_detectadas: origens };
+  const resumo = { ...resumoAtual, rodada_atual: 1, ultima_importacao_em: agora, ultima_importacao: entrada, totais_itens: totais, origens_detectadas: origens, historico_rodadas: historico.concat([entrada]).slice(-30) };
+
   await db.from('tabelas_negociacao').update({
     generalidades: gen,
     origem_importacao: 'ADA',
     status: novoStatus,
+    resumo_simulacao: resumo,
   }).eq('id', negociacaoId);
-
-  const nRotas = conv.itens.filter((i) => i.tipo_item === 'ROTA').length;
-  const nCotacoes = conv.itens.filter((i) => i.tipo_item === 'COTACAO').length;
-  const nTaxas = conv.taxasDestino?.length || 0;
 
   return res.json({
     ok: true,
