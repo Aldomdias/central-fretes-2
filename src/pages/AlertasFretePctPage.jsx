@@ -7,6 +7,7 @@ import {
   listarTransportadorasNosAlertas,
   carregarConfigsCanais,
   carregarExcluidos,
+  carregarResumoAlertas,
   enviarEmailAlertasPercentuais,
   lerUltimoEnvioAutoPercentual,
   limparEnvioAlertasPercentuais,
@@ -630,6 +631,7 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
   const [transpDoCanal, setTranspDoCanal] = useState([]);
   const [msgExcl, setMsgExcl] = useState('');
   const [novoExcl, setNovoExcl] = useState({ transportadora: '', motivo: '' });
+  const [resumoBanco, setResumoBanco] = useState(null);
 
   const excluidos_canal = excluidos.filter((e) => !e.canal || e.canal === canal);
 
@@ -659,18 +661,23 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
 
   const carregar = useCallback(async () => {
     setCarregando(true);
+    const filtrosQuery = {
+      canal,
+      status: filtros.status,
+      limiarMinimo: Number(filtros.bandaMinima) || 0,
+      busca: filtros.busca,
+      email: filtros.email,
+      transportadora: filtros.transportadora,
+      dataInicio: filtros.dataInicio,
+      dataFim: filtros.dataFim,
+    };
     try {
-      const lista = await listarAlertasPercentuais({
-        canal,
-        status: filtros.status,
-        limiarMinimo: Number(filtros.bandaMinima) || 0,
-        busca: filtros.busca,
-        email: filtros.email,
-        transportadora: filtros.transportadora,
-        dataInicio: filtros.dataInicio,
-        dataFim: filtros.dataFim,
-      });
+      const [lista, resumo] = await Promise.all([
+        listarAlertasPercentuais(filtrosQuery),
+        carregarResumoAlertas(filtrosQuery),
+      ]);
       setAlertas(lista);
+      setResumoBanco(resumo);
       setSelecionados((atual) => new Set(lista.filter((a) => atual.has(a.id)).map((a) => a.id)));
     } catch (e) { setMsg(e.message); } finally { setCarregando(false); }
   }, [canal, filtros]);
@@ -843,22 +850,22 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
         <div className="panel-card" style={{ display: 'grid', gap: 14 }}>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             <div style={{ background: '#1D4ED8', borderRadius: 10, padding: '10px 18px', color: '#fff', minWidth: 110 }}>
-              <div style={{ fontSize: 26, fontWeight: 900 }}>{resumo.qtd}</div>
+              <div style={{ fontSize: 26, fontWeight: 900 }}>{(resumoBanco?.qtd ?? resumo.qtd).toLocaleString('pt-BR')}</div>
               <div style={{ fontSize: 11, opacity: .8 }}>CT-e(s) alertados</div>
             </div>
             <div style={{ background: '#fff', border: `2px solid ${corPct(resumo.avgPct)}40`, borderRadius: 10, padding: '10px 18px', minWidth: 110 }}>
               <div style={{ fontSize: 26, fontWeight: 900, color: corPct(resumo.avgPct) }}>{pctFmt(resumo.avgPct)}</div>
               <div style={{ fontSize: 11, color: '#64748b' }}>% médio frete/NF</div>
             </div>
-            {resumo.bandas.map((b) => (
+            {(resumoBanco?.bandas ?? resumo.bandas).map((b) => (
               <div key={b.pct} style={{ background: bgPct(b.pct + 1), border: `1px solid ${corPct(b.pct)}30`, borderRadius: 10, padding: '10px 18px', minWidth: 100 }}>
-                <div style={{ fontSize: 22, fontWeight: 800, color: corPct(b.pct) }}>{b.qtd}</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: corPct(b.pct) }}>{b.qtd.toLocaleString('pt-BR')}</div>
                 <div style={{ fontSize: 11, color: '#64748b' }}>≥ {b.pct}%</div>
               </div>
             ))}
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '10px 18px', minWidth: 110 }}>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{resumo.novos}</div>
-              <div style={{ fontSize: 11, color: '#64748b' }}>novo(s) · {resumo.enviados} enviado(s)</div>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{(resumoBanco?.novos ?? resumo.novos).toLocaleString('pt-BR')}</div>
+              <div style={{ fontSize: 11, color: '#64748b' }}>novo(s) · {(resumoBanco?.enviados ?? resumo.enviados).toLocaleString('pt-BR')} enviado(s)</div>
             </div>
           </div>
 
@@ -945,8 +952,8 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
           <button type="button" className="btn-secondary" disabled={ocupado || !alvo.length} onClick={limparEnvio}>Limpar envio ({alvoRotulo})</button>
           <button type="button" className="btn-secondary" disabled={!alertas.length} onClick={baixarLaudo}>⬇ Baixar laudo</button>
           <span style={{ fontSize: 12, color: '#475569' }}>
-            {resumo.qtd} CT-e(s) · {resumo.novos} novo(s) · {resumo.enviados} enviado(s)
-            {resumo.qtd >= LIMITE_LISTA_ALERTAS_PCT ? ` · mostrando os ${LIMITE_LISTA_ALERTAS_PCT.toLocaleString('pt-BR')} maiores` : ''}
+            {(resumoBanco?.qtd ?? resumo.qtd).toLocaleString('pt-BR')} CT-e(s) · {(resumoBanco?.novos ?? resumo.novos).toLocaleString('pt-BR')} novo(s) · {(resumoBanco?.enviados ?? resumo.enviados).toLocaleString('pt-BR')} enviado(s)
+            {alertas.length >= LIMITE_LISTA_ALERTAS_PCT ? ` · tabela mostrando os ${LIMITE_LISTA_ALERTAS_PCT.toLocaleString('pt-BR')} maiores` : ''}
           </span>
         </div>
 

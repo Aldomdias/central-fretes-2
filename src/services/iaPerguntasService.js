@@ -2,6 +2,7 @@ import { decidirCorrecao, EM_CURSO, licoesAprovadas, novaCorrecao, respondidaPor
 import { referenciasAda } from '../utils/adaConhecimento.js';
 import { conferenciaGravada, ehTarefaConferencia, gravarConferencia, janelaDaPergunta, lerListaFaturas } from '../utils/conferenciaFaturasEmail.js';
 import { getSupabaseClient } from '../lib/supabaseClient';
+import { criarTabelaNegociacao } from './tabelasNegociacaoService';
 
 export const CATEGORIAS_PERGUNTA = [
   { chave: 'FORMATAR_TABELA', label: 'Formatar tabela (modelo Verum/AMD)', dicaReferencia: 'Transportadora / origem / canal', pedeAnexo: true },
@@ -108,11 +109,35 @@ export async function listarPerguntas({ sessao, todas = false, limite = 300 } = 
 }
 
 // origem (opcional): de onde veio o pedido, para devolver o resultado la (ex.: Portal de tabelas fracionado).
-export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE', origem = null }) {
+// dadosNegociacao (opcional, só FORMATAR_TABELA): { transportadora, cidade, uf, canal, cnpj } — cria rascunho de negociação e guarda o ID em origem.
+export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE', origem = null, dadosNegociacao = null }) {
   const texto = String(pergunta || '').trim();
   if (texto.length < 10) throw new Error('Descreva a pergunta com um pouco mais de detalhe.');
   const nome = sessao?.nome || sessao?.email || 'Usuário';
   const anexos = await enviarAnexos(arquivos);
+
+  let origemFinal = origem;
+  if (categoria === 'FORMATAR_TABELA' && dadosNegociacao?.transportadora && dadosNegociacao?.canal) {
+    try {
+      const neg = await criarTabelaNegociacao({
+        transportadora: dadosNegociacao.transportadora,
+        cnpj_transportadora: dadosNegociacao.cnpj || '',
+        canal: dadosNegociacao.canal,
+        tipo_tabela: 'FRACIONADO',
+        tipo_negociacao: 'NOVA_TABELA',
+        origem: dadosNegociacao.cidade || '',
+        uf_origem: dadosNegociacao.uf || '',
+        status: 'EM NEGOCIAÇÃO',
+        status_gestao: 'EM_NEGOCIACAO',
+        usuario: sessao,
+        criado_por_nome: nome,
+      });
+      origemFinal = { ...(origem || {}), negociacao_id: neg.id, negociacao_tipo: 'FORMATAR_TABELA' };
+    } catch {
+      // Falha silenciosa: cria a pergunta sem negociação, a equipe cria manualmente depois.
+    }
+  }
+
   const { data, error } = await cliente().from('ia_perguntas').insert({
     usuario_id: sessao?.id ? String(sessao.id) : null,
     usuario_nome: nome,
@@ -123,10 +148,10 @@ export async function criarPergunta({ sessao, categoria, referencia, pergunta, a
     pergunta: texto,
     mensagens: [{ autor: 'usuario', nome, texto, em: agora(), anexos }],
     qtd_anexos: anexos.length,
-    ...(origem ? { origem } : {}),
+    ...(origemFinal ? { origem: origemFinal } : {}),
   }).select('*').single();
   if (error) {
-    if (origem && /origem/.test(error.message || '')) throw new Error('Falta aplicar a migration supabase/migrations/20261201_006_ia_perguntas_origem.sql.');
+    if (origemFinal && /origem/.test(error.message || '')) throw new Error('Falta aplicar a migration supabase/migrations/20261201_006_ia_perguntas_origem.sql.');
     throw erroAmigavel(error);
   }
   acionarAgenteNuvem(data);

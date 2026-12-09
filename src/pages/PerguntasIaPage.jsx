@@ -173,21 +173,103 @@ function CardConsumoIa() {
   );
 }
 
+const CANAIS_NEG = ['B2C', 'ATACADO', 'B2C+ATACADO'];
+
+const SUGESTOES_PERGUNTA = {
+  FORMATAR_TABELA: [
+    'Formatar a tabela anexa no modelo Verum/AMD e importar na negociação.',
+    'Formatar a tabela com grossup de ICMS {%} e importar na negociação.',
+    'Converter a tabela (B2C e ATACADO na mesma planilha) e criar uma negociação para cada canal.',
+  ],
+  TABELA: [
+    'Qual é a taxa atual de {transportadora} para a rota {origem} → {destino}?',
+    'Comparar as tabelas vigentes de {transportadora A} e {transportadora B} para a rota {origem}.',
+    'Verificar se a tabela de {transportadora} cobre todas as cidades de {UF}.',
+  ],
+  FATURA: [
+    'Por que a fatura {número} ainda não foi auditada?',
+    'Verificar divergência no CT-e {chave} da fatura {número}.',
+    'A fatura {número} está liberada para pagamento?',
+  ],
+  AUDITORIA: [
+    'Por que o robô não processou a fatura {número}?',
+    'Verificar por que o AMD do CT-e {chave} deu zero.',
+    'Listar CT-es da fatura {número} com diferença de valor acima de {R$}.',
+  ],
+  CTE: [
+    'O CT-e {chave} está entregue no sistema?',
+    'Por que o CT-e {chave} aparece sem tracking?',
+    'Verificar CT-e {chave}: chave correta, transportadora e valores batem com a NF?',
+  ],
+  AMD: [
+    'Recalcular o AMD do CT-e {chave} (cubagem {fator}).',
+    'Por que o AMD da fatura {número} ficou diferente do esperado?',
+    'Listar CT-es da fatura {número} em que o AMD ficou zerado.',
+  ],
+  ANALISE: [
+    'Comparar o custo simulado de {transportadora} com o realizado de {mês} por UF.',
+    'Analisar o saving potencial de migrar {volume} kg/mês para {transportadora}.',
+    'Qual transportadora tem o menor custo para a rota {origem} → {UF destino} no canal {canal}?',
+  ],
+};
+
+function CamposNegociacao({ dados, onChange }) {
+  const set = (k) => (e) => onChange({ ...dados, [k]: e.target.value });
+  return (
+    <div style={{ display: 'grid', gap: 8, padding: '10px 12px', background: 'var(--surface-alt, var(--surface))', border: '1px solid var(--border)', borderRadius: 8, fontSize: 12 }}>
+      <div style={{ fontWeight: 600, fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)' }}>Dados da negociação (criada automaticamente)</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
+        <label style={{ display: 'grid', gap: 3 }}>
+          Transportadora *
+          <input value={dados.transportadora || ''} onChange={set('transportadora')} placeholder="Ex.: PATRUS TRANSPORTES URGENTES" />
+        </label>
+        <label style={{ display: 'grid', gap: 3 }}>
+          Cidade de origem *
+          <input value={dados.cidade || ''} onChange={set('cidade')} placeholder="Ex.: Contagem" />
+        </label>
+        <label style={{ display: 'grid', gap: 3 }}>
+          UF
+          <input value={dados.uf || ''} onChange={set('uf')} placeholder="Ex.: MG" maxLength={2} style={{ width: 60 }} />
+        </label>
+        <label style={{ display: 'grid', gap: 3 }}>
+          Canal *
+          <select value={dados.canal || 'B2C'} onChange={set('canal')}>
+            {CANAIS_NEG.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+        <label style={{ display: 'grid', gap: 3 }}>
+          CNPJ (opcional)
+          <input value={dados.cnpj || ''} onChange={set('cnpj')} placeholder="00.000.000/0001-00" />
+        </label>
+      </div>
+    </div>
+  );
+}
+
 function NovaPergunta({ sessao, onCriada }) {
   const [categoria, setCategoria] = useState('FATURA');
   const [atendente, setAtendente] = useState('CLAUDE');
   const [referencia, setReferencia] = useState('');
   const [texto, setTexto] = useState('');
   const [arquivos, setArquivos] = useState([]);
+  const [dadosNeg, setDadosNeg] = useState({ transportadora: '', cidade: '', uf: '', canal: 'B2C', cnpj: '' });
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
   const { gravando, toggleMic, pararMic, disponivel: micDisponivel } = useMicrofone(setTexto);
+  const ehFormatarTabela = categoria === 'FORMATAR_TABELA';
   const cat = CATEGORIAS_PERGUNTA.find((c) => c.chave === categoria);
   const dica = cat?.dicaReferencia || '';
   const placeholders = {
-    FORMATAR_TABELA: 'Ex.: Formatar a tabela anexa da Transportadora X (origem Itajaí, B2C) no modelo Verum, vigência a partir de 01/01.',
+    FORMATAR_TABELA: 'Ex.: Formatar a tabela anexa no modelo Verum/AMD, vigência a partir de 01/01. Incluir observações sobre taxas extras se houver.',
     ANALISE: 'Ex.: Comparar o custo das transportadoras do anexo com o realizado de outubro por UF.',
   };
+
+  // Pré-preenche referência a partir dos campos estruturados
+  useEffect(() => {
+    if (!ehFormatarTabela) return;
+    const partes = [dadosNeg.transportadora, dadosNeg.cidade && dadosNeg.uf ? `${dadosNeg.cidade}/${dadosNeg.uf}` : dadosNeg.cidade, dadosNeg.canal].filter(Boolean);
+    if (partes.length) setReferencia(partes.join(' — '));
+  }, [ehFormatarTabela, dadosNeg.transportadora, dadosNeg.cidade, dadosNeg.uf, dadosNeg.canal]);
 
   const enviar = async (e) => {
     e.preventDefault();
@@ -196,10 +278,18 @@ function NovaPergunta({ sessao, onCriada }) {
     setErro('');
     try {
       if (cat?.pedeAnexo && !arquivos.length) throw new Error('Anexe a tabela que deve ser formatada.');
-      const nova = await criarPergunta({ sessao, categoria, referencia, pergunta: texto, arquivos, atendente });
+      if (ehFormatarTabela) {
+        if (!dadosNeg.transportadora.trim()) throw new Error('Informe a transportadora.');
+        if (!dadosNeg.cidade.trim()) throw new Error('Informe a cidade de origem.');
+      }
+      const nova = await criarPergunta({
+        sessao, categoria, referencia, pergunta: texto, arquivos, atendente,
+        dadosNegociacao: ehFormatarTabela ? dadosNeg : null,
+      });
       setTexto('');
       setReferencia('');
       setArquivos([]);
+      setDadosNeg({ transportadora: '', cidade: '', uf: '', canal: 'B2C', cnpj: '' });
       onCriada(nova);
     } catch (err) {
       setErro(err.message);
@@ -224,6 +314,21 @@ function NovaPergunta({ sessao, onCriada }) {
         </label>
         <SeletorAtendente categoria={categoria} valor={atendente} onChange={setAtendente} />
       </div>
+      {ehFormatarTabela && <CamposNegociacao dados={dadosNeg} onChange={setDadosNeg} />}
+      {SUGESTOES_PERGUNTA[categoria]?.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {SUGESTOES_PERGUNTA[categoria].map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setTexto(s)}
+              style={{ fontSize: 11, padding: '3px 10px', borderRadius: 20, border: '1px solid var(--border)', background: texto === s ? 'var(--accent, #3182ce)' : 'var(--surface)', color: texto === s ? '#fff' : 'var(--fg)', cursor: 'pointer', lineHeight: 1.4 }}
+            >
+              {s.length > 60 ? `${s.slice(0, 58)}…` : s}
+            </button>
+          ))}
+        </div>
+      )}
       <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
         Pergunta
         <div style={{ position: 'relative' }}>
@@ -250,7 +355,9 @@ function NovaPergunta({ sessao, onCriada }) {
       {erro && <div style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-          A IA passa de hora em hora, consulta os dados e responde aqui — com arquivos, quando for o caso (ex.: tabela pronta no modelo).
+          {ehFormatarTabela
+            ? 'Uma negociação em rascunho é criada assim que você enviar. A IA formata e cadastra as rotas/fretes nela.'
+            : 'A IA passa de hora em hora, consulta os dados e responde aqui — com arquivos, quando for o caso (ex.: tabela pronta no modelo).'}
         </span>
         <button type="submit" className="btn-primary" disabled={salvando || texto.trim().length < 10}>
           {salvando ? 'Enviando...' : 'Enviar pergunta'}

@@ -226,12 +226,7 @@ export async function limparEnvioAlertasPercentuais(ids = []) {
 
 export const LIMITE_LISTA_ALERTAS_PCT = 2000;
 
-export async function listarAlertasPercentuais({
-  canal = '', status = '', limiarMinimo = 0, busca = '', email = '',
-  transportadora = '', dataInicio = '', dataFim = '', criadoDesde = '',
-  tomadores = [], limite = LIMITE_LISTA_ALERTAS_PCT,
-} = {}) {
-  let query = client().from(TABELA).select('*').order('percentual_frete', { ascending: false }).limit(limite);
+function aplicarFiltrosQuery(query, { canal, status, email, transportadora, dataInicio, dataFim, limiarMinimo, tomadores, criadoDesde } = {}) {
   if (canal) query = query.eq('canal', canal);
   if (status) query = query.eq('status', status);
   if (Number(limiarMinimo) > 0) query = query.gte('percentual_frete', Number(limiarMinimo));
@@ -239,16 +234,71 @@ export async function listarAlertasPercentuais({
   if (email === 'pendente') query = query.is('email_enviado_em', null);
   const termosTomador = (tomadores || []).map((t) => String(t).trim().replace(/[%,()*]/g, ' ')).filter(Boolean);
   if (termosTomador.length) query = query.or(termosTomador.map((t) => `tomador_servico.ilike.%${t}%`).join(','));
-  if (transportadora.trim()) query = query.ilike('transportadora', `%${transportadora.trim().replace(/[%,]/g, ' ')}%`);
+  if (transportadora?.trim()) query = query.ilike('transportadora', `%${transportadora.trim().replace(/[%,]/g, ' ')}%`);
   if (dataInicio) query = query.gte('data_emissao', dataInicio);
   if (dataFim) query = query.lte('data_emissao', dataFim);
   if (criadoDesde) query = query.gte('criado_em', `${criadoDesde}T00:00:00-03:00`);
+  return query;
+}
+
+export async function listarAlertasPercentuais({
+  canal = '', status = '', limiarMinimo = 0, busca = '', email = '',
+  transportadora = '', dataInicio = '', dataFim = '', criadoDesde = '',
+  tomadores = [], limite = LIMITE_LISTA_ALERTAS_PCT,
+} = {}) {
+  const query = aplicarFiltrosQuery(
+    client().from(TABELA).select('*').order('percentual_frete', { ascending: false }).limit(limite),
+    { canal, status, limiarMinimo, email, transportadora, dataInicio, dataFim, criadoDesde, tomadores },
+  );
   const { data, error } = await query;
   if (error) throw new Error(`Não foi possível carregar os alertas. Detalhe: ${error.message}`);
   const termo = String(busca || '').trim().toLowerCase();
   if (!termo) return data || [];
   return (data || []).filter((a) => [a.numero_cte, a.chave_cte, a.transportadora, a.cidade_origem, a.cidade_destino]
     .some((v) => String(v || '').toLowerCase().includes(termo)));
+}
+
+/**
+ * Conta alertas via queries COUNT para contornar o limite max-rows do PostgREST.
+ * Retorna { qtd, novos, enviados, bandas } com números reais, independente do volume.
+ */
+export async function carregarResumoAlertas(filtros = {}) {
+  try {
+    const base = () => aplicarFiltrosQuery(
+      client().from(TABELA).select('*', { count: 'exact', head: true }),
+      filtros,
+    );
+    const [
+      { count: qtd },
+      { count: novos },
+      { count: enviados },
+      { count: b10 },
+      { count: b15 },
+      { count: b20 },
+      { count: b25 },
+    ] = await Promise.all([
+      base(),
+      base().eq('status', 'novo'),
+      base().not('email_enviado_em', 'is', null),
+      base().gte('percentual_frete', 10),
+      base().gte('percentual_frete', 15),
+      base().gte('percentual_frete', 20),
+      base().gte('percentual_frete', 25),
+    ]);
+    return {
+      qtd: qtd ?? 0,
+      novos: novos ?? 0,
+      enviados: enviados ?? 0,
+      bandas: [
+        { pct: 10, qtd: b10 ?? 0 },
+        { pct: 15, qtd: b15 ?? 0 },
+        { pct: 20, qtd: b20 ?? 0 },
+        { pct: 25, qtd: b25 ?? 0 },
+      ],
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function atualizarStatusAlertaPercentual(id, { status, observacao }, usuario = '') {

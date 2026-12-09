@@ -150,8 +150,27 @@ async function pegar(numero) {
       baixados.push(destino);
     }
   }
-  fs.writeFileSync(path.join(pasta, 'conversa.json'), JSON.stringify({ ...p, mensagens: conversa }, null, 2));
+  // Metadados úteis para a IA que vai trabalhar nesta pergunta
+  const metaNeg = p.origem?.negociacao_id ? {
+    negociacao_id: p.origem.negociacao_id,
+    transportadora: p.origem.transportadora || null,
+    cidade: p.origem.cidade || null,
+    uf: p.origem.uf || null,
+    canal: p.origem.canal || null,
+  } : null;
+  fs.writeFileSync(path.join(pasta, 'conversa.json'), JSON.stringify({ ...p, mensagens: conversa, _meta_negociacao: metaNeg }, null, 2));
+
   console.log(`#${p.numero} ${p.categoria}${p.referencia ? ` · ${p.referencia}` : ''} · de ${p.usuario_nome} (${p.usuario_email || '-'})`);
+
+  if (metaNeg) {
+    console.log(`\n╔══ NEGOCIAÇÃO PRÉ-CRIADA ════════════════════════════════════════╗`);
+    console.log(`  ID: ${metaNeg.negociacao_id}`);
+    if (metaNeg.transportadora) console.log(`  Transportadora: ${metaNeg.transportadora}`);
+    if (metaNeg.cidade) console.log(`  Origem: ${metaNeg.cidade}${metaNeg.uf ? `/${metaNeg.uf}` : ''} | Canal: ${metaNeg.canal || '?'}`);
+    console.log(`  Importar rotas e fretes diretamente nesta negociação (não criar nova).`);
+    console.log(`╚═════════════════════════════════════════════════════════════════╝\n`);
+  }
+
   conversa.forEach((m, i) => console.log(`\n--- msg ${i + 1} · ${m.autor} · ${m.nome || ''} · ${m.em || ''}\n${m.texto}${(m.anexos || []).length ? `\n[anexos: ${m.anexos.map((a) => a.nome).join(', ')}]` : ''}`));
   console.log(`\nPasta de trabalho: ${path.resolve(pasta)}`);
   if (baixados.length) console.log(`Anexos baixados:\n${baixados.map((b) => `  ${path.resolve(b)}`).join('\n')}`);
@@ -193,6 +212,22 @@ async function responder(numero) {
   }).eq('id', p.id);
   if (error) throw new Error(error.message);
   console.log(`#${p.numero} respondida (${status})${anexos.length ? ` com ${anexos.length} anexo(s)` : ''}.`);
+
+  // Atualiza status da negociação pré-criada (FORMATAR_TABELA com negociação vinculada)
+  const negId = p.origem?.negociacao_id;
+  if (negId) {
+    const statusNeg = op['negociacao-status'] && op['negociacao-status'] !== true
+      ? String(op['negociacao-status']).toUpperCase()
+      : status === 'RESPONDIDA' ? 'AGUARDANDO_REVISAO' : null;
+    if (statusNeg) {
+      const { error: eNeg } = await db.from('tabelas_negociacao').update({
+        status_gestao: statusNeg,
+        atualizado_em: agora(),
+      }).eq('id', negId);
+      if (eNeg) console.warn(`! nao atualizou negociacao ${negId}: ${eNeg.message}`);
+      else console.log(`>> Negociação ${negId} → ${statusNeg}`);
+    }
+  }
 }
 
 async function andamento(numero) {
@@ -216,7 +251,7 @@ try {
   else if (comando === 'responder') await responder(op._[0]);
   else if (comando === 'andamento') await andamento(op._[0]);
   else if (comando === 'devolver') await devolver(op._[0]);
-  else console.log('Uso: listar [--todas] | pegar <n> [--aviso "..."] | andamento <n> --texto "..." | responder <n> --texto-arquivo f.md [--anexo f.xlsx]... [--status ...] | devolver <n>');
+  else console.log('Uso: listar [--todas] | pegar <n> [--aviso "..."] | andamento <n> --texto "..." | responder <n> --texto-arquivo f.md [--anexo f.xlsx]... [--status ...] [--negociacao-status AGUARDANDO_REVISAO|...] | devolver <n>');
 } catch (e) {
   console.error(`Erro: ${e.message}`);
   process.exit(1);
