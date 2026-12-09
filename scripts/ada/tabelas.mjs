@@ -282,7 +282,8 @@ export function lerPedido(texto = '', referencia = '') {
   if (/\bfracao\b/.test(t)) d.escala = 'fração'; else if (/ja (e|sao|esta em) percentual|percentual mesmo/.test(t)) d.escala = 'percentual';
   if (/nao (sao |e |esta |estao )?(atendid|atende)|ignora[r]?|tira[r]? fora|descarta[r]?|desconsiderar|sem atendimento|nao (atend|cobre)/.test(t)) d.semPreco = 'não atendidas';
   if (/(advalorem|ad valorem)[^.]{0,40}(uma vez|uma so|mesmo)/.test(t)) d.advDuplo = 'uma vez'; else if (/(advalorem|ad valorem)[^.]{0,40}duas/.test(t)) d.advDuplo = 'duas';
-  if (/reajust/.test(t)) d.operacao = 'reajuste'; else if (/corre(c|ç)ao|corrigir|revis/.test(t)) d.operacao = 'correção'; else if (/tabela nova|nova tabela|\bnova\b|novo cadastro/.test(t)) d.operacao = 'nova';
+  if (/reajust/.test(t)) d.operacao = 'reajuste'; else if (/corre(c|ç)ao|corrigir|revis[aã]o|revisad[ao]/.test(t)) d.operacao = 'correção'; else if (/tabela nova|nova tabela|\bnova\b|novo cadastro/.test(t)) d.operacao = 'nova';
+  if (/\brevisa[r]?\b/.test(t)) d.revisar = true;
   const cub = t.match(/cubagem[^0-9]{0,20}(\d{2,4})\b/); if (cub) d.cubagem = Number(cub[1]);
   const tr = bruto.match(/transportadora\s*[:=-]?\s*([^\n,.;·(]{3,60})/i); if (tr) d.transportadora = tr[1].trim();
   return d;
@@ -526,6 +527,7 @@ function montarResultado(x) {
   const cidades = ibges.size || new Set(destinos.map((d) => `${norm(d.cidade)}|${d.uf}`)).size;
   const nomesDado = { transportadora: 'Transportadora', origem: 'Origem', canal: 'Canal', vigencia: 'Vigência', operacao: 'Tipo de pedido', icms: 'ICMS', cubagem: 'Cubagem (kg/m³)', excedente: 'Excedente', minimo: 'Mínimo' };
   const L = [];
+  if (dado.revisar?.valor) L.push('_Revisei tudo com o que você me passou até agora._', '');
   if (!arquivos.length) L.push('Não achei tabela anexada. Anexe a planilha (xlsx, xlsb, xls ou csv).');
   else {
     L.push(`**Formato:** ${formato}.`, '', '**O que eu li**');
