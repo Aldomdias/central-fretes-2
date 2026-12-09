@@ -116,6 +116,7 @@ export default function App() {
   });
   const [transportadoraSelecionadaId, setTransportadoraSelecionadaId] = useState(null);
   const [origemSelecionadaId, setOrigemSelecionadaId] = useState(null);
+  const [tituloAbaExtra, setTituloAbaExtra] = useState(null);
   const transportadorasMemo = useMemo(() => store.transportadoras, [store.transportadoras]);
 
   // Perfil/modulos vivem no Supabase; a sessao le do cache local, que so atualizava no
@@ -148,7 +149,19 @@ export default function App() {
     const paginaLabel = MODULOS_SISTEMA.find((modulo) => modulo.chave === paginaAtual)?.label || paginaAtual;
     entrarPresenca(sessao, paginaAtual, paginaLabel);
     definirPaginaTelemetria(paginaAtual, paginaLabel);
+    setTituloAbaExtra(null);
   }, [sessao, paginaAtual]);
+
+  useEffect(() => {
+    if (!sessao) {
+      document.title = 'AMD LOG | Central de Fretes';
+      return;
+    }
+    const paginaLabel = MODULOS_SISTEMA.find((modulo) => modulo.chave === paginaAtual)?.label || paginaAtual;
+    document.title = tituloAbaExtra
+      ? `${tituloAbaExtra} · ${paginaLabel} | AMD LOG`
+      : `${paginaLabel} | AMD LOG`;
+  }, [sessao, paginaAtual, tituloAbaExtra]);
 
   // Telemetria de consumo (modulo Consumo do Sistema): mede rede/CPU/RAM/tempo online.
   useEffect(() => {
@@ -290,9 +303,9 @@ export default function App() {
     'lotacao-transgp': <TransgpAuditoriaPage />,
     'painel-auditoria': <PainelAuditoriaPage />,
     'painel-operacao': <PainelOperacaoPage />,
-    faturas: <CentralAuditoriaFretesPage initialTab="faturas" filtroExterno={filtroFaturasExterno} onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} />,
-    'gestao-auditoria-fretes': <CentralAuditoriaFretesPage initialTab="gestao" onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} />,
-    'financeiro-auditoria': <CentralAuditoriaFretesPage initialTab="financeiro" onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} />,
+    faturas: <CentralAuditoriaFretesPage initialTab="faturas" filtroExterno={filtroFaturasExterno} onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} onTituloAba={setTituloAbaExtra} />,
+    'gestao-auditoria-fretes': <CentralAuditoriaFretesPage initialTab="gestao" onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} onTituloAba={setTituloAbaExtra} />,
+    'financeiro-auditoria': <CentralAuditoriaFretesPage initialTab="financeiro" onMudarPagina={mudarPagina} onAbrirTransportadoras={abrirTransportadoras} onTituloAba={setTituloAbaExtra} />,
     tratativas: <TratativasPage />,
     'perda-realizado': <PerdaRealizadoPage />,
     'oportunidade-origem': <OportunidadeOrigemPage />,

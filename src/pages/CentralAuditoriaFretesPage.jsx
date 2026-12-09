@@ -4679,7 +4679,7 @@ function FaturasExcluidasGestao({ versao = 0 }) {
   );
 }
 
-function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTransportadoras, filtrosIniciais = null }) {
+function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTransportadoras, filtrosIniciais = null, onTituloAba }) {
   const mostrarAuditoriaAvulsa = modo === 'auditoria-cte';
   const mostrarFaturas = modo === 'faturas';
   const sessao = carregarSessao();
@@ -4722,6 +4722,17 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
   const [progressoCanais, setProgressoCanais] = useState(null);
   const [progressoImportacao, setProgressoImportacao] = useState(null);
   const [aberta, setAberta] = useState(null);
+  useEffect(() => {
+    if (!onTituloAba) return;
+    if (aberta) {
+      const nf = aberta.numero_fatura ? ` ${aberta.numero_fatura}` : '';
+      onTituloAba(`${aberta.transportadora || ''}${nf}`.trim() || null);
+    } else if (filtro) {
+      onTituloAba(filtro.trim() || null);
+    } else {
+      onTituloAba(null);
+    }
+  }, [aberta, filtro, onTituloAba]);
   // Vinda do aviso fixo "abrir fatura N [transportadora]": acha e abre direto, sem
   // precisar clicar na linha. A transportadora e so o desempate quando o numero repete.
   const [numeroFaturaAbrirAuto, setNumeroFaturaAbrirAuto] = useState(() => filtrosIniciais?.abrirNumeroFatura || '');
@@ -11195,7 +11206,7 @@ function SimpleTable({ headers, rows, empty = 'Nenhum registro encontrado.' }) {
   );
 }
 
-export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', embedded = false, onMudarPagina, onAbrirTransportadoras, filtroExterno = null, somenteImportacao = '' }) {
+export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', embedded = false, onMudarPagina, onAbrirTransportadoras, filtroExterno = null, somenteImportacao = '', onTituloAba }) {
   const [tab, setTab] = useState(initialTab);
   const [state, setState] = useState(null);
   const [erro, setErro] = useState('');
@@ -11370,7 +11381,7 @@ export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', e
   if (!state) return <div className="panel-card">{erro ? `Erro: ${erro}` : 'Carregando Plataforma de Auditoria de Fretes...'}</div>;
 
   // Janela da Central de importacoes do Dashboard: so o importador pedido.
-  if (somenteImportacao === 'faturas') return <Faturas state={state} onState={setState} modo="importacao" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} />;
+  if (somenteImportacao === 'faturas') return <Faturas state={state} onState={setState} modo="importacao" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} onTituloAba={onTituloAba} />;
   if (somenteImportacao === 'sap') {
     if (state.modo === 'SUPABASE' && !financeiroExtrasProntos) return <div className="panel-card">Carregando dados da Central Financeira...</div>;
     return <Financeiro state={state} onState={setState} somenteImportacao />;
@@ -11392,7 +11403,7 @@ export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', e
   }
 
   if (embedded) {
-    return <Faturas state={state} onState={setState} modo={initialTab === 'auditoria-cte' ? 'auditoria-cte' : 'faturas'} onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} />;
+    return <Faturas state={state} onState={setState} modo={initialTab === 'auditoria-cte' ? 'auditoria-cte' : 'faturas'} onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} onTituloAba={onTituloAba} />;
   }
 
   return (
@@ -11429,8 +11440,8 @@ export default function CentralAuditoriaFretesPage({ initialTab = 'dashboard', e
           fornecedorFiltro={painelFornecedorFiltro} setFornecedorFiltro={setPainelFornecedorFiltro}
         />
       )}
-      {tab === 'faturas' && <Faturas key={filtrosIniciaisFaturas?.chave || 'faturas'} state={state} onState={setState} modo="faturas" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} filtrosIniciais={filtrosIniciaisFaturas} />}
-      {tab === 'auditoria-cte' && <Faturas state={state} onState={setState} modo="auditoria-cte" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} />}
+      {tab === 'faturas' && <Faturas key={filtrosIniciaisFaturas?.chave || 'faturas'} state={state} onState={setState} modo="faturas" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} filtrosIniciais={filtrosIniciaisFaturas} onTituloAba={onTituloAba} />}
+      {tab === 'auditoria-cte' && <Faturas state={state} onState={setState} modo="auditoria-cte" onMudarPagina={onMudarPagina} onAbrirTransportadoras={onAbrirTransportadoras} onTituloAba={onTituloAba} />}
       {tab === 'aprovacao' && <AprovacaoGestao state={state} onState={setState} />}
       {tab === 'gestao' && <Gestao state={state} onState={setState} />}
       {tab === 'financeiro' && <Financeiro state={state} onState={setState} />}
