@@ -189,13 +189,16 @@ function nomeMesSaving(valor) {
   return nome.charAt(0).toUpperCase() + nome.slice(1);
 }
 
-function gerarHtmlLaudoSavingsExecutivo(tabelas = [], negociacoes = [], resultados = {}, { apenasMesesFechados = false } = {}) {
+function gerarHtmlLaudoSavingsExecutivo(tabelas = [], negociacoes = [], resultados = {}, { apenasMesesFechados = false, transportadorasExcluidas = new Set() } = {}) {
   const calculadas = negociacoes.filter((item) => resultados[item.id]);
+  // Calcula totais e saving só pelas transportadoras na contagem (mesmo critério da tela).
+  const calculadasNaContagem = calculadas.filter((item) => !transportadorasExcluidas.has(item.transportadora));
   const aguardando = negociacoes.filter((item) => !resultados[item.id]);
   const emAndamento = (tabelas || []).filter((t) => !['APROVADA_GESTOR', 'PUBLICADA_OFICIAL', 'RECUSADA', 'CANCELADA', 'SUBSTITUIDA'].includes(t.status_gestao));
-  const savingRealizado = calculadas.reduce((acc, item) => acc + Number(resultados[item.id]?.totais?.saving || 0), 0);
+  // Saving total usa só transportadoras na contagem (sem as desligadas na tela).
+  const savingRealizado = calculadasNaContagem.reduce((acc, item) => acc + Number(resultados[item.id]?.totais?.saving || 0), 0);
   const savingProjetado = negociacoes.reduce((acc, item) => acc + Number(item.savingProjetado || 0), 0);
-  const savingProjetadoIniciado = calculadas.reduce((acc, item) => acc + Number(item.savingProjetado || 0), 0);
+  const savingProjetadoIniciado = calculadasNaContagem.reduce((acc, item) => acc + Number(item.savingProjetado || 0), 0);
   // Mês corrente sempre vem incompleto (CT-es ainda entrando) — "meses fechados"
   // usa o mês anterior como referência de "Realizado no mês", pra não misturar
   // um mês parcial com os outros já fechados na mesma tabela.
@@ -206,9 +209,9 @@ function gerarHtmlLaudoSavingsExecutivo(tabelas = [], negociacoes = [], resultad
   const mesFechadoISO = new Date(Date.UTC(Number(mesCorrenteISO.slice(0, 4)), Number(mesCorrenteISO.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
   const competenciaAtualYYYYMM = apenasMesesFechados ? mesFechadoISO : mesCorrenteISO;
   const competenciaAtual = `${competenciaAtualYYYYMM}-01`;
-  const primeiroCteGeral = calculadas.map((item) => resultados[item.id]?.primeiroCte).filter(Boolean).sort()[0] || '';
+  const primeiroCteGeral = calculadasNaContagem.map((item) => resultados[item.id]?.primeiroCte).filter(Boolean).sort()[0] || '';
   const porMes = new Map();
-  calculadas.forEach((item) => {
+  calculadasNaContagem.forEach((item) => {
     (resultados[item.id]?.mensal || [])
       .filter((mes) => !apenasMesesFechados || String(mes.competencia).slice(0, 7) < mesCorrenteISO)
       .forEach((mes) => {
@@ -228,7 +231,7 @@ function gerarHtmlLaudoSavingsExecutivo(tabelas = [], negociacoes = [], resultad
   });
   const meses = [...porMes.values()].sort((a, b) => a.competencia.localeCompare(b.competencia));
   meses.forEach((mes) => {
-    mes.projetado = calculadas.reduce((acc, item) => {
+    mes.projetado = calculadasNaContagem.reduce((acc, item) => {
       const primeiro = resultados[item.id]?.primeiroCte;
       return primeiro && primeiro.slice(0, 7) <= mes.competencia.slice(0, 7)
         ? acc + Number(item.savingProjetado || 0)
@@ -256,7 +259,7 @@ function gerarHtmlLaudoSavingsExecutivo(tabelas = [], negociacoes = [], resultad
     porTransportadora.set(chave, atual);
   });
   const ranking = [...porTransportadora.values()].sort((a, b) => b.realizado - a.realizado);
-  const confirmadasPorTabela = calculadas.filter((item) => resultados[item.id]?.confirmadoPorTabela);
+  const confirmadasPorTabela = calculadasNaContagem.filter((item) => resultados[item.id]?.confirmadoPorTabela);
   const mesInicial = meses[0]?.competencia;
   const mesFinal = meses[meses.length - 1]?.competencia;
   const periodoLabel = mesInicial && mesFinal
@@ -419,15 +422,35 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
   // Flag geral: quando ligada (padrão), o saving mostrado troca as linhas negativas
   // e sem histórico pelo valor confirmado por tabela (quando já calculado). Desligada,
   // volta a mostrar só o % histórico puro, sem nenhum valor de tabela.
-  const [usarConfirmacaoTabela, setUsarConfirmacaoTabela] = useState(true);
+  // Persiste no localStorage para sobreviver ao reload (preferência de exibição por browser).
+  const [usarConfirmacaoTabela, setUsarConfirmacaoTabela] = useState(() => {
+    try { const v = localStorage.getItem('savings_usarConfirmacaoTabela'); return v !== null ? v === 'true' : true; } catch { return true; }
+  });
   // Quando ligada (junto com usarConfirmacaoTabela), o saving por tabela é contado
   // só quando positivo — confirma que a transportadora é mais barata que o atual.
   // Se a tabela também der negativo, o saving da rota/negociação vira 0 (não penaliza,
   // mas também não computa ganho onde não há).
-  const [apenasDesempenhoPositivo, setApenasDesempenhoPositivo] = useState(false);
+  const [apenasDesempenhoPositivo, setApenasDesempenhoPositivo] = useState(() => {
+    try { const v = localStorage.getItem('savings_apenasDesempenhoPositivo'); return v !== null ? v === 'true' : false; } catch { return false; }
+  });
   // Laudo/e-mail: exclui o mês corrente (sempre parcial) do "Realizado no mês"
   // e da evolução mensal, usando o último mês fechado como referência.
-  const [apenasMesesFechados, setApenasMesesFechados] = useState(true);
+  const [apenasMesesFechados, setApenasMesesFechados] = useState(() => {
+    try { const v = localStorage.getItem('savings_apenasMesesFechados'); return v !== null ? v === 'true' : true; } catch { return true; }
+  });
+
+  function setUsarConfirmacaoTabelaComPersistencia(val) {
+    try { localStorage.setItem('savings_usarConfirmacaoTabela', String(val)); } catch { /* */ }
+    setUsarConfirmacaoTabela(val);
+  }
+  function setApenasDesempenhoPositivoComPersistencia(val) {
+    try { localStorage.setItem('savings_apenasDesempenhoPositivo', String(val)); } catch { /* */ }
+    setApenasDesempenhoPositivo(val);
+  }
+  function setApenasMesesFechadosComPersistencia(val) {
+    try { localStorage.setItem('savings_apenasMesesFechados', String(val)); } catch { /* */ }
+    setApenasMesesFechados(val);
+  }
   // Confirmação de período antes de gerar laudo/e-mail: null = fechado; senão
   // guarda qual ação ('laudo' | 'email' | 'recorte') está pendente de confirmar.
   const [laudoPendente, setLaudoPendente] = useState(null);
@@ -1207,8 +1230,8 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
   function confirmarEBaixarLaudo() {
     const acao = laudoPendente;
     setLaudoPendente(null);
-    if (acao === 'email') { baixarEmailSavings(tabelas, negociacoesFiltradas, resultadosExibidos, { apenasMesesFechados }); return; }
-    baixarLaudoSavings(tabelas, negociacoesFiltradas, resultadosExibidos, { apenasMesesFechados });
+    if (acao === 'email') { baixarEmailSavings(tabelas, negociacoesFiltradas, resultadosExibidos, { apenasMesesFechados, transportadorasExcluidas }); return; }
+    baixarLaudoSavings(tabelas, negociacoesFiltradas, resultadosExibidos, { apenasMesesFechados, transportadorasExcluidas });
   }
 
   return (
@@ -1222,7 +1245,7 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
               <strong>Meses com dado calculado:</strong> {competenciasNoRecorte.length ? competenciasNoRecorte.map((c) => nomeMesSaving(`${c}-01`)).join(', ') : 'nenhum ainda'}
             </div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 6, padding: '8px 10px', background: '#f8fafc', borderRadius: 8 }}>
-              <input type="checkbox" checked={apenasMesesFechados} onChange={(e) => setApenasMesesFechados(e.target.checked)} />
+              <input type="checkbox" checked={apenasMesesFechados} onChange={(e) => setApenasMesesFechadosComPersistencia(e.target.checked)} />
               Só meses fechados (exclui {nomeMesSaving(`${mesCorrenteAtualISO}-01`)}, ainda incompleto)
             </label>
             <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 16px' }}>
@@ -1343,15 +1366,15 @@ export default function GestaoSavingsAprovados({ tabelas = [], podeDevolver = fa
               {painelConfirmarAberto ? 'Ocultar confirmar por tabela' : 'Confirmar por tabela'}
             </button>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#334155' }} title="Ligado: troca os negativos e as rotas sem histórico pelo valor confirmado por tabela (quando já calculado). Desligado: mostra só o % histórico puro.">
-              <input type="checkbox" checked={usarConfirmacaoTabela} onChange={(e) => setUsarConfirmacaoTabela(e.target.checked)} />
+              <input type="checkbox" checked={usarConfirmacaoTabela} onChange={(e) => setUsarConfirmacaoTabelaComPersistencia(e.target.checked)} />
               Considerar confirmação por tabela
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: usarConfirmacaoTabela ? '#334155' : '#94a3b8' }} title="Só conta o saving por tabela quando ele é positivo (transportadora mais barata que o mercado atual). Tabela negativa vira 0 — não penaliza, mas também não computa ganho onde não há. Exige 'Considerar confirmação por tabela' ligado.">
-              <input type="checkbox" checked={apenasDesempenhoPositivo} disabled={!usarConfirmacaoTabela} onChange={(e) => setApenasDesempenhoPositivo(e.target.checked)} />
+              <input type="checkbox" checked={apenasDesempenhoPositivo} disabled={!usarConfirmacaoTabela} onChange={(e) => setApenasDesempenhoPositivoComPersistencia(e.target.checked)} />
               Apenas diferença positiva
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#334155' }} title="No laudo/e-mail: ignora o mês corrente (sempre incompleto, CT-es ainda entrando) no 'Realizado no mês' e na evolução mensal, usando o último mês fechado como referência.">
-              <input type="checkbox" checked={apenasMesesFechados} onChange={(e) => setApenasMesesFechados(e.target.checked)} />
+              <input type="checkbox" checked={apenasMesesFechados} onChange={(e) => setApenasMesesFechadosComPersistencia(e.target.checked)} />
               Laudo só com meses fechados
             </label>
             {progressoTodas ? (
