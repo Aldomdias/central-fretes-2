@@ -19,6 +19,11 @@ export const CONVERTE = ['F1', 'F3', 'F4', 'F6'];
 // Linhas no formato que o importador do AMD espera, com os numeros ja lidos pelo parser central.
 function linhasModelo(aba) {
   const titulos = aba.linhas[aba.cab.i].map(cabecalho);
+  // VERUM_FRETES e GENERALIDADES: lerAbas pula a conversão % (o importador leria o Excel direto).
+  // No caminho ADA os valores já vêm do linhas[]: converte aqui as células formatadas como %.
+  const pctCols = ['VERUM_FRETES', 'GENERALIDADES'].includes(aba.papel)
+    ? new Set((aba.pct || []).map(([, j]) => j))
+    : new Set();
   return dadosDaAba(aba).map(({ l, n }) => {
     const row = { __rowNum: n };
     titulos.forEach((t, j) => {
@@ -28,6 +33,7 @@ function linhasModelo(aba) {
       else if (/^peso/.test(t) && txt(v)) v = peso(v) ?? v;
       else if (!TEXTO.test(t) && typeof v === 'string' && txt(v)) v = num(v) ?? v;
       else if (/ibge|cep/.test(t)) v = txt(v).replace(/\D/g, '');
+      if (typeof v === 'number' && pctCols.has(j)) v = Math.round(v * 1e8) / 1e6;
       row[t] = v;
     });
     return row;
@@ -141,14 +147,23 @@ export function converter(triagem, { nomeOrigem = '', ibgeOrigem = '', fimVigenc
   if (genRows.length) {
     generalidades = rodar('generalidades', genRows).gen;
     informadas = Object.keys(generalidades).filter((k) => k !== 'observacoes');
+    // Alíquota fixa de ICMS nunca é usada: o AMD calcula pelo estado a estado quando incideIcms=true.
+    informadas = informadas.filter((k) => k !== 'aliquotaIcms');
+    delete generalidades.aliquotaIcms;
   } else if (codigo !== 'F6') {
     const lida = Object.fromEntries(lido.taxasLidas.map(([n, v]) => [n, num(v)]));
     generalidades = { tipoCalculo: cotacoes.lista.some((c) => c.valorFixo > 0) ? 'FAIXA_DE_PESO' : 'PERCENTUAL', observacoes: '' };
     const por = (k, v) => { if (v !== null && v !== undefined) { generalidades[k] = v; informadas.push(k); } };
     informadas.push('tipoCalculo');
-    por('gris', lida.GRIS); por('pedagio', lida['Pedágio']); por('tas', lida.TAS); por('ctrc', lida.CTRC); por('adValorem', lida['Ad valorem']);
+    por('gris', lida.GRIS); por('pedagio', lida['Pedágio']); por('tas', lida.TAS); por('ctrc', lida.CTRC);
     por('cubagem', d.cubagem ? num(d.cubagem) : null);
     if (d.icms) por('incideIcms', d.icms === 'a incluir');
+  }
+  // Ad valorem fica nas cotações (por rota); se vier também nas generalidades, zerar para evitar cobrança dupla.
+  if (generalidades?.adValorem > 0 && cotacoes.lista.some((c) => (c.adVal ?? 0) > 0)) {
+    descartar('generalidades', `ad valorem zerado (${generalidades.adValorem}% nas generalidades, mas já está nas cotações por rota — aplicar duas vezes seria cobrança dupla)`, 1);
+    generalidades.adValorem = 0;
+    informadas = informadas.filter((k) => k !== 'adValorem');
   }
 
   const nomesRota = new Set(rotas.lista.map((r) => norm(r.cotacao)));
