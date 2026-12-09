@@ -2,9 +2,6 @@
 //
 //   node scripts/conferencia-faturas-email.mjs janela
 //        -> mostra a janela de datas a conferir hoje e as caixas de e-mail
-//   node scripts/conferencia-faturas-email.mjs extrair [--inicio AAAA-MM-DD --fim AAAA-MM-DD] [--gravar] [--pergunta N]
-//        -> usa Graph API (AZURE_TENANT_ID/CLIENT_ID/CLIENT_SECRET no .env) para buscar faturas nas caixas de e-mail,
-//           salva emails-extraidos-XXXXXXXX.json e, com --gravar, encadeia direto no gravar
 //   node scripts/conferencia-faturas-email.mjs gravar <arquivo.csv|xlsx|json> [--pergunta N] [--inicio AAAA-MM-DD --fim AAAA-MM-DD]
 //        -> confere cada fatura do arquivo com a AMD, grava no painel, reconfere as pendentes antigas e gera
 //           _saida/conferencia-faturas/<data>/ (relatorio.xlsx + resposta.md prontos para responder a pergunta)
@@ -79,129 +76,14 @@ async function gravar() {
   if (op.pergunta) console.log(`\nPara responder: node scripts/ia-perguntas-atender.mjs responder ${op.pergunta} --texto-arquivo "${arqMd}" --anexo "${arqXlsx}" --tipo TAREFA`);
 }
 
-// ── Graph API helpers ──────────────────────────────────────────────────────────
-
-async function getGraphToken() {
-  const tenantId = lerEnv('AZURE_TENANT_ID');
-  const clientId = lerEnv('AZURE_CLIENT_ID');
-  const clientSecret = lerEnv('AZURE_CLIENT_SECRET');
-  if (!tenantId || !clientId || !clientSecret)
-    throw new Error('Credenciais Graph API não configuradas. Preencha AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET no .env');
-  const params = new URLSearchParams({ client_id: clientId, client_secret: clientSecret, scope: 'https://graph.microsoft.com/.default', grant_type: 'client_credentials' });
-  const res = await fetch(`https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: params.toString() });
-  if (!res.ok) throw new Error(`Token Graph API: ${res.status} ${await res.text()}`);
-  const { access_token } = await res.json();
-  return access_token;
-}
-
-function ehEmailFatura(email) {
-  const sub = (email.subject || '').toLowerCase();
-  if (/rastreamento|comprovante.*entrega|ocorr[eê]n|baixa.*realizada|entrega.*realiz/i.test(sub)) return false;
-  if (/arquivo\s+edi.*ocorren|edi.*ocorren/i.test(sub)) return false;
-  if (/conhecimento|cte\/|fatura|fechamento|doccob|boleto|nf-?e|nfs-?e/i.test(sub)) return true;
-  return false;
-}
-
-function extrairCamposEmail(email, mailbox) {
-  const sub = email.subject || '';
-  const corpo = email.bodyPreview || '';
-  let tipo = 'FATURA';
-  if (/conhecimento|cte\//i.test(sub)) tipo = 'CTE';
-  else if (/doccob/i.test(sub)) tipo = 'DOCCOB';
-  else if (/boleto/i.test(sub)) tipo = 'BOLETO';
-
-  let numero_fatura = '';
-  const mCTE = sub.match(/CTE\/0*(\d+)/i) || sub.match(/Conhecimento[^-]*-\s*0*(\d{5,})/i);
-  if (mCTE) numero_fatura = mCTE[1];
-  if (!numero_fatura) {
-    const mNum = corpo.match(/n[uú]mero\s+0*(\d{5,})/i) || sub.match(/fatura\s*[nNº°]?\s*0*(\d{3,})/i) || corpo.match(/fatura\s*[nNº°]?\s*0*(\d{3,})/i);
-    if (mNum) numero_fatura = mNum[1];
-  }
-
-  let valor = '';
-  const mValor = corpo.match(/no valor de R\$\s*([\d.,]+)/i) || corpo.match(/VALOR\s*FRETE:\s*([\d.,]+)/i);
-  if (mValor) valor = mValor[1].replace(/\./g, '').replace(',', '.');
-
-  let cnpj = '';
-  const mChave = corpo.match(/Chave:\s*(\d{44})/i);
-  if (mChave) {
-    const c = mChave[1];
-    cnpj = `${c.slice(3, 5)}.${c.slice(5, 8)}.${c.slice(8, 11)}/${c.slice(11, 15)}-${c.slice(15, 17)}`;
-  }
-
-  return {
-    recebido_em: (email.receivedDateTime || '').slice(0, 10),
-    caixa: /^fatura@/i.test(mailbox) ? 'FATURAS' : 'EDI',
-    tipo,
-    remetente: email.from?.emailAddress?.address || '',
-    assunto: sub,
-    transportadora: email.from?.emailAddress?.name || email.from?.emailAddress?.address?.split('@')[1]?.split('.')[0] || '',
-    cnpj,
-    numero_fatura,
-    valor,
-    vencimento: '',
-    observacao: '',
-  };
-}
-
-async function buscarEmailsMailbox(token, mailbox, inicio, fim) {
-  const linhas = [];
-  const isoI = `${inicio}T00:00:00Z`, isoF = `${fim}T23:59:59Z`;
-  let url = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages?$select=id,subject,from,receivedDateTime,bodyPreview,hasAttachments&$filter=receivedDateTime ge ${isoI} and receivedDateTime le ${isoF}&$top=100&$orderby=receivedDateTime desc`;
-  for (let paginas = 0; url && paginas < 50; paginas++) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) throw new Error(`Erro ${mailbox}: ${res.status} ${await res.text()}`);
-    const { value = [], '@odata.nextLink': next } = await res.json();
-    for (const email of value) if (ehEmailFatura(email)) linhas.push(extrairCamposEmail(email, mailbox));
-    url = next || null;
-  }
-  return linhas;
-}
-
-async function extrair() {
-  const token = await getGraphToken();
-  const j = await janelaHoje();
-  const inicio = op.inicio || j.inicio;
-  const fim = op.fim || j.fim;
-  const caixas = j.caixas;
-  console.log(`Extraindo faturas de ${dataBr(inicio)} a ${dataBr(fim)} de ${caixas.length} caixas...`);
-
-  const todas = [];
-  for (const mailbox of caixas) {
-    const linhas = await buscarEmailsMailbox(token, mailbox, inicio, fim);
-    console.log(`  ${mailbox}: ${linhas.length} fatura(s) encontrada(s)`);
-    todas.push(...linhas);
-  }
-  // Remove duplicatas (mesmo e-mail em ambas as caixas)
-  const vistas = new Set();
-  const unicas = todas.filter((l) => { const k = `${l.remetente}|${l.assunto}|${l.recebido_em}`; if (vistas.has(k)) return false; vistas.add(k); return true; });
-
-  const pasta = path.join('_saida', 'conferencia-faturas', hojeBrasilia());
-  fs.mkdirSync(pasta, { recursive: true });
-  const arqJson = path.join(pasta, `emails-extraidos-${inicio.replace(/-/g, '')}-${fim.replace(/-/g, '')}.json`);
-  fs.writeFileSync(arqJson, JSON.stringify(unicas, null, 2));
-  console.log(`\nTotal: ${unicas.length} (${unicas.filter((l) => l.numero_fatura).length} com número, ${unicas.filter((l) => !l.numero_fatura).length} sem número)`);
-  console.log(`Arquivo: ${path.resolve(arqJson)}`);
-
-  if (op.gravar !== undefined) {
-    op._[0] = arqJson;
-    await gravar();
-  } else {
-    console.log(`\nPara conferir: node scripts/conferencia-faturas-email.mjs gravar "${arqJson}"${op.pergunta ? ` --pergunta ${op.pergunta}` : ''}`);
-  }
-}
-
-// ── Comandos ──────────────────────────────────────────────────────────────────
-
 try {
   if (comando === 'janela') {
     const j = await janelaHoje();
     console.log(`Janela de hoje: e-mails recebidos de ${dataBr(j.inicio)} a ${dataBr(j.fim)} (00:00 a 23:59, horário de Brasília).`);
     console.log(`Caixas: ${(j.caixas || []).join(', ') || '(configurar no painel)'}`);
-  } else if (comando === 'extrair') await extrair();
-  else if (comando === 'gravar') await gravar();
+  } else if (comando === 'gravar') await gravar();
   else if (comando === 'reconferir') console.log(await reconferirPendentes(db));
-  else console.log('Uso: janela | extrair [--inicio D --fim D] [--gravar] [--pergunta N] | gravar <arquivo> [--pergunta N] | reconferir');
+  else console.log('Uso: janela | gravar <arquivo.csv|xlsx|json> [--pergunta N] [--inicio D --fim D] | reconferir');
 } catch (e) {
   console.error(`Erro: ${e.message}`);
   process.exit(1);
