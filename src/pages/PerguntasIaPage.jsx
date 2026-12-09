@@ -35,6 +35,9 @@ import {
   processarAgora,
   STATUS_PERGUNTA,
   ultimaRodadaIa,
+  listarTransportadorasComTabelaFisica,
+  listarOrigensTabelaFisica,
+  buscarDadosValidacaoTabela,
 } from '../services/iaPerguntasService';
 import { LicoesAda } from '../components/AdaCorrecoes';
 import { dataHora, DetalhePergunta, estilos, Selo, SeletorArquivos, SeletorAtendente } from '../components/PerguntaDetalhe';
@@ -176,6 +179,11 @@ function CardConsumoIa() {
 const CANAIS_NEG = ['B2C', 'ATACADO', 'B2C+ATACADO'];
 
 const SUGESTOES_PERGUNTA = {
+  VALIDAR_TABELA: [
+    'Verificar se todas as faixas de peso e valores estão corretos.',
+    'Conferir se as taxas (GRIS, ad valorem, TDA, pedágio) batem com o original.',
+    'Identificar rotas que estão no original mas faltam no cadastro.',
+  ],
   FORMATAR_TABELA: [
     'Formatar a tabela anexa no modelo Verum/AMD e importar na negociação.',
     'Formatar a tabela com grossup de ICMS {%} e importar na negociação.',
@@ -212,6 +220,99 @@ const SUGESTOES_PERGUNTA = {
     'Qual transportadora tem o menor custo para a rota {origem} → {UF destino} no canal {canal}?',
   ],
 };
+
+function CamposValidarTabela({ dados, onChange }) {
+  const [transportadoras, setTransportadoras] = useState([]);
+  const [origens, setOrigens] = useState([]);
+  const [preview, setPreview] = useState(null);
+  const [carregando, setCarregando] = useState(false);
+
+  useEffect(() => {
+    listarTransportadorasComTabelaFisica().then(setTransportadoras).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!dados.transportadoraId) { setOrigens([]); setPreview(null); return; }
+    listarOrigensTabelaFisica(dados.transportadoraId).then(setOrigens).catch(() => {});
+    setPreview(null);
+    onChange({ ...dados, origem: '', fisicas: [], negociacoes: [] });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dados.transportadoraId]);
+
+  useEffect(() => {
+    if (!dados.transportadoraId || !dados.origem) { setPreview(null); return; }
+    setCarregando(true);
+    buscarDadosValidacaoTabela(dados.transportadoraId, dados.transportadoraNome, dados.origem)
+      .then((r) => {
+        onChange({ ...dados, fisicas: r.fisicas, negociacoes: r.negociacoes });
+        setPreview(r);
+      })
+      .catch(() => setPreview(null))
+      .finally(() => setCarregando(false));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dados.transportadoraId, dados.origem]);
+
+  const setT = (e) => {
+    const sel = transportadoras.find((t) => t.transportadora_id === e.target.value);
+    onChange({ ...dados, transportadoraId: e.target.value, transportadoraNome: sel?.transportadora_nome || '', origem: '', fisicas: [], negociacoes: [] });
+  };
+  const setO = (e) => onChange({ ...dados, origem: e.target.value, fisicas: [], negociacoes: [] });
+
+  const fis = preview?.fisicas?.[0];
+  const negs = preview?.negociacoes || [];
+
+  return (
+    <div style={{ display: 'grid', gap: 8, padding: '10px 12px', background: 'var(--surface-alt, var(--surface))', border: '1px solid var(--border)', borderRadius: 8, fontSize: 12 }}>
+      <div style={{ fontWeight: 600, fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)' }}>Tabela a validar</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
+        <label style={{ display: 'grid', gap: 3 }}>
+          Transportadora *
+          <select value={dados.transportadoraId || ''} onChange={setT}>
+            <option value="">Selecione...</option>
+            {transportadoras.map((t) => (
+              <option key={t.transportadora_id} value={t.transportadora_id}>{t.transportadora_nome}</option>
+            ))}
+          </select>
+          {!transportadoras.length && <span style={{ color: 'var(--muted)', fontSize: 11 }}>Nenhuma transportadora com tabela física cadastrada.</span>}
+        </label>
+        <label style={{ display: 'grid', gap: 3 }}>
+          Origem *
+          <select value={dados.origem || ''} onChange={setO} disabled={!origens.length}>
+            <option value="">Selecione...</option>
+            {origens.map((o) => <option key={o} value={o}>{o}</option>)}
+          </select>
+        </label>
+      </div>
+      {carregando && <div style={{ color: 'var(--muted)' }}>Buscando tabela...</div>}
+      {!carregando && preview && (
+        <div style={{ display: 'grid', gap: 4, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px' }}>
+          <div style={{ fontWeight: 600 }}>Tabela que será verificada</div>
+          {fis ? (
+            <div>
+              <span style={{ color: 'var(--accent, #3182ce)' }}>📄 {fis.nome_arquivo}</span>
+              {fis.data_documento && <span style={{ color: 'var(--muted)' }}> · vigência {fis.data_documento}</span>}
+              {fis.enviado_em && <span style={{ color: 'var(--muted)' }}> · enviada em {fis.enviado_em.slice(0, 10)}</span>}
+              {fis.observacao && <div style={{ color: 'var(--muted)', fontSize: 11 }}>{fis.observacao}</div>}
+            </div>
+          ) : (
+            <div style={{ color: '#c53030' }}>Nenhum arquivo físico cadastrado para esta origem.</div>
+          )}
+          {negs.length > 0 && (
+            <div style={{ marginTop: 4 }}>
+              <div style={{ color: 'var(--muted)', marginBottom: 2 }}>Negociações no sistema ({negs.length}):</div>
+              {negs.map((n) => (
+                <div key={n.id} style={{ fontSize: 11, color: 'var(--muted)' }}>
+                  {n.transportadora} · {n.canal} · {n.origem} · AMD {n.numero_amd || '-'} · {n.status_gestao || '-'}
+                </div>
+              ))}
+            </div>
+          )}
+          {negs.length === 0 && <div style={{ color: 'var(--muted)', fontSize: 11 }}>Nenhuma negociação encontrada nesta origem — a IA usará o cadastro vigente (origens/rotas/cotacoes).</div>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function CamposNegociacao({ dados, onChange }) {
   const set = (k) => (e) => onChange({ ...dados, [k]: e.target.value });
@@ -253,10 +354,12 @@ function NovaPergunta({ sessao, onCriada }) {
   const [texto, setTexto] = useState('');
   const [arquivos, setArquivos] = useState([]);
   const [dadosNeg, setDadosNeg] = useState({ transportadora: '', cidade: '', uf: '', canal: 'B2C', cnpj: '' });
+  const [dadosVal, setDadosVal] = useState({ transportadoraId: '', transportadoraNome: '', origem: '', fisicas: [], negociacoes: [] });
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
   const { gravando, toggleMic, pararMic, disponivel: micDisponivel } = useMicrofone(setTexto);
   const ehFormatarTabela = categoria === 'FORMATAR_TABELA';
+  const ehValidarTabela = categoria === 'VALIDAR_TABELA';
   const cat = CATEGORIAS_PERGUNTA.find((c) => c.chave === categoria);
   const dica = cat?.dicaReferencia || '';
   const placeholders = {
@@ -271,6 +374,12 @@ function NovaPergunta({ sessao, onCriada }) {
     if (partes.length) setReferencia(partes.join(' — '));
   }, [ehFormatarTabela, dadosNeg.transportadora, dadosNeg.cidade, dadosNeg.uf, dadosNeg.canal]);
 
+  useEffect(() => {
+    if (!ehValidarTabela) return;
+    const partes = [dadosVal.transportadoraNome, dadosVal.origem].filter(Boolean);
+    if (partes.length) setReferencia(partes.join(' — '));
+  }, [ehValidarTabela, dadosVal.transportadoraNome, dadosVal.origem]);
+
   const enviar = async (e) => {
     e.preventDefault();
     pararMic();
@@ -282,9 +391,15 @@ function NovaPergunta({ sessao, onCriada }) {
         if (!dadosNeg.transportadora.trim()) throw new Error('Informe a transportadora.');
         if (!dadosNeg.cidade.trim()) throw new Error('Informe a cidade de origem.');
       }
+      if (ehValidarTabela) {
+        if (!dadosVal.transportadoraId) throw new Error('Selecione a transportadora.');
+        if (!dadosVal.origem) throw new Error('Selecione a origem.');
+        if (!dadosVal.fisicas?.length) throw new Error('Não há tabela física cadastrada para esta origem. Anexe o original em Ferramentas > Transportadoras antes de validar.');
+      }
       const nova = await criarPergunta({
         sessao, categoria, referencia, pergunta: texto, arquivos, atendente,
         dadosNegociacao: ehFormatarTabela ? dadosNeg : null,
+        dadosValidacao: ehValidarTabela ? dadosVal : null,
       });
       setTexto('');
       setReferencia('');
@@ -315,6 +430,7 @@ function NovaPergunta({ sessao, onCriada }) {
         <SeletorAtendente categoria={categoria} valor={atendente} onChange={setAtendente} />
       </div>
       {ehFormatarTabela && <CamposNegociacao dados={dadosNeg} onChange={setDadosNeg} />}
+      {ehValidarTabela && <CamposValidarTabela dados={dadosVal} onChange={setDadosVal} />}
       {SUGESTOES_PERGUNTA[categoria]?.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {SUGESTOES_PERGUNTA[categoria].map((s) => (
@@ -357,9 +473,11 @@ function NovaPergunta({ sessao, onCriada }) {
         <span style={{ fontSize: 12, color: 'var(--muted)' }}>
           {ehFormatarTabela
             ? 'Uma negociação em rascunho é criada assim que você enviar. A IA formata e cadastra as rotas/fretes nela.'
-            : 'A IA passa de hora em hora, consulta os dados e responde aqui — com arquivos, quando for o caso (ex.: tabela pronta no modelo).'}
+            : ehValidarTabela
+              ? 'A IA consulta o cadastro no banco e compara com a tabela original. Selecione transportadora e origem acima.'
+              : 'A IA passa de hora em hora, consulta os dados e responde aqui — com arquivos, quando for o caso (ex.: tabela pronta no modelo).'}
         </span>
-        <button type="submit" className="btn-primary" disabled={salvando || texto.trim().length < 10}>
+        <button type="submit" className="btn-primary" disabled={salvando || (!ehValidarTabela && texto.trim().length < 10)}>
           {salvando ? 'Enviando...' : 'Enviar pergunta'}
         </button>
       </div>

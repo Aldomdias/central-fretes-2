@@ -6,6 +6,7 @@ import { criarTabelaNegociacao } from './tabelasNegociacaoService';
 
 export const CATEGORIAS_PERGUNTA = [
   { chave: 'FORMATAR_TABELA', label: 'Formatar tabela (modelo Verum/AMD)', dicaReferencia: 'Transportadora / origem / canal', pedeAnexo: true },
+  { chave: 'VALIDAR_TABELA', label: 'Validar tabela (cadastro vs original)', dicaReferencia: 'Transportadora / origem' },
   { chave: 'ANALISE', label: 'Análise / estudo', dicaReferencia: 'Assunto da análise' },
   { chave: 'FATURA', label: 'Fatura', dicaReferencia: 'Número da fatura' },
   { chave: 'AUDITORIA', label: 'Auditoria / Robô', dicaReferencia: 'Número da fatura ou transportadora' },
@@ -110,9 +111,24 @@ export async function listarPerguntas({ sessao, todas = false, limite = 300 } = 
 
 // origem (opcional): de onde veio o pedido, para devolver o resultado la (ex.: Portal de tabelas fracionado).
 // dadosNegociacao (opcional, só FORMATAR_TABELA): { transportadora, cidade, uf, canal, cnpj } — cria rascunho de negociação e guarda o ID em origem.
-export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE', origem = null, dadosNegociacao = null }) {
-  const texto = String(pergunta || '').trim();
-  if (texto.length < 10) throw new Error('Descreva a pergunta com um pouco mais de detalhe.');
+// dadosValidacao (opcional, só VALIDAR_TABELA): { transportadoraId, transportadoraNome, origem, fisicas, negociacoes } — monta cabeçalho p/ todas as IAs.
+export async function criarPergunta({ sessao, categoria, referencia, pergunta, arquivos = [], atendente = 'CLAUDE', origem = null, dadosNegociacao = null, dadosValidacao = null }) {
+  let texto = String(pergunta || '').trim();
+  if (categoria !== 'VALIDAR_TABELA' && texto.length < 10) throw new Error('Descreva a pergunta com um pouco mais de detalhe.');
+
+  if (categoria === 'VALIDAR_TABELA' && dadosValidacao?.transportadoraNome && dadosValidacao?.origem) {
+    const { transportadoraNome, origem: origemVal, fisicas = [], negociacoes = [] } = dadosValidacao;
+    const fis = fisicas[0];
+    const fisRef = fis
+      ? `Tabela original no sistema: ${fis.nome_arquivo}${fis.data_documento ? ` (vigência ${fis.data_documento})` : ''}${fis.enviado_em ? `, enviada em ${fis.enviado_em.slice(0, 10)}` : ''}\nURL: ${fis.url || ''}`
+      : 'Tabela original no sistema: nenhum arquivo físico cadastrado para esta origem.';
+    const negRef = negociacoes.length
+      ? `Negociações encontradas no sistema:\n${negociacoes.map((n) => `  - ${n.transportadora} · ${n.canal} · ${n.origem} · AMD ${n.numero_amd || '-'} · ${n.status_gestao || '-'} (${String(n.created_at || '').slice(0, 10)})`).join('\n')}`
+      : 'Negociações registradas: nenhuma encontrada para esta transportadora/origem.';
+    const instrucoes = `\nINSTRUÇÕES:\n1. Use consultar_tabela nas tabelas: origens (filtro transportadora + cidade), depois rotas e cotacoes (filtro origem_id) e generalidades (filtro origem_id) para obter o cadastro vigente.\n2. Compare com a tabela original acima (faixas de peso, valores, taxas, cobertura).\n3. Liste: (a) o que bate, (b) o que diverge, (c) o que falta em um dos lados.\n4. Informe se o cadastro está correto ou precisa ser corrigido.`;
+    const cabecalho = `=== VALIDAÇÃO DE TABELA ===\nTransportadora: ${transportadoraNome}\nOrigem: ${origemVal}\n${fisRef}\n${negRef}${instrucoes}\n---\n\n`;
+    texto = texto ? cabecalho + texto : cabecalho + 'Validar se o cadastro do sistema bate com a tabela original.';
+  }
   const nome = sessao?.nome || sessao?.email || 'Usuário';
   const anexos = await enviarAnexos(arquivos);
 
@@ -372,4 +388,58 @@ export async function processarAgora() {
   const corpo = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(corpo?.erro || `Falha HTTP ${resp.status}.`);
   return corpo;
+}
+
+// VALIDAR_TABELA: transportadoras que têm ao menos uma tabela física cadastrada.
+export async function listarTransportadorasComTabelaFisica() {
+  const { data, error } = await cliente()
+    .from('transportadoras_tabelas_fisicas')
+    .select('transportadora_id, transportadora_nome')
+    .order('transportadora_nome');
+  if (error) return [];
+  const seen = new Set();
+  return (data || []).filter((r) => {
+    if (seen.has(r.transportadora_id)) return false;
+    seen.add(r.transportadora_id);
+    return true;
+  });
+}
+
+// Origens com tabela física para uma transportadora.
+export async function listarOrigensTabelaFisica(transportadoraId) {
+  const { data, error } = await cliente()
+    .from('transportadoras_tabelas_fisicas')
+    .select('origem')
+    .eq('transportadora_id', String(transportadoraId))
+    .not('origem', 'is', null)
+    .order('origem');
+  if (error) return [];
+  const seen = new Set();
+  return (data || []).map((r) => r.origem).filter((o) => o && !seen.has(o) && seen.add(o));
+}
+
+// Dados para a pergunta de validação: tabelas físicas + negociações registradas.
+export async function buscarDadosValidacaoTabela(transportadoraId, transportadoraNome, origem) {
+  const client = cliente();
+  const BUCKET_FISICAS = 'tabelas-fisicas-transportadoras';
+  const [{ data: fisicasRaw }, { data: negociacoes }] = await Promise.all([
+    client.from('transportadoras_tabelas_fisicas')
+      .select('*')
+      .eq('transportadora_id', String(transportadoraId))
+      .eq('origem', origem)
+      .order('enviado_em', { ascending: false })
+      .limit(5),
+    client.from('tabelas_negociacao')
+      .select('id,transportadora,canal,origem,status_gestao,numero_amd,data_inicio_prevista,created_at')
+      .ilike('transportadora', `%${transportadoraNome.split(' ')[0]}%`)
+      .ilike('origem', `%${origem.split('/')[0]}%`)
+      .order('created_at', { ascending: false })
+      .limit(5),
+  ]);
+  const fisicas = (fisicasRaw || []).map((f) => {
+    if (f.url) return f;
+    const { data } = client.storage.from(BUCKET_FISICAS).getPublicUrl(f.caminho_storage);
+    return { ...f, url: data?.publicUrl || '' };
+  });
+  return { fisicas, negociacoes: negociacoes || [] };
 }
