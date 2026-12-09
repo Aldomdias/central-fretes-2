@@ -166,7 +166,21 @@ export async function atenderPergunta(db, p, ia, { responder = responderAda, cha
     return 'tabela formatada';
   }
   const [solicitante, perguntasBase, anexos] = await Promise.all([solicitanteDe(db, p), baseDeConhecimento(db), amostraAnexos(db, p)]);
-  let r = await responder({ db, pergunta: p, ia, perguntasBase, solicitante, anexos, chamar });
+  let r;
+  try {
+    r = await responder({ db, pergunta: p, ia, perguntasBase, solicitante, anexos, chamar });
+  } catch (eLocal) {
+    // Runtime caiu durante o atendimento: tenta OpenAI antes de desistir.
+    const iaOpenAI = falhaDeRuntime(eLocal) ? configOpenAI() : null;
+    if (!iaOpenAI) throw eLocal;
+    try {
+      const rFallback = await responder({ db, pergunta: p, ia: iaOpenAI, perguntasBase, solicitante, anexos, chamar });
+      await registrarFallback(db, p, rFallback.avaliacao?.resumo, rFallback.consultas);
+      r = { ...rFallback, texto: `${rFallback.texto}\n\n_⚡ OpenAI assumiu (runtime local caiu durante o atendimento)._`, meta: { ...rFallback.meta, fallback: 'openai-runtime' } };
+    } catch (eOpenAI) {
+      throw new Error(`ADA: ${eLocal.message}; OpenAI: ${eOpenAI.message}`);
+    }
+  }
   // Fallback: OpenAI complementa quando o modelo local nao teve evidencia suficiente.
   if (deveUsarFallback(r)) {
     const iaOpenAI = configOpenAI();
@@ -199,12 +213,14 @@ export async function rodada(db, ia, { noAr = runtimeNoAr, atender = atenderPerg
     // A triagem de tabela nao usa o modelo: funciona mesmo com o runtime fora.
     const precisaModelo = !pedidoDeTabela(p) || process.env.ADA_FORMATAR_TABELA === '1';
     const falhar = (status, erro) => db.from('ia_perguntas').update({ status, erro: String(erro).slice(0, 500), em_analise_desde: null, atualizado_em: agoraIso() }).eq('id', p.id);
-    // eslint-disable-next-line no-await-in-loop
-    if (precisaModelo && !await noAr(ia)) { await falhar('ERRO', MSG_RUNTIME_FORA); log(`#${p.numero}: runtime fora do ar`); continue; }
     const inicio = Date.now();
+    // eslint-disable-next-line no-await-in-loop
+    const iaEfetiva = (precisaModelo && !await noAr(ia)) ? configOpenAI() : ia;
+    if (!iaEfetiva) { await falhar('ERRO', MSG_RUNTIME_FORA); log(`#${p.numero}: runtime fora do ar (sem OpenAI configurado)`); continue; }
+    if (iaEfetiva !== ia) log(`#${p.numero}: runtime fora — usando OpenAI como substituto`);
     try {
       // eslint-disable-next-line no-await-in-loop
-      const resumo = await atender(db, p, ia);
+      const resumo = await atender(db, p, iaEfetiva);
       feitas += 1;
       log(`#${p.numero}: ${resumo} (${Math.round((Date.now() - inicio) / 1000)}s)`);
     } catch (e) {
