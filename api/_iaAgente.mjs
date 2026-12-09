@@ -654,6 +654,123 @@ export async function responderPergunta(db, pergunta, ia, prazoFinal) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Formatar tabela de NEGOCIAÇÃO: lê planilha por aba, manda tudo para a IA, recebe o pacote JSON e grava via /api/ada-negociacao.
+const PROMPT_NEGOCIACAO = `
+Você recebe as abas de uma planilha de transportadora para cadastrar em uma negociação.
+Produza SOMENTE um JSON válido no formato abaixo — sem texto extra, sem markdown.
+
+REGRAS DE FORMATO (crítico — cada campo tem seu próprio formato):
+- generalidades.gris: PERCENTUAL (ficha mostra 0,0015 → gravar 0.15; já 0,15% → gravar 0.15)
+- generalidades.adValorem: PERCENTUAL, mas se varia por praça/UF → gravar 0 (os valores ficam em cotacoes[].percentual)
+- generalidades.aliquotaIcms: SEMPRE 0 — o sistema calcula por estado
+- generalidades.incideIcms: true (quase sempre para fracionado)
+- cotacoes[].percentual: DECIMAL (0,30% → 0.003; 0,25% → 0.0025; 0,40% → 0.004) — NÃO gravar como percentual
+- cotacoes[].valorFixo: R$ direto da planilha — se "ICMS Incluso = NÃO", NÃO dividir por 0,88 (taxas já são NET)
+- taxas[].tda, taxas[].trt: R$ direto da planilha
+- rotas[].ibgeDestino: IBGE de 7 dígitos (da aba de origem, coluna ibge ou similar)
+
+FORMATO DE SAÍDA:
+{"versao":1,"transportadora":"...","origem":"Cidade/UF","canal":"B2C","ibgeOrigem":"7digits",
+"generalidades":{"cubagem":170,"pedagio":7.46,"gris":0.15,"grisMinimo":6.69,"adValorem":0,"adValoremMinimo":0,"incideIcms":true,"aliquotaIcms":0,"tipoCalculo":"PERCENTUAL"},
+"informadas":["cubagem","pedagio","gris","grisMinimo","adValorem","adValoremMinimo","incideIcms","aliquotaIcms","tipoCalculo"],
+"rotas":[{"ibgeDestino":"3550308","cotacao":"SP-INT1","prazo":8,"cepInicial":"","cepFinal":""}],
+"cotacoes":[{"rota":"SP-INT1","pesoMin":0,"pesoMax":2,"valorFixo":23.72,"excesso":0,"percentual":0.003,"freteMinimo":0}],
+"taxas":[{"ibgeDestino":"2910800","ufDestino":"BA","cidadeDestino":"...","tda":200,"trt":0}]}
+
+REGRAS DE ESTRUTURA:
+- rotas[]: uma linha por IBGE de destino (a cotação é o grupo/praça: SP-INT1, MG-CAP, BA-INT1 etc.)
+- cotacoes[]: uma linha por praça × faixa de peso (SP-INT1 com 9 faixas = 9 linhas em cotacoes)
+- taxas[]: só para destinos com tda > 0 OU trt > 0; omitir destinos sem taxas especiais
+- Se adValorem varia por praça/UF: gravar adValorem:0 nas generalidades; colocar o decimal em cotacoes[].percentual
+`;
+
+async function lerAbasPlanilha(db, p) {
+  const doUsuario = conversaDe(p).filter((m) => m.autor === 'usuario' && (m.anexos || []).some((a) => tabelasVerum.ehPlanilha(a.nome)));
+  const msg = doUsuario[doUsuario.length - 1];
+  if (!msg) return {};
+  const porAba = {};
+  for (const a of msg.anexos.filter((x) => tabelasVerum.ehPlanilha(x.nome))) {
+    // eslint-disable-next-line no-await-in-loop
+    const buffer = await baixarAnexo(db, a);
+    tabelasVerum.lerPlanilha(buffer, a.nome).forEach((row) => {
+      const aba = row.__aba || '_';
+      if (!porAba[aba]) porAba[aba] = [];
+      const { __arquivo, __aba, ...dados } = row;
+      porAba[aba].push(dados);
+    });
+  }
+  return porAba;
+}
+
+async function formatarTabelaNegociacao(db, p, ia, _prazoFinal) {
+  const porAba = await lerAbasPlanilha(db, p);
+  const nomes = Object.keys(porAba);
+  if (!nomes.length) {
+    return {
+      final: true, tokens: 0, status: 'AGUARDANDO_HUMANO',
+      texto: 'Não encontrei planilha anexada. Anexe o arquivo da transportadora para eu cadastrar a negociação.',
+      avaliacao: { tipo: 'TAREFA', prioridade: 'MEDIA', precisa_humano: true, acao_sugerida: 'Anexar a planilha.', resumo: 'Sem planilha' },
+    };
+  }
+  const MAX_LINHAS_ABA = 400;
+  const contextoAbas = nomes.map((nome) => {
+    const linhas = porAba[nome].slice(0, MAX_LINHAS_ABA);
+    return `=== ABA: ${nome} (${porAba[nome].length} linhas) ===\n${JSON.stringify(linhas)}`;
+  }).join('\n\n');
+  const pedido = conversaDe(p).filter((m) => m.autor === 'usuario').map((m) => m.texto).join('\n');
+
+  const messages = [
+    { role: 'system', content: PROMPT_NEGOCIACAO },
+    { role: 'user', content: `Pedido: ${pedido}\n\nAbas da planilha:\n${contextoAbas}` },
+  ];
+
+  const payload = await chamarModelo(ia, { messages, json: true });
+  const tokens = Number(payload?.usage?.total_tokens || 0);
+  const conteudo = String(payload?.choices?.[0]?.message?.content || '');
+
+  let pacote;
+  try { pacote = JSON.parse(conteudo.replace(/^```(json)?\s*/i, '').replace(/\s*```$/i, '').trim()); } catch (e) {
+    return {
+      final: true, tokens, status: 'AGUARDANDO_HUMANO',
+      texto: `Não consegui extrair o pacote da tabela. Resposta recebida:\n${conteudo.slice(0, 600)}`,
+      avaliacao: { tipo: 'PROBLEMA_DADOS', prioridade: 'ALTA', precisa_humano: true, acao_sugerida: 'Verificar formato da planilha.', resumo: 'Erro ao parsear pacote' },
+    };
+  }
+
+  const baseUrl = String(process.env.ROBO_URL_BASE || process.env.VITE_APP_URL || 'https://central-fretes-2.vercel.app').replace(/\/$/, '');
+  const segredo = process.env.CRON_SECRET;
+  const cabecalhos = { 'Content-Type': 'application/json' };
+  if (segredo) cabecalhos.authorization = `Bearer ${segredo}`;
+
+  const resp = await fetch(`${baseUrl}/api/ada-negociacao`, {
+    method: 'POST', headers: cabecalhos,
+    body: JSON.stringify({ perguntaId: p.id, pacote }),
+    signal: AbortSignal.timeout(60000),
+  });
+  const resultado = await resp.json().catch(() => ({}));
+
+  if (!resp.ok) {
+    return {
+      final: true, tokens, status: 'AGUARDANDO_HUMANO',
+      texto: `Extração OK mas erro ao gravar: ${resultado?.error || `HTTP ${resp.status}`}.\nPacote gerado: transportadora=${pacote.transportadora}, rotas=${pacote.rotas?.length}, cotações=${pacote.cotacoes?.length}.`,
+      avaliacao: { tipo: 'PROBLEMA_DADOS', prioridade: 'ALTA', precisa_humano: true, acao_sugerida: 'Verificar erro de gravação.', resumo: 'Erro ao gravar negociação' },
+    };
+  }
+
+  const gen = pacote.generalidades || {};
+  const texto = [
+    `Negociação cadastrada (${ia.nome}).`,
+    `- ${resultado.rotas || 0} rota(s), ${resultado.cotacoes || 0} cotação(ões)/faixa(s), ${resultado.taxas || 0} taxa(s) por destino.`,
+    `- Generalidades: GRIS ${gen.gris ?? '-'}% (mín ${gen.grisMinimo ?? '-'}), AdV ${gen.adValorem ? `${gen.adValorem}%` : '0 (por rota)'}${gen.incideIcms ? ', ICMS incide' : ''}.`,
+    'Confira na tela de Negociações antes de promover para oficial.',
+  ].join('\n');
+  return {
+    final: true, tokens, texto, anexos: [], status: 'RESPONDIDA',
+    avaliacao: { tipo: 'TAREFA', prioridade: 'MEDIA', precisa_humano: false, acao_sugerida: '', resumo: `Negociação: ${resultado.rotas || 0} rotas, ${resultado.cotacoes || 0} cotações` },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Formatar tabela no modelo Verum: le as planilhas anexadas, manda em lotes para a IA (mesmo prompt da Importacao IA),
 // guarda o progresso em ia_perguntas.trabalho (continua na chamada seguinte se nao couber no tempo) e devolve os xlsx.
 function contextoFormatacao(p) {
@@ -694,6 +811,9 @@ async function linhasDaFormatacao(db, p) {
 }
 
 export async function formatarTabela(db, p, ia, prazoFinal) {
+  // Quando vinculada a uma negociação, usa o fluxo de cadastro (não Verum).
+  if (p.origem?.negociacao_id) return formatarTabelaNegociacao(db, p, ia, prazoFinal);
+
   const { linhas, arquivos } = await linhasDaFormatacao(db, p);
   if (!linhas.length) {
     return {
