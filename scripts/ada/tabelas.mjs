@@ -377,7 +377,10 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '', resolv
   const transps = daColuna(['VERUM_ROTAS', 'VERUM_FRETES', 'GENERALIDADES', 'TAXAS_DESTINO'], 'transportadora');
   if (transps.length) por('transportadora', transps.length === 1 ? transps[0] : `${transps.length} transportadoras: ${listar(transps, 3)}`, 'planilha');
   por('transportadora', valorRotulo(fichas.filter((a) => a.papel === 'FICHA'), /^(transportadora|razao social|nome)$/, (v) => /[a-z]{3}/i.test(v)), 'ficha');
-  if (!dado.transportadora && referencia.trim()) por('transportadora', referencia.split(/[·,/|-]/)[0].trim(), 'referência do pedido');
+  // Referência no formato auto-preenchido: "Transportadora — Cidade/UF — Canal" (em dash U+2014).
+  const refPartes = referencia.trim() ? referencia.split(/\s*—\s*/) : [];
+  if (refPartes.length >= 2) por('transportadora', refPartes[0].trim(), 'referência do pedido');
+  else if (referencia.trim()) por('transportadora', referencia.split(/[·,/|-]/)[0].trim(), 'referência do pedido');
   const unidades = daColuna(['VERUM_ROTAS', 'VERUM_FRETES'], 'unidade');
   if (unidades.length) { const tem = (re) => unidades.some((u) => re.test(u)); por('canal', tem(/b2c/i) && tem(/b2b|atacado/i) ? 'AMBOS' : tem(/b2c/i) ? 'B2C' : tem(/b2b|atacado/i) ? 'ATACADO' : '', 'código da unidade'); }
   const canalFicha = norm(valorRotulo(fichas.filter((a) => a.papel === 'FICHA'), /^canal$/));
@@ -391,6 +394,7 @@ export function triarTabela({ arquivos = [], texto = '', referencia = '', resolv
   por('origem', origemFicha, 'ficha');
   const origensCol = daColuna(['GENERALIDADES', 'TAXAS_DESTINO', 'FAIXA_REGIAO', 'PERCENTUAL_REGIAO', 'ATENDIMENTO', 'FAIXA_LINHA'], 'cidadeOrigem');
   if (origensCol.length) por('origem', origensCol.length === 1 ? origensCol[0] : `${origensCol.length} origens: ${listar(origensCol, 4)}`, 'planilha');
+  if (refPartes.length >= 3) por('origem', refPartes[1].trim().replace(/\/[A-Z]{2}$/, '').trim(), 'referência do pedido');
   const multiOrigem = /^\d+ origens/.test(dado.origem?.valor || '');
   const vigs = [...new Set(uteis.flatMap((a) => (a.cab?.cols.iniVig ? daColuna([a.papel], 'iniVig') : [])).map(dataCelula).filter(Boolean))];
   if (vigs.length) por('vigencia', vigs.sort().join(', '), 'planilha');
