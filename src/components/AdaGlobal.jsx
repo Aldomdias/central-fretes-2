@@ -38,16 +38,58 @@ function useMicrofone(setTexto) {
   return { gravando, toggleMic, pararMic, disponivel };
 }
 
+const NEG_VAZIO = { transportadora: '', cidade: '', uf: '', canal: 'B2C', cnpj: '' };
+const UFS = ['AC','AL','AM','AP','BA','CE','DF','ES','GO','MA','MG','MS','MT','PA','PB','PE','PI','PR','RJ','RN','RO','RR','RS','SC','SE','SP','TO'];
+
+function CamposNegociacaoAda({ dados, onChange }) {
+  const set = (campo) => (e) => onChange({ ...dados, [campo]: e.target.value });
+  return (
+    <div style={{ display: 'grid', gap: 6 }}>
+      <label style={{ display: 'grid', gap: 3, fontSize: 12 }}>
+        Transportadora *
+        <input value={dados.transportadora} onChange={set('transportadora')} placeholder="Ex.: FL Brasil" />
+      </label>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 6 }}>
+        <label style={{ display: 'grid', gap: 3, fontSize: 12 }}>
+          Cidade de origem *
+          <input value={dados.cidade} onChange={set('cidade')} placeholder="Ex.: São Paulo" />
+        </label>
+        <label style={{ display: 'grid', gap: 3, fontSize: 12 }}>
+          UF
+          <select value={dados.uf} onChange={set('uf')}>
+            <option value="">—</option>
+            {UFS.map((u) => <option key={u} value={u}>{u}</option>)}
+          </select>
+        </label>
+        <label style={{ display: 'grid', gap: 3, fontSize: 12 }}>
+          Canal
+          <select value={dados.canal} onChange={set('canal')}>
+            <option value="B2C">B2C</option>
+            <option value="ATACADO">Atacado</option>
+            <option value="AMBOS">Ambos</option>
+          </select>
+        </label>
+      </div>
+      <label style={{ display: 'grid', gap: 3, fontSize: 12 }}>
+        CNPJ (opcional)
+        <input value={dados.cnpj} onChange={set('cnpj')} placeholder="00.000.000/0001-00" />
+      </label>
+    </div>
+  );
+}
+
 function NovaConversa({ sessao, onCriada, textoRef, textoInicial = '', onTextoInicialUsado }) {
   const [categoria, setCategoria] = useState('GERAL');
   const [texto, setTexto] = useState(textoInicial);
   const [arquivos, setArquivos] = useState([]);
+  const [dadosNeg, setDadosNeg] = useState(NEG_VAZIO);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
   const { gravando, toggleMic, pararMic, disponivel: micDisponivel } = useMicrofone(setTexto);
   // Sincroniza quando textoInicial muda (ADA aberta de outra tela).
   useEffect(() => { if (textoInicial) { setTexto(textoInicial); onTextoInicialUsado?.(); } }, [textoInicial]); // eslint-disable-line react-hooks/exhaustive-deps
   const pedeAnexo = ASSUNTOS.find((c) => c.chave === categoria)?.pedeAnexo;
+  const ehFormatarTabela = categoria === 'FORMATAR_TABELA';
   const enviar = async () => {
     if (ocupado || !texto.trim()) return;
     pararMic();
@@ -55,9 +97,12 @@ function NovaConversa({ sessao, onCriada, textoRef, textoInicial = '', onTextoIn
     setErro('');
     try {
       if (pedeAnexo && !arquivos.length) throw new Error('Anexe a tabela.');
-      const nova = await criarPergunta({ sessao, categoria, pergunta: texto, arquivos, atendente: 'ADA' });
+      if (ehFormatarTabela && !dadosNeg.transportadora.trim()) throw new Error('Informe a transportadora.');
+      if (ehFormatarTabela && !dadosNeg.cidade.trim()) throw new Error('Informe a cidade de origem.');
+      const nova = await criarPergunta({ sessao, categoria, pergunta: texto, arquivos, atendente: 'ADA', dadosNegociacao: ehFormatarTabela ? dadosNeg : null });
       setTexto('');
       setArquivos([]);
+      setDadosNeg(NEG_VAZIO);
       onCriada(nova);
     } catch (e) { setErro(e.message); } finally { setOcupado(false); }
   };
@@ -70,6 +115,7 @@ function NovaConversa({ sessao, onCriada, textoRef, textoInicial = '', onTextoIn
           {ASSUNTOS.map((c) => <option key={c.chave} value={c.chave}>{c.label}</option>)}
         </select>
       </label>
+      {ehFormatarTabela && <CamposNegociacaoAda dados={dadosNeg} onChange={setDadosNeg} />}
       <div style={{ position: 'relative' }}>
         <textarea
           ref={textoRef}
@@ -93,6 +139,7 @@ function NovaConversa({ sessao, onCriada, textoRef, textoInicial = '', onTextoIn
         )}
       </div>
       <SeletorArquivos arquivos={arquivos} onChange={setArquivos} rotulo={pedeAnexo ? 'Anexar tabela (obrigatório)' : 'Anexar arquivos'} />
+      {ehFormatarTabela && <small style={{ color: 'var(--muted)' }}>Uma negociação em rascunho é criada assim que você enviar. A ADA formata e cadastra as rotas nela.</small>}
       {erro && <div role="alert" style={{ color: '#c53030' }}>{erro}</div>}
       <button type="submit" className="btn-primary" style={{ justifySelf: 'end' }} disabled={ocupado || !texto.trim()}>{ocupado ? 'Enviando...' : 'Enviar'}</button>
     </form>
