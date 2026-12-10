@@ -307,3 +307,55 @@ export async function excluirSnapshotProvisao(id) {
   const { error } = await client.from(SNAP).delete().eq('id', id);
   if (error) throw erroSnap(error, 'excluir a provisao salva');
 }
+
+// ---------------------------------------------------------------- analise de competencia
+
+// Partidas SAP (ctes_lancamentos_sap) lançadas num mês específico.
+export async function carregarLancamentosDoMes(mes, onProgress) {
+  const client = getSupabaseClient();
+  const { inicio, fim } = intervaloCompetencia(mes);
+  const todos = await paginarPorId(() =>
+    client.from(TABELA)
+      .select('id,cnpj_emitente,numero_cte,serie_cte,lancamento_contabil,data_lancamento,montante,empresa')
+      .gte('data_lancamento', inicio)
+      .lt('data_lancamento', fim)
+  );
+  if (onProgress) onProgress(`Partidas do mês: ${todos.length.toLocaleString('pt-BR')}`);
+  return todos;
+}
+
+// CTEs na base realizado_local_ctes para os CNPJs informados, cobrindo um janela de ~18 meses
+// em torno da competência de referência (para encontrar CTEs atrasados ou adiantados).
+export async function buscarCtesBaseParaAnalise(cnpjs, competenciaRef, onProgress) {
+  const client = getSupabaseClient();
+  const [ano, mes] = competenciaRef.split('-').map(Number);
+  // Janela: 18 meses antes + 2 meses depois
+  const anoInicio = ano - Math.floor((mes + 6) / 12);
+  const mesInicio = ((mes - 7 + 24) % 12) + 1;
+  const dataInicio = `${anoInicio}-${String(mesInicio).padStart(2, '0')}-01`;
+  const proximo2 = mes + 2 > 12 ? `${ano + 1}-${String(mes - 10).padStart(2, '0')}` : `${ano}-${String(mes + 2).padStart(2, '0')}`;
+  const dataFim = `${proximo2}-01`;
+  const unicos = [...new Set(cnpjs.map(cnpj14).filter(Boolean))];
+  const todos = [];
+  const LOTE = 20;
+  for (let i = 0; i < unicos.length; i += LOTE) {
+    const chunk = unicos.slice(i, i + LOTE);
+    let ultimo = null;
+    for (;;) {
+      let q = client.from('realizado_local_ctes')
+        .select('id,numero_cte,cnpj_transportadora,data_emissao,valor_cte,transportadora')
+        .in('cnpj_transportadora', chunk)
+        .gte('data_emissao', dataInicio)
+        .lt('data_emissao', dataFim)
+        .order('id').limit(PAGINA);
+      if (ultimo) q = q.gt('id', ultimo);
+      const { data, error } = await q;
+      if (error) throw new Error(`Erro ao buscar CTEs na base: ${error.message}`);
+      todos.push(...(data || []));
+      if ((data || []).length < PAGINA) break;
+      ultimo = data[data.length - 1].id;
+    }
+    if (onProgress) onProgress(`Buscando CTEs na base: ${Math.min(i + LOTE, unicos.length)} de ${unicos.length} transportadoras`);
+  }
+  return todos;
+}

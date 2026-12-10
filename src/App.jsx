@@ -32,6 +32,7 @@ import TorreControlePage from './pages/TorreControlePage';
 import ReajustesPage from './pages/ReajustesPage';
 import AvaliacaoPrazosPage from './pages/AvaliacaoPrazosPage';
 import PrazoPagamentoPage from './pages/PrazoPagamentoPage';
+import ProvisaoPage from './pages/ProvisaoPage';
 import CtePage from './pages/CtePage';
 import ConsultaTrackingPage from './pages/ConsultaTrackingPage';
 import CteOrigemDestinoPage from './pages/CteOrigemDestinoPage';
@@ -84,7 +85,7 @@ const PAGINAS_PERMITIDAS = [
   'torre-controle', 'reajustes', 'avaliacao-prazos', 'importacao', 'formatacao', 'importar-template',
   'importacao-ia-tabelas',
   'lotacao', 'lotacao-cotacao', 'fracionado-portal', 'tabelas-originais', 'lotacao-operacao', 'lotacao-transgp', 'lotacao-auditoria', 'painel-auditoria', 'painel-operacao',
-  'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'prazo-pagamento',
+  'faturas', 'gestao-auditoria-fretes', 'financeiro-auditoria', 'tratativas', 'prazo-pagamento', 'provisao',
   'perda-realizado', 'oportunidade-origem', 'oportunidade-transportadora', 'simular-saida-transportadora', 'tabela-padrao-b2c', 'rotas-b2c', 'gestao-base-cte', 'consulta-ibge', 'ferramentas', 'transportadoras', 'usuarios', 'minha-senha',
   'icms-uf', 'auditoria-ecommerce', 'usuarios-ativos', 'consumo-sistema', 'ada-monitor',
   'importar-descontos-obtidos', 'painel-descontos-obtidos',
@@ -295,6 +296,7 @@ export default function App() {
     reajustes: <ReajustesPage transportadoras={transportadorasMemo} />,
     'avaliacao-prazos': <AvaliacaoPrazosPage />,
     'prazo-pagamento': <PrazoPagamentoPage />,
+    provisao: <ProvisaoPage />,
     lotacao: <GestaoTabelasLotacaoPage abaInicial="tabelas" podeAcessar={(pagina) => usuarioTemAcesso(sessao, pagina)} />,
     'lotacao-cotacao': <GestaoTabelasLotacaoPage abaInicial="cotacao" podeAcessar={(pagina) => usuarioTemAcesso(sessao, pagina)} />,
     'fracionado-portal': <FracionadoPortalPage />,

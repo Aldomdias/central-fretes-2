@@ -10,7 +10,6 @@ import AmdProcessingOverlay from '../components/AmdProcessingOverlay';
 import ModalEnviarProtocoloFinanceiro from '../components/ModalEnviarProtocoloFinanceiro';
 import DadosBancariosTransportadoras from '../components/DadosBancariosTransportadoras';
 import VincularPagamentosSap from '../components/VincularPagamentosSap';
-import ProvisaoCtesPainel from '../components/ProvisaoCtesPainel';
 import DesfazerVinculosSap from '../components/DesfazerVinculosSap';
 import BaixaEntregaFatura, { BaixaEntregaAprovacaoGestao } from '../components/BaixaEntregaFatura';
 import { listarRetiradasDaFatura, MOTIVOS_RETIRADA_CTE, registrarAguardandoNovaFatura, registrarRetiradaCtes } from '../services/baixaEntregaService';
@@ -11164,7 +11163,6 @@ function Financeiro({ state, onState, somenteImportacao = false }) {
             )}
           </div>
           {!somenteImportacao && (<>
-          <ProvisaoCtesPainel />
           <VincularPagamentosSap state={state} onState={onState} sessao={sessao} />
           <DesfazerVinculosSap state={state} onState={onState} sessao={sessao} />
           <SimpleTable
