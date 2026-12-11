@@ -349,31 +349,20 @@ export async function carregarLancamentosDoMes(mes, onProgress) {
 
 // CTEs na base realizado_local_ctes para os CNPJs informados, cobrindo um janela de ~18 meses
 // em torno da competência de referência (para encontrar CTEs atrasados ou adiantados).
-export async function buscarCtesBaseParaAnalise(cnpjs, competenciaRef, onProgress) {
+// Busca CT-es na base pelo numero_cte (muito mais rapido que por CNPJ, pois o conjunto
+// de numeros unicos eh pequeno e evita centenas de queries por transportadora).
+export async function buscarCtesBaseParaAnalise(numeroCtes, _competenciaRef, onProgress) {
   const client = getSupabaseClient();
-  const [ano, mes] = competenciaRef.split('-').map(Number);
-  // Janela: 4 meses antes + 1 mes depois (janela menor evita timeout na tabela grande)
-  const mesIni = mes - 4;
-  const dataInicio = mesIni > 0
-    ? `${ano}-${String(mesIni).padStart(2, '0')}-01`
-    : `${ano - 1}-${String(mesIni + 12).padStart(2, '0')}-01`;
-  const mesFim = mes + 1 > 12 ? 1 : mes + 1;
-  const anoFim = mes + 1 > 12 ? ano + 1 : ano;
-  const dataFim = `${anoFim}-${String(mesFim).padStart(2, '0')}-01`;
-
-  const unicos = [...new Set(cnpjs.map(cnpj14).filter(Boolean))];
+  const unicos = [...new Set((numeroCtes || []).map((n) => String(n || '').trim()).filter(Boolean))];
   const todos = [];
-  // LOTE=3 para nao sobrecarregar a query com muitos CNPJs ao mesmo tempo
-  const LOTE = 3;
+  const LOTE = 300; // numero_cte eh inteiro pequeno: lotes maiores sao seguros
   for (let i = 0; i < unicos.length; i += LOTE) {
     const chunk = unicos.slice(i, i + LOTE);
     let ultimo = null;
     for (;;) {
       let q = client.from('realizado_local_ctes')
         .select('id,numero_cte,cnpj_transportadora,data_emissao,valor_cte,transportadora')
-        .in('cnpj_transportadora', chunk)
-        .gte('data_emissao', dataInicio)
-        .lt('data_emissao', dataFim)
+        .in('numero_cte', chunk)
         .order('id').limit(PAGINA);
       if (ultimo) q = q.gt('id', ultimo);
       const { data, error } = await q;
@@ -382,7 +371,7 @@ export async function buscarCtesBaseParaAnalise(cnpjs, competenciaRef, onProgres
       if ((data || []).length < PAGINA) break;
       ultimo = data[data.length - 1].id;
     }
-    if (onProgress) onProgress(`Buscando CTEs na base: ${Math.min(i + LOTE, unicos.length)} de ${unicos.length} transportadoras`);
+    if (onProgress) onProgress(`Buscando CTEs na base: ${Math.min(i + LOTE, unicos.length)} de ${unicos.length} números únicos`);
   }
   return todos;
 }

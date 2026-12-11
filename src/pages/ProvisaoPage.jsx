@@ -55,10 +55,10 @@ export function AnaliseCompetencia() {
         setResultado({ partidas: [], ctesPorMes: new Map(), naoLocalizados: [], totais: { qtd: 0, valor: 0 } });
         return;
       }
-      const cnpjs = partidas.map((p) => p.cnpj_emitente).filter(Boolean);
+      const numeroCtes = partidas.map((p) => String(p.numero_cte || '').trim()).filter(Boolean);
       setProgressoEtapa('buscando_ctes_verum');
       setProgressoDetalhe('');
-      const ctes = await buscarCtesBaseParaAnalise(cnpjs, mes, (msg) => setProgressoDetalhe(msg));
+      const ctes = await buscarCtesBaseParaAnalise(numeroCtes, mes, (msg) => setProgressoDetalhe(msg));
       setProgressoEtapa('cruzando_competencia');
       setProgressoDetalhe(`${partidas.length.toLocaleString('pt-BR')} partidas × ${ctes.length.toLocaleString('pt-BR')} CT-es`);
 
