@@ -153,9 +153,12 @@ const ESTADOS_BR_API = [
 function corCalorEmail(val, max) {
   if (!val || !max) return '#e2e8f0';
   const r = Math.min(val / max, 1);
-  if (r < 0.4) { const h = Math.round(120 - r * 150); return `hsl(${h},75%,52%)`; }
-  if (r < 0.7) { const h = Math.round(60 - (r - 0.4) * 200); return `hsl(${Math.max(0, h)},85%,50%)`; }
-  return `hsl(0,${Math.round(70 + r * 20)}%,${Math.round(52 - r * 15)}%)`;
+  if (r <= 0.25) return '#4ade80';
+  if (r <= 0.40) return '#a3e635';
+  if (r <= 0.55) return '#facc15';
+  if (r <= 0.70) return '#fb923c';
+  if (r <= 0.85) return '#f87171';
+  return '#dc2626';
 }
 
 function montarMatrizHtml(alertas) {
@@ -200,21 +203,29 @@ function montarMatrizHtml(alertas) {
 </tbody></table></div>`;
 }
 
-function montarMapaSvgEmail(porUf) {
-  const maxAvg = Math.max(...porUf.map((u) => u.avg), 1);
-  const ufMap = Object.fromEntries(porUf.map((u) => [u.uf, u]));
-  const circulos = ESTADOS_BR_API.map(({ uf, x, y }) => {
-    const d = ufMap[uf];
-    const val = d ? d.avg : 0;
-    const cor = val > 0 ? corCalorEmail(val, maxAvg) : '#e2e8f0';
-    const r = d ? 10 + (val / maxAvg) * 7 : 9;
-    const textCol = d ? '#1e293b' : '#94a3b8';
-    const fw = d ? 'bold' : 'normal';
-    const title = d ? `title="${esc(uf)}: ${d.avg.toFixed(1)}% médio · ${d.qtd} CT-e(s)"` : '';
-    return `<circle cx="${x}" cy="${y}" r="${r.toFixed(1)}" fill="${cor}" stroke="#fff" stroke-width="1.5" opacity="${d ? 1 : 0.5}" ${title}/>` +
-      `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="middle" font-size="7" fill="${textCol}" font-weight="${fw}" font-family="Arial,sans-serif">${esc(uf)}</text>`;
+function montarMapaHtml(porUf) {
+  if (!porUf.length) return '<div style="color:#94a3b8;font-size:11px;padding:4px 0">Sem dados por origem</div>';
+  const max = Math.max(...porUf.map((u) => u.avg), 1);
+  const linhas = porUf.map((u, i) => {
+    const cor = corCalorEmail(u.avg, max);
+    const textCor = u.avg / max > 0.6 ? '#fff' : '#1e293b';
+    const bg = i % 2 ? '#f8fafc' : '#ffffff';
+    return `<tr style="background:${bg}">
+      <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0">
+        <span style="background:${cor};color:${textCor};font-weight:900;font-size:10px;padding:2px 7px;border-radius:4px">${esc(u.uf)}</span>
+      </td>
+      <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;font-size:12px;color:${COR_PCT(u.avg)}">${u.avg.toFixed(1)}%</td>
+      <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:11px;color:#64748b">${u.qtd} CT-es</td>
+    </tr>`;
   }).join('');
-  return `<svg viewBox="0 0 260 275" width="260" height="275" xmlns="http://www.w3.org/2000/svg" style="display:block">${circulos}</svg>`;
+  return `<table style="border-collapse:collapse;width:100%">
+    <thead><tr>
+      <th style="padding:4px 8px;text-align:left;font-size:10px;color:#64748b;text-transform:uppercase;border-bottom:2px solid #cbd5e1">UF</th>
+      <th style="padding:4px 8px;text-align:right;font-size:10px;color:#64748b;text-transform:uppercase;border-bottom:2px solid #cbd5e1">% médio</th>
+      <th style="padding:4px 8px;text-align:right;font-size:10px;color:#64748b;text-transform:uppercase;border-bottom:2px solid #cbd5e1">CT-es</th>
+    </tr></thead>
+    <tbody>${linhas}</tbody>
+  </table>`;
 }
 
 function montarHtml(alertas, canal, limiar, link) {
@@ -228,9 +239,9 @@ function montarHtml(alertas, canal, limiar, link) {
   const exibidos = [...alertas].sort((a, b) => Number(b.percentual_frete) - Number(a.percentual_frete)).slice(0, LINHAS_CORPO);
   const cabColor = canal === 'B2C' ? '0F766E' : '1D4ED8';
 
-  const thS = `text-align:left;padding:7px 10px;background:#f1f5f9;border-bottom:2px solid #cbd5e1;font-size:12px;white-space:nowrap`;
-  const tdS = `padding:6px 10px;border-bottom:1px solid #e2e8f0;font-size:12px;vertical-align:top`;
-  const trZ = (i) => i % 2 ? 'background:#fafafa' : 'background:#fff';
+  const thS = `text-align:left;padding:8px 10px;background:#f1f5f9;border-bottom:2px solid #cbd5e1;font-size:12px;white-space:nowrap`;
+  const tdS = `padding:9px 10px;border-bottom:1px solid #d1d5db;font-size:12px;vertical-align:top`;
+  const trZ = (i) => i % 2 ? 'background:#f1f5f9' : 'background:#ffffff';
 
   const linhasUf = porUf.map((u, i) => `<tr style="${trZ(i)}">
 <td style="${tdS}"><strong>${esc(u.uf)}</strong></td>
@@ -260,23 +271,35 @@ function montarHtml(alertas, canal, limiar, link) {
 <div style="background:#${cabColor};border-radius:10px;padding:18px 22px;color:#fff;margin-bottom:18px">
   <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;opacity:.75;margin-bottom:3px">Controle de Frete Fracionado — ${esc(canal)}</div>
   <div style="font-size:20px;font-weight:800;margin-bottom:12px">Frete acima de ${pct(limiar)} da NF · ${alertas.length} CT-e(s)</div>
-  <div style="display:flex;gap:20px;flex-wrap:wrap">
-    <div><div style="font-size:26px;font-weight:900">${pct(avgPct.toFixed(1))}</div><div style="font-size:11px;opacity:.8">% médio frete/NF</div></div>
-    <div><div style="font-size:26px;font-weight:900">${acima15}</div><div style="font-size:11px;opacity:.8">acima de 15%</div></div>
-    <div><div style="font-size:26px;font-weight:900">${acima20}</div><div style="font-size:11px;opacity:.8">acima de 20%</div></div>
-    <div><div style="font-size:26px;font-weight:900">${brl(totalFrete)}</div><div style="font-size:11px;opacity:.8">total frete alertado</div></div>
-  </div>
+  <table style="border-collapse:collapse"><tr>
+    <td style="padding:0 22px 0 0;border-right:1px solid rgba(255,255,255,0.3);vertical-align:top">
+      <div style="font-size:28px;font-weight:900;line-height:1.1">${pct(avgPct.toFixed(1))}</div>
+      <div style="font-size:11px;opacity:.75;margin-top:4px">% médio frete/NF</div>
+    </td>
+    <td style="padding:0 22px;border-right:1px solid rgba(255,255,255,0.3);vertical-align:top">
+      <div style="font-size:28px;font-weight:900;line-height:1.1">${acima15}</div>
+      <div style="font-size:11px;opacity:.75;margin-top:4px">CT-es acima de 15%</div>
+    </td>
+    <td style="padding:0 22px;border-right:1px solid rgba(255,255,255,0.3);vertical-align:top">
+      <div style="font-size:28px;font-weight:900;line-height:1.1">${acima20}</div>
+      <div style="font-size:11px;opacity:.75;margin-top:4px">CT-es acima de 20%</div>
+    </td>
+    <td style="padding:0 0 0 22px;vertical-align:top">
+      <div style="font-size:22px;font-weight:900;line-height:1.2">${brl(totalFrete)}</div>
+      <div style="font-size:11px;opacity:.75;margin-top:4px">total frete alertado</div>
+    </td>
+  </tr></table>
 </div>
 
-<div style="display:grid;grid-template-columns:auto 1fr 1fr;gap:16px;margin-bottom:18px;align-items:start">
-  <div>
-    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Mapa · origem (% médio)</div>
-    ${montarMapaSvgEmail(porUf)}
-    <div style="font-size:11px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-top:12px;margin-bottom:4px">Matriz origem × destino</div>
+<table style="border-collapse:collapse;width:100%;margin-bottom:18px"><tr>
+  <td style="vertical-align:top;padding-right:16px;width:200px">
+    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (% médio)</div>
+    ${montarMapaHtml(porUf)}
+    <div style="font-size:11px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-top:14px;margin-bottom:6px">Matriz origem × destino</div>
     ${montarMatrizHtml(alertas)}
-  </div>
-  <div>
-    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (UF)</div>
+  </td>
+  <td style="vertical-align:top;padding-right:16px">
+    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (detalhe)</div>
     <table style="border-collapse:collapse;width:100%">
       <thead><tr>
         <th style="${thS}">UF</th><th style="${thS};text-align:center">CT-e</th>
@@ -284,8 +307,8 @@ function montarHtml(alertas, canal, limiar, link) {
         <th style="${thS};text-align:right">Total frete</th>
       </tr></thead><tbody>${linhasUf}</tbody>
     </table>
-  </div>
-  <div>
+  </td>
+  <td style="vertical-align:top">
     <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top transportadoras</div>
     <table style="border-collapse:collapse;width:100%">
       <thead><tr>
@@ -293,8 +316,8 @@ function montarHtml(alertas, canal, limiar, link) {
         <th style="${thS};text-align:right">% médio</th><th style="${thS};text-align:right">Pico</th>
       </tr></thead><tbody>${linhasTransp}</tbody>
     </table>
-  </div>
-</div>
+  </td>
+</tr></table>
 
 <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">
   Maiores % individuais (${exibidos.length} de ${alertas.length} — base completa no Excel em anexo)
