@@ -61,6 +61,7 @@ export default function GestaoShell({
   onEnviarAprovacao,
   onAlternarSimulacao,
   onDescontinuar,
+  onDuplicarIbge,
   onSavingSalvo,
   onExcluir,
   onExcluido,
@@ -136,6 +137,7 @@ export default function GestaoShell({
             onEnviarAprovacao={onEnviarAprovacao}
             onAlternarSimulacao={onAlternarSimulacao}
             onDescontinuar={onDescontinuar}
+            onDuplicarIbge={onDuplicarIbge}
             onExcluir={onExcluir}
             selecionadaId={selecionadaId}
           />

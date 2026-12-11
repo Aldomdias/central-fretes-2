@@ -17,6 +17,7 @@ export default function GestaoListaNegociacoes({
   onAlternarSimulacao,
   onDescontinuar,
   onExcluir,
+  onDuplicarIbge,
   selecionadaId = null,
 }) {
   const podeExcluir = usuarioEhGestor(sessao);
@@ -136,6 +137,15 @@ export default function GestaoListaNegociacoes({
                           Descontinuar
                         </button>
                       ) : null}
+                    {typeof onDuplicarIbge === 'function' ? (
+                      <button
+                        className="sim-tab"
+                        type="button"
+                        title="Cria uma cópia desta negociação com ibge_origem preenchido em todos os itens"
+                        onClick={() => onDuplicarIbge(t)}
+                        style={{ color: '#0369a1', borderColor: '#bae6fd' }}
+                      >Duplicar (IBGE)</button>
+                    ) : null}
                     {podeExcluir && typeof onExcluir === 'function' ? (
                       <button
                         type="button"

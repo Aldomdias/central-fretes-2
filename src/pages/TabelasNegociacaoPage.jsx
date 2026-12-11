@@ -53,6 +53,7 @@ import {
   listarTransportadorasCadastro,
   buscarTabelasPrincipaisDisponiveis,
   montarTransportadoraVerumDaNegociacao,
+  duplicarNegociacaoComIbgeOrigem,
 } from '../services/tabelasNegociacaoService';
 import { gerarArquivosVerum } from '../utils/importacao';
 import { cnpjPreenchidoValido, formatarCnpj, normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
@@ -2910,6 +2911,23 @@ export default function TabelasNegociacaoPage() {
     finally { setSalvandoGestao(false); }
   }
 
+  async function handleDuplicarIbge(tabela) {
+    if (!tabela?.id) return;
+    var ok = window.confirm(
+      'Criar cópia da negociação de ' + tabela.transportadora + ' com ibge_origem preenchido automaticamente?\n\n' +
+      'A negociação original não é alterada. A cópia será criada no status "Em negociação".'
+    );
+    if (!ok) return;
+    setSalvandoGestao(true); setErro(''); setSucesso('');
+    try {
+      var nova = await duplicarNegociacaoComIbgeOrigem(tabela.id, sessao);
+      await carregar();
+      setSucesso('Cópia criada com ibge_origem preenchido. Abrindo...');
+      setTimeout(function() { abrirTabela(nova); }, 400);
+    } catch (e) { setErro(e.message || 'Erro ao duplicar negociação.'); }
+    finally { setSalvandoGestao(false); }
+  }
+
   function handleSavingSalvo(id, cacheSalvo) {
     setTabelas(function(lista) {
       return lista.map(function(tabela) {
@@ -3169,6 +3187,7 @@ export default function TabelasNegociacaoPage() {
         onEnviarAprovacao={handleEnviarAprovacaoGestao}
         onAlternarSimulacao={gerenciarSimulacaoLista}
         onDescontinuar={handleDescontinuarNegociacao}
+        onDuplicarIbge={handleDuplicarIbge}
         onSavingSalvo={handleSavingSalvo}
         onExcluir={excluirTabela}
         onExcluido={carregar}
