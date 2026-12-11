@@ -352,15 +352,19 @@ export async function carregarLancamentosDoMes(mes, onProgress) {
 export async function buscarCtesBaseParaAnalise(cnpjs, competenciaRef, onProgress) {
   const client = getSupabaseClient();
   const [ano, mes] = competenciaRef.split('-').map(Number);
-  // Janela: 18 meses antes + 2 meses depois
-  const anoInicio = ano - Math.floor((mes + 6) / 12);
-  const mesInicio = ((mes - 7 + 24) % 12) + 1;
-  const dataInicio = `${anoInicio}-${String(mesInicio).padStart(2, '0')}-01`;
-  const proximo2 = mes + 2 > 12 ? `${ano + 1}-${String(mes - 10).padStart(2, '0')}` : `${ano}-${String(mes + 2).padStart(2, '0')}`;
-  const dataFim = `${proximo2}-01`;
+  // Janela: 4 meses antes + 1 mes depois (janela menor evita timeout na tabela grande)
+  const mesIni = mes - 4;
+  const dataInicio = mesIni > 0
+    ? `${ano}-${String(mesIni).padStart(2, '0')}-01`
+    : `${ano - 1}-${String(mesIni + 12).padStart(2, '0')}-01`;
+  const mesFim = mes + 1 > 12 ? 1 : mes + 1;
+  const anoFim = mes + 1 > 12 ? ano + 1 : ano;
+  const dataFim = `${anoFim}-${String(mesFim).padStart(2, '0')}-01`;
+
   const unicos = [...new Set(cnpjs.map(cnpj14).filter(Boolean))];
   const todos = [];
-  const LOTE = 20;
+  // LOTE=3 para nao sobrecarregar a query com muitos CNPJs ao mesmo tempo
+  const LOTE = 3;
   for (let i = 0; i < unicos.length; i += LOTE) {
     const chunk = unicos.slice(i, i + LOTE);
     let ultimo = null;
