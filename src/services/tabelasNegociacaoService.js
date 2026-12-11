@@ -3875,6 +3875,36 @@ export async function carregarSimulacaoSalvaDaNegociacao(negociacaoId, registroI
 
 // ─── DUPLICAÇÃO COM NOVA ORIGEM IBGE ─────────────────────────────────────────
 
+// Busca todos os itens de uma tabela sem o early-exit por deduplicação.
+// Usado na duplicação, onde a tabela fonte pode ter linhas com a mesma chave
+// operacional concentradas no início (e o early-exit cortaria o restante).
+async function listarTodosItensBrutosTabelaNegociacao(tabelaId) {
+  const supabase = supabaseOrThrow();
+  const pageSize = 500;
+  let cursor = null;
+  const todos = [];
+
+  while (true) {
+    let query = supabase
+      .from('tabelas_negociacao_itens')
+      .select(COLUNAS_ITENS_NEGOCIACAO_SIMULACAO)
+      .eq('tabela_negociacao_id', tabelaId)
+      .order('id', { ascending: true })
+      .limit(pageSize);
+    if (cursor != null) query = query.gt('id', cursor);
+
+    const { data, error } = await query;
+    if (error) throw new Error(error.message || 'Erro ao listar itens da negociação.');
+
+    const lote = data || [];
+    todos.push(...lote);
+    if (lote.length < pageSize) break;
+    cursor = lote[lote.length - 1].id;
+  }
+
+  return todos;
+}
+
 /**
  * Cria uma cópia de uma negociação substituindo a origem em todos os itens.
  * novaOrigem = { cidade, uf, ibge } — vem da seleção do usuário no CampoOrigemMunicipio.
@@ -3888,7 +3918,11 @@ export async function duplicarNegociacaoComIbgeOrigem(tabelaId, novaOrigem = {},
   const tabela = await obterTabelaNegociacao(tabelaId);
   if (!tabela) throw new Error('Negociação não encontrada.');
 
-  const itens = await listarTodosItensTabelaNegociacao(tabelaId);
+  // Usa busca bruta (sem early-exit) para garantir que todos os itens únicos
+  // sejam copiados, mesmo que a tabela fonte tenha muitas linhas com a mesma
+  // chave operacional concentradas nas primeiras páginas do banco.
+  const itensBrutos = await listarTodosItensBrutosTabelaNegociacao(tabelaId);
+  const itens = deduplicarItensTabelaNegociacao(itensBrutos);
 
   const cidade = texto(novaOrigem.cidade);
   const uf = upper(novaOrigem.uf);
