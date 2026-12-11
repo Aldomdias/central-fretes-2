@@ -445,6 +445,7 @@ function mapBaseToTables(transportadoras) {
       tde_cnpjs: normalizarRegrasTde(transportadora.tdeCnpjs, transportadora.tde),
       nome_grupo: transportadora.nome_grupo || transportadora.nomeGrupo || null,
       prazo_pagamento_negociado: toNumberOrNull(transportadora.prazo_pagamento_negociado ?? transportadora.prazoPagamentoNegociado) || null,
+      email_contato: transportadora.email_contato || null,
     });
 
     (transportadora.origens || []).forEach((origem) => {
@@ -2939,6 +2940,9 @@ function transportadorasFromDbRows({ transportadoras = [], origens = [], general
     tde: transportadora.tde ?? 0,
     tdeCnpjs: Array.isArray(transportadora.tde_cnpjs) ? transportadora.tde_cnpjs : [],
     aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
+    nome_grupo: transportadora.nome_grupo || null,
+    prazo_pagamento_negociado: transportadora.prazo_pagamento_negociado ?? null,
+    email_contato: transportadora.email_contato || null,
     detalheCarregado: true,
     origens: origensByTransportadora.get(String(transportadora.id)) || [],
   })).filter((item) => item.origens.length);
@@ -3257,6 +3261,9 @@ export async function carregarTransportadoraCompletaDb(transportadoraId, transpo
     nome: transportadora.nome || '',
     status: transportadora.status || 'Ativa',
     aceitaCanalInvertido: transportadora.aceita_canal_invertido === true, operaLotacao: transportadora.opera_lotacao === true, fazAntecipacao: transportadora.faz_antecipacao === true,
+    nome_grupo: transportadora.nome_grupo || null,
+    prazo_pagamento_negociado: transportadora.prazo_pagamento_negociado ?? null,
+    email_contato: transportadora.email_contato || null,
     detalheCarregado: true,
     origens: [],
   };

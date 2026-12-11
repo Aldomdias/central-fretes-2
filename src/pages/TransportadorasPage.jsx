@@ -353,6 +353,7 @@ function TransportadoraModal({ open, initialValue, onSave, onClose }) {
     cnpjTexto: formatarCnpj(value?.cnpj),
     nome_grupo: value?.nome_grupo ?? '',
     prazo_pagamento_negociado: value?.prazo_pagamento_negociado ?? '',
+    email_contato: value?.email_contato ?? '',
   });
   const [form, setForm] = useState(novoFormulario(initialValue));
   React.useEffect(() => setForm(novoFormulario(initialValue)), [initialValue, open]);
@@ -366,6 +367,7 @@ function TransportadoraModal({ open, initialValue, onSave, onClose }) {
       cnpjRaiz: obterRaizCnpj(cnpj),
       nome_grupo: form.nome_grupo.trim() || null,
       prazo_pagamento_negociado: Number.isFinite(prazo) && prazo >= 0 ? prazo : null,
+      email_contato: form.email_contato.trim() || null,
     });
   };
 
@@ -393,6 +395,15 @@ function TransportadoraModal({ open, initialValue, onSave, onClose }) {
             value={form.prazo_pagamento_negociado}
             onChange={(e) => setForm((f) => ({ ...f, prazo_pagamento_negociado: e.target.value }))}
             placeholder="Ex: 28"
+          />
+        </div>
+        <div className="field" style={{ gridColumn: '1 / -1' }}>
+          <label>E-mail de contato (laudo de auditoria)</label>
+          <input
+            type="email"
+            value={form.email_contato}
+            onChange={(e) => setForm((f) => ({ ...f, email_contato: e.target.value }))}
+            placeholder="contato@transportadora.com.br (usado para enviar o laudo direto pelo sistema)"
           />
         </div>
       </div>

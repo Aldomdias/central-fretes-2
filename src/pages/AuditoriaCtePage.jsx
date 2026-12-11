@@ -40,6 +40,8 @@ import {
   baixarArquivoPreparado,
   cteDivergenteAuditoria,
   identificadorCteAuditoria,
+  gerarHtmlLaudoAuditoriaCtes,
+  nomeArquivoLaudoAuditoriaCtes,
 } from '../utils/laudoAuditoriaCtes';
 import {
   registrarLaudoGerado,
@@ -58,6 +60,8 @@ import { carregarSessao, usuarioEhGestorAuditoria } from '../utils/authLocal';
 import { abrirLaudoMeta, prepararAnexosLaudo, carregarMetasCalculoMensais, salvarMetasCalculoMensais } from '../utils/laudoMetaAuditoriaCte';
 import PainelPendenciasJornadaCte from '../components/PainelPendenciasJornadaCte';
 import RespostasPortalPendentes from '../components/RespostasPortalPendentes';
+import { enviarLaudoDireto } from '../services/laudoEmailService';
+import { montarCorpoEmailLaudo } from '../utils/emailLaudoTransportador';
 
 const CRITERIOS_FILTRO = [
   { key: 'ok_qualquer', label: 'Dentro da tolerancia (AMD ou Verum)' },
@@ -919,6 +923,7 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
   const [modalLaudoAberto, setModalLaudoAberto] = useState(false);
   const [modalRetornoLoteAberto, setModalRetornoLoteAberto] = useState(false);
   const [laudosGerados, setLaudosGerados] = useState([]);
+  const [enviandoLaudoEmail, setEnviandoLaudoEmail] = useState(false);
   // Incrementado sempre que a jornada muda, para o painel de pendências recarregar.
   const [jornadaVersao, setJornadaVersao] = useState(0);
   const [buscaTratamento, setBuscaTratamento] = useState('');
@@ -2403,6 +2408,76 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
     }
   }
 
+  async function enviarLaudoPorEmailDireto() {
+    setModalLaudoAberto(false);
+    setErro('');
+    setEnviandoLaudoEmail(true);
+    const selecionados = registrosDetalheOrdenados
+      .filter((row, indice) => ctesSelecionadosLaudo.includes(identificadorCteAuditoria(row, indice)))
+      .map((row) => ({ ...row, entrega_status: entregaPorChave.get(chaveEntregaRegistro(row))?.status || null }));
+    if (!selecionados.length) { setErro('Nenhum CT-e selecionado.'); setEnviandoLaudoEmail(false); return; }
+
+    // Um envio por transportadora
+    const porTransportadora = new Map();
+    selecionados.forEach((row) => {
+      const chave = row.transportadora || 'SEM_TRANSPORTADORA';
+      if (!porTransportadora.has(chave)) porTransportadora.set(chave, []);
+      porTransportadora.get(chave).push(row);
+    });
+
+    const usuario = carregarSessao();
+    const erros = [];
+    let enviados = 0;
+    for (const [transportadora, ctes] of porTransportadora) {
+      const nome = transportadora === 'SEM_TRANSPORTADORA' ? null : transportadora;
+      try {
+        const token = gerarTokenAleatorio();
+        const htmlLaudo = gerarHtmlLaudoAuditoriaCtes(ctes, {
+          competencia,
+          mostrarCobrancaAMenor: mostrarCobrancaAMenorLaudo,
+          portais: [{ transportadora: nome || '', url: urlPortalTransportadora(token) }],
+        });
+        const nomeLaudo = nomeArquivoLaudoAuditoriaCtes(ctes, competencia);
+        const faturas = [...new Set(ctes.map((c) => c.numero_fatura).filter(Boolean))].map((n) => ({ numero: n }));
+        const corpoHtml = montarCorpoEmailLaudo({ transportadora: nome, faturas, totalCtes: ctes.length });
+        const assunto = `Laudo de Auditoria — ${nome || 'Transportadora'} — ${competencia || new Date().toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}`;
+        await enviarLaudoDireto({
+          transportadora: nome,
+          assunto,
+          corpoHtml,
+          anexoHtml: htmlLaudo,
+          anexoNome: nomeLaudo,
+          auditorEmail: usuario?.email || '',
+          auditorNome: usuario?.nome || '',
+        });
+        // Registrar jornada como enviado
+        try {
+          await registrarLaudoGerado({
+            transportadora: nome,
+            cnpjTransportadora: ctes[0]?.cnpj_transportadora || null,
+            competencia,
+            ctes,
+            observacao: 'Enviado por e-mail direto pelo auditor',
+            enviarAgora: true,
+            usuario,
+            tokenPortal: token,
+          });
+        } catch (jornadaError) {
+          console.warn(`[laudo email] jornada nao registrada para ${nome}:`, jornadaError);
+        }
+        enviados += 1;
+      } catch (error) {
+        erros.push(`${nome || 'sem transportadora'}: ${error.message || error}`);
+      }
+    }
+    setEnviandoLaudoEmail(false);
+    if (erros.length) {
+      setErro(erros.join(' | '));
+    } else {
+      setSucesso(`Laudo${enviados > 1 ? 's' : ''} enviado${enviados > 1 ? 's' : ''} por e-mail para ${enviados > 1 ? `${enviados} transportadoras` : [...porTransportadora.keys()][0] || 'transportadora'}.`);
+    }
+  }
+
   async function gerarLaudoEregistrar(enviarAgora) {
     setModalLaudoAberto(false);
     setErro('');
@@ -2520,20 +2595,31 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
             onClick={(e) => e.stopPropagation()}
             style={{ background: '#fff', borderRadius: 16, padding: 24, maxWidth: 520, width: '100%', boxShadow: '0 20px 60px rgba(0,0,0,0.3)' }}
           >
-            <h2 style={{ marginTop: 0, marginBottom: 4 }}>📄 Gerar laudo do transportador</h2>
+            <h2 style={{ marginTop: 0, marginBottom: 4 }}>📄 Laudo do transportador</h2>
             <p style={{ color: '#475569', fontSize: 14, marginTop: 0 }}>
-              {fmtN(ctesSelecionadosLaudo.length)} CT-e(s) selecionado(s). O arquivo HTML do laudo é baixado nos dois casos abaixo — a diferença é só o que acontece com a <strong>jornada</strong> desses CT-es.
+              {fmtN(ctesSelecionadosLaudo.length)} CT-e(s) selecionado(s). Escolha como quer entregar o laudo.
             </p>
             <div style={{ display: 'grid', gap: 10, marginTop: 16 }}>
               <button
                 className="primary"
                 type="button"
                 style={{ textAlign: 'left', padding: '12px 16px' }}
+                onClick={enviarLaudoPorEmailDireto}
+              >
+                <div style={{ fontWeight: 800 }}>📧 Enviar por e-mail para a transportadora</div>
+                <div style={{ fontWeight: 400, fontSize: 12, opacity: 0.9 }}>
+                  Envia direto pelo sistema para o e-mail cadastrado na transportadora. Você fica em cópia. Registra o envio na jornada.
+                </div>
+              </button>
+              <button
+                className="sim-tab"
+                type="button"
+                style={{ textAlign: 'left', padding: '12px 16px' }}
                 onClick={() => confirmarGeracaoLaudo(true)}
               >
-                <div style={{ fontWeight: 800 }}>✅ Enviar para a transportadora agora</div>
-                <div style={{ fontWeight: 400, fontSize: 12, opacity: 0.9 }}>
-                  Registra o envio. Os CT-es passam para "Aguardando retorno da transportadora" no painel da jornada.
+                <div style={{ fontWeight: 800 }}>⬇️ Baixar e marcar como enviado</div>
+                <div style={{ fontWeight: 400, fontSize: 12, color: '#64748b' }}>
+                  Baixa o arquivo HTML do laudo e registra o envio na jornada (você envia por fora).
                 </div>
               </button>
               <button
@@ -2544,7 +2630,7 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
               >
                 <div style={{ fontWeight: 800 }}>👁️ Só gerar/visualizar</div>
                 <div style={{ fontWeight: 400, fontSize: 12, color: '#64748b' }}>
-                  Conferência interna. Não altera o status de envio — os CT-es continuam como estavam (ou entram como "Divergente"/"Auditado OK" se ainda não tinham jornada).
+                  Conferência interna. Não altera o status de envio — os CT-es continuam como estavam.
                 </div>
               </button>
             </div>
@@ -2620,6 +2706,16 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
         </p>
         <BaseCtesStatus />
       </div>
+
+      {enviandoLaudoEmail ? (
+        <div className="panel-card" style={{ marginBottom: 16, borderColor: '#2563eb', borderWidth: 2, display: 'flex', alignItems: 'center', gap: 12, padding: 16 }}>
+          <span style={{ fontSize: 22 }}>📧</span>
+          <div>
+            <div style={{ fontWeight: 700, color: '#1e40af' }}>Enviando laudo por e-mail...</div>
+            <div style={{ fontSize: 13, color: '#475569' }}>Aguarde — comprimindo e enviando o laudo para a transportadora.</div>
+          </div>
+        </div>
+      ) : null}
 
       {laudosGerados.length ? (
         <div id="painel-laudos-gerados" className="panel-card" style={{ marginBottom: 16, borderColor: '#0f6b3e', borderWidth: 2 }}>
