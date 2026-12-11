@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { exportarExcelMultiAbas } from '../utils/exportarExcelFormatado';
 import {
-  buscarCanalOriginalNaBase, buscarCtesNaBase, carregarCtesCompetencia, carregarLancamentosPorCnpj, carregarSnapshotProvisao,
+  buscarCanalOriginalNaBase, buscarCtesNaBase, carregarCtesPeriodo, carregarCtesCompetencia, carregarLancamentosPorCnpj, carregarSnapshotProvisao,
   carregarTrackingCompetencia, excluirSnapshotProvisao, listarSnapshotsProvisao, salvarSnapshotProvisao,
 } from '../services/lancamentosCteSapService';
 import { carregarParametrosRemotos, salvarPendentesEscrituracao } from '../services/robosParametrosService';
@@ -60,6 +60,14 @@ const CAMPOS_CTE = ['chave_cte', 'numero_cte', 'transportadora', 'cnpj_transport
 const CAMPOS_NF = ['chave_nfe', 'nota_fiscal', 'data', 'transportadora', 'canal', 'pedido', 'origem', 'destino', 'valor_nf', 'chaves_cte', 'cte_numero',
   'situacao', 'pct_frete', 'frete_estimado', 'origem_estimativa', 'frete_tracking', 'empresa'];
 const pegar = (obj, campos) => Object.fromEntries(campos.map((k) => [k, obj[k] ?? null]));
+
+function subtrairMeses(competencia, n) {
+  const [ano, mes] = competencia.split('-').map(Number);
+  let m = mes - n;
+  const a = ano + Math.floor((m - 1) / 12);
+  m = ((m - 1) % 12 + 12) % 12 + 1;
+  return `${a}-${String(m).padStart(2, '0')}`;
+}
 
 function competenciaAnterior() {
   const d = new Date();
@@ -145,6 +153,9 @@ export default function ProvisaoCtesPainel() {
   const [metaPct, setMetaPct] = useState(95);
   const [corteMeta, setCorteMeta] = useState('');
   const [janelaEntrada, setJanelaEntrada] = useState(3);
+  const [soMesAtual, setSoMesAtual] = useState(false);
+  const [mesesAtras, setMesesAtras] = useState(6);
+  const [ctesAntInfo, setCtesAntInfo] = useState(null); // { qtd, valor } dos meses anteriores incluídos
 
   // Provisao salva e' um retrato: as flags de CP / CPS LOG so valem no calculo ao vivo.
   const itens = useMemo(() => (snapshot || !itensTodos ? itensTodos : itensTodos.filter((c) => !c.grupo_cp || flagsCp[c.grupo_cp])), [itensTodos, snapshot, flagsCp]);
@@ -249,7 +260,7 @@ export default function ProvisaoCtesPainel() {
   const calcular = async () => {
     if (!/^\d{4}-\d{2}$/.test(competencia)) return;
     setErro(''); setAviso('');
-    setItens(null); setNfs(null); setSnapshot(null); setForaTomador(null); baseCalculo.current = null;
+    setItens(null); setNfs(null); setSnapshot(null); setForaTomador(null); baseCalculo.current = null; setCtesAntInfo(null);
     try {
       const filiais = await filiaisPorCnpj();
       const todosCtes = await carregarCtesCompetencia(competencia, setProgresso);
@@ -270,7 +281,26 @@ export default function ProvisaoCtesPainel() {
         t.qtd += 1; t.valor += Number(c.valor_cte || 0);
         fora.porTomador.set(nome, t);
       });
-      const lancamentos = await carregarLancamentosPorCnpj(ctes.map((c) => c.cnpj_transportadora), competencia, setProgresso);
+
+      // CT-es de meses anteriores sem lançamento (provisão acumulada).
+      let ctesAnteriores = [];
+      const competenciaLancamentos = (!soMesAtual && mesesAtras > 0) ? subtrairMeses(competencia, mesesAtras) : competencia;
+      if (!soMesAtual && mesesAtras > 0) {
+        const inicioAnt = `${competenciaLancamentos}-01`;
+        const fimAnt = `${competencia}-01`;
+        setProgresso(`Carregando CT-es dos ${mesesAtras} meses anteriores...`);
+        const todosCtesPeriodo = await carregarCtesPeriodo(inicioAnt, fimAnt, setProgresso);
+        todosCtesPeriodo.forEach((c) => {
+          const grupo = grupoCpDoCte(c);
+          const avaliacao = avaliarCteParaBase(c, opcoesTomador);
+          const tomadorCp = (grupo === 'CP' || grupo === 'CPS') && avaliacao.codigo !== 'ebazar';
+          if (avaliacao.aceito || tomadorCp) ctesAnteriores.push({ ...c, grupo_cp: grupo });
+        });
+      }
+
+      // Lança lancamentos SAP desde o mes mais antigo coberto (para classificar CT-es de meses anteriores).
+      const todosOsCnpjs = [...new Set([...ctes, ...ctesAnteriores].map((c) => c.cnpj_transportadora))];
+      const lancamentos = await carregarLancamentosPorCnpj(todosOsCnpjs, competenciaLancamentos, setProgresso);
       // Empresa: 1) CNPJ do tomador (exato ou raiz) nas Filiais; 2) empresa do lancamento SAP; 3) nome do
       // tomador (CPX, ITR, GP Pneus...); 4) emitente da NF do CT-e (base ou tracking).
       const resolver = criarResolvedorEmpresa(filiais);
@@ -286,6 +316,27 @@ export default function ProvisaoCtesPainel() {
           || resolver.porChaveNfe(c.chave_nfe) || resolver.porChaveNfe(nfDoCte.get(String(c.chave_cte || '').replace(/\D/g, ''))) || '',
       }));
       nfDoCte = null;
+
+      // Classifica CT-es de meses anteriores por competência de emissão; inclui só NAO_LANCADO.
+      let qtdAnt = 0; let valorAnt = 0;
+      if (ctesAnteriores.length) {
+        const porComp = new Map();
+        ctesAnteriores.forEach((c) => {
+          const comp = String(c.data_emissao || '').slice(0, 7);
+          if (!porComp.has(comp)) porComp.set(comp, []);
+          porComp.get(comp).push(c);
+        });
+        for (const [comp, lista] of porComp) {
+          classificarProvisao(lista, lancamentos, comp).forEach((c) => {
+            if (c.situacao !== 'NAO_LANCADO') return;
+            const emp = resolver.porCnpj(c.cnpj_tomador) || c.empresa_sap || resolver.porNome(c.tomador_servico) || '';
+            classificados.push({ ...c, empresa: emp });
+            qtdAnt += 1; valorAnt += Number(c.valor_cte || 0);
+          });
+        }
+        if (qtdAnt > 0) setCtesAntInfo({ qtd: qtdAnt, valor: valorAnt });
+      }
+
       baseCalculo.current = { ctes, filiais, competencia };
       await processarTracking(linhas, ctes, filiais, competencia);
       setItens(classificados);
@@ -895,6 +946,16 @@ export default function ProvisaoCtesPainel() {
             <label className="field" style={{ width: 180 }}>Competência (emissão)
               <input type="month" value={competencia} onChange={(e) => setCompetencia(e.target.value)} />
             </label>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
+              <input type="checkbox" checked={soMesAtual} disabled={Boolean(progresso)} onChange={(e) => setSoMesAtual(e.target.checked)} />
+              Só mês atual
+            </label>
+            {!soMesAtual && (
+              <label className="field" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 0 }}>
+                Meses anteriores
+                <input type="number" min="1" max="24" value={mesesAtras} style={{ width: 55 }} disabled={Boolean(progresso)} onChange={(e) => setMesesAtras(Math.max(1, Math.min(24, parseInt(e.target.value) || 6)))} />
+              </label>
+            )}
             <button type="button" className="btn-primary" disabled={Boolean(progresso)} onClick={calcular}>{progresso ? 'Processando...' : (itens ? 'Gerar novamente' : 'Calcular provisão')}</button>
             <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
               <input type="checkbox" checked={incluirTracking} disabled={Boolean(progresso)} onChange={(e) => alternarTracking(e.target.checked)} /> Considerar tracking no resultado (NFs sem CT-e)
@@ -1039,6 +1100,11 @@ export default function ProvisaoCtesPainel() {
           {progresso && <div className="hint-box compact">{progresso}</div>}
           {erro && <div className="hint-box compact error-text">{erro}</div>}
           {aviso && <div className="hint-box compact">{aviso}</div>}
+          {ctesAntInfo && !snapshot && (
+            <div className="hint-box compact" style={{ background: '#fef9c3', color: '#713f12' }}>
+              Inclui <strong>{num(ctesAntInfo.qtd)} CT-e(s) de meses anteriores</strong> sem lançamento SAP ({dinheiro(ctesAntInfo.valor)}) — arraste o filtro de data na tabela para identificá-los.
+            </div>
+          )}
           {snapshot && (
             <div className="hint-box compact" style={{ background: '#eff6ff' }}>
               Mostrando a provisão <strong>salva</strong> de {competenciaBr(snapshot.competencia)} em {dataHoraBr(snapshot.criado_em)}{snapshot.descricao ? ` (${snapshot.descricao})` : ''}.

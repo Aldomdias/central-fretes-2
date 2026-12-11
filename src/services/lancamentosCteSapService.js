@@ -110,6 +110,29 @@ export async function carregarCtesCompetencia(competencia, onProgress) {
   return todos;
 }
 
+// CT-es emitidos em qualquer intervalo de datas (para meses anteriores na provisão).
+export async function carregarCtesPeriodo(inicioData, fimData, onProgress) {
+  const client = getSupabaseClient();
+  let colunas = `${COLUNAS_CTE},cnpj_tomador`;
+  const todos = [];
+  let ultimo = null;
+  for (;;) {
+    let q = client.from('realizado_local_ctes')
+      .select(colunas)
+      .gte('data_emissao', inicioData).lt('data_emissao', fimData)
+      .order('id').limit(PAGINA);
+    if (ultimo) q = q.gt('id', ultimo);
+    const { data, error } = await q;
+    if (error && colunas !== COLUNAS_CTE && /cnpj_tomador/i.test(error.message)) { colunas = COLUNAS_CTE; continue; }
+    if (error) throw new Error(`Erro ao ler CT-es do período: ${error.message}`);
+    todos.push(...(data || []));
+    onProgress?.(`Lendo CT-es de meses anteriores: ${todos.length.toLocaleString('pt-BR')}`);
+    if ((data || []).length < PAGINA) break;
+    ultimo = data[data.length - 1].id;
+  }
+  return todos;
+}
+
 // Linhas do tracking com data (da NF) dentro da competencia. Le dia a dia (indice data,id).
 const COLUNAS_TRACKING = 'id,data,nota_fiscal,chave_nfe,chave_cte,cte_numero,pedido,canal,transportadora,cidade_origem,uf_origem,cidade_destino,uf_destino,valor_nf';
 export async function carregarTrackingCompetencia(competencia, onProgress) {

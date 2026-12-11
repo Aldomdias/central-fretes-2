@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import AmdProcessingOverlay from '../components/AmdProcessingOverlay';
 import ProvisaoCtesPainel from '../components/ProvisaoCtesPainel';
 import { buscarCtesBaseParaAnalise, carregarLancamentosDoMes } from '../services/lancamentosCteSapService';
 import { cnpj14 } from '../utils/lancamentosCteSap';
@@ -35,7 +36,8 @@ function CardComp({ label, valor, sub, destaque, cor }) {
 export function AnaliseCompetencia() {
   const [mes, setMes] = useState(competenciaAtual);
   const [carregando, setCarregando] = useState(false);
-  const [progresso, setProgresso] = useState('');
+  const [progressoEtapa, setProgressoEtapa] = useState('');
+  const [progressoDetalhe, setProgressoDetalhe] = useState('');
   const [erro, setErro] = useState('');
   const [resultado, setResultado] = useState(null);
   const [aba, setAba] = useState('resumo'); // 'resumo' | 'transportadora'
@@ -45,17 +47,20 @@ export function AnaliseCompetencia() {
     setCarregando(true);
     setErro('');
     setResultado(null);
-    setProgresso('');
+    setProgressoEtapa('carregando_partidas_sap');
+    setProgressoDetalhe('');
     try {
-      setProgresso('Carregando partidas SAP do mês...');
-      const partidas = await carregarLancamentosDoMes(mes, setProgresso);
+      const partidas = await carregarLancamentosDoMes(mes, (msg) => setProgressoDetalhe(msg));
       if (!partidas.length) {
         setResultado({ partidas: [], ctesPorMes: new Map(), naoLocalizados: [], totais: { qtd: 0, valor: 0 } });
         return;
       }
       const cnpjs = partidas.map((p) => p.cnpj_emitente).filter(Boolean);
-      setProgresso('Buscando CT-es na base Verum...');
-      const ctes = await buscarCtesBaseParaAnalise(cnpjs, mes, setProgresso);
+      setProgressoEtapa('buscando_ctes_verum');
+      setProgressoDetalhe('');
+      const ctes = await buscarCtesBaseParaAnalise(cnpjs, mes, (msg) => setProgressoDetalhe(msg));
+      setProgressoEtapa('cruzando_competencia');
+      setProgressoDetalhe(`${partidas.length.toLocaleString('pt-BR')} partidas × ${ctes.length.toLocaleString('pt-BR')} CT-es`);
 
       // Indexa CTEs por cnpj14 + numero_cte para match rápido
       const idxCte = new Map();
@@ -99,12 +104,12 @@ export function AnaliseCompetencia() {
       const totalQtd = partidas.length;
       const totalValor = partidas.reduce((a, p) => a + Number(p.montante || 0), 0);
       setResultado({ partidas, ctesPorMes, naoLocalizados, totais: { qtd: totalQtd, valor: totalValor } });
-      setProgresso('');
     } catch (e) {
       setErro(e.message || String(e));
     } finally {
       setCarregando(false);
-      setProgresso('');
+      setProgressoEtapa('');
+      setProgressoDetalhe('');
     }
   };
 
@@ -162,7 +167,13 @@ export function AnaliseCompetencia() {
         </button>
       </div>
 
-      {progresso && <div className="hint-box compact" style={{ marginTop: '0.5rem', opacity: 0.75 }}>{progresso}</div>}
+      <AmdProcessingOverlay
+        ativo={carregando}
+        progresso={{ etapa: progressoEtapa }}
+        detalhe={progressoDetalhe}
+        mensagemRodape="Cruzando partidas SAP com a base Verum — aguarde."
+      />
+
       {erro && <div className="hint-box compact" style={{ marginTop: '0.5rem', color: '#c0392b' }}>{erro}</div>}
 
       {resultado && !carregando && (
