@@ -292,23 +292,11 @@ function montarHtml(alertas, canal, limiar, link) {
 </div>
 
 <table style="border-collapse:collapse;width:100%;margin-bottom:18px"><tr>
-  <td style="vertical-align:top;padding-right:16px;width:200px">
-    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (% médio)</div>
+  <td style="vertical-align:top;padding-right:20px;width:50%">
+    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (UF)</div>
     ${montarMapaHtml(porUf)}
-    <div style="font-size:11px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-top:14px;margin-bottom:6px">Matriz origem × destino</div>
-    ${montarMatrizHtml(alertas)}
   </td>
-  <td style="vertical-align:top;padding-right:16px">
-    <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top origens (detalhe)</div>
-    <table style="border-collapse:collapse;width:100%">
-      <thead><tr>
-        <th style="${thS}">UF</th><th style="${thS};text-align:center">CT-e</th>
-        <th style="${thS};text-align:right">% médio</th><th style="${thS};text-align:right">Pico</th>
-        <th style="${thS};text-align:right">Total frete</th>
-      </tr></thead><tbody>${linhasUf}</tbody>
-    </table>
-  </td>
-  <td style="vertical-align:top">
+  <td style="vertical-align:top;width:50%">
     <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">Top transportadoras</div>
     <table style="border-collapse:collapse;width:100%">
       <thead><tr>
@@ -318,6 +306,8 @@ function montarHtml(alertas, canal, limiar, link) {
     </table>
   </td>
 </tr></table>
+<div style="font-size:11px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">Matriz origem × destino</div>
+${montarMatrizHtml(alertas)}
 
 <div style="font-size:12px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.5px;margin-bottom:7px">
   Maiores % individuais (${exibidos.length} de ${alertas.length} — base completa no Excel em anexo)
