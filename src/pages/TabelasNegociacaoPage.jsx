@@ -2923,7 +2923,7 @@ export default function TabelasNegociacaoPage() {
       var nova = await duplicarNegociacaoComIbgeOrigem(tabela.id, sessao);
       await carregar();
       setSucesso('Cópia criada com ibge_origem preenchido. Abrindo...');
-      setTimeout(function() { abrirTabela(nova); }, 400);
+      await abrirNegociacaoGestao(nova);
     } catch (e) { setErro(e.message || 'Erro ao duplicar negociação.'); }
     finally { setSalvandoGestao(false); }
   }

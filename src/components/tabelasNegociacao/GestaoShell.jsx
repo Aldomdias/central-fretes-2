@@ -129,6 +129,9 @@ export default function GestaoShell({
             onLimpar={() => setFiltros(FILTROS_INICIAIS)}
             negociadores={negociadores}
           />
+          {mensagemErro ? <div className="sim-alert error" style={{ marginBottom: 8 }}>{mensagemErro}</div> : null}
+          {mensagemSucesso ? <div className="sim-alert success" style={{ marginBottom: 8 }}>{mensagemSucesso}</div> : null}
+          {salvandoGestao ? <div className="sim-alert info" style={{ marginBottom: 8 }}>Processando...</div> : null}
           <GestaoListaNegociacoes
             tabelas={tabelas}
             filtros={filtros}
