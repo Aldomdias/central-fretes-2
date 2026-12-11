@@ -1161,6 +1161,8 @@ export default function TabelasNegociacaoPage() {
   const [simulandoLotacao, setSimulandoLotacao] = useState(false);
   const [salvandoGestao, setSalvandoGestao] = useState(false);
   const [processamentoPublicacao, setProcessamentoPublicacao] = useState(null);
+  const [modalDuplicarIbge, setModalDuplicarIbge] = useState(null); // { tabela } | null
+  const [novaOrigemDuplicar, setNovaOrigemDuplicar] = useState({ cidade: '', uf: '', ibge: '' });
   const [telaAtiva, setTelaAtiva] = useState(function() {
     return lerEstadoUrlNegociacao().negociacaoId ? 'negociacao' : 'central';
   });
@@ -2911,18 +2913,22 @@ export default function TabelasNegociacaoPage() {
     finally { setSalvandoGestao(false); }
   }
 
-  async function handleDuplicarIbge(tabela) {
+  function handleDuplicarIbge(tabela) {
     if (!tabela?.id) return;
-    var ok = window.confirm(
-      'Criar cópia da negociação de ' + tabela.transportadora + ' com ibge_origem preenchido automaticamente?\n\n' +
-      'A negociação original não é alterada. A cópia será criada no status "Em negociação".'
-    );
-    if (!ok) return;
+    setNovaOrigemDuplicar({ cidade: '', uf: '', ibge: '' });
+    setModalDuplicarIbge({ tabela });
+    setErro(''); setSucesso('');
+  }
+
+  async function confirmarDuplicarIbge() {
+    if (!modalDuplicarIbge?.tabela?.id) return;
+    if (!novaOrigemDuplicar.ibge) { setErro('Selecione uma cidade válida para a nova origem.'); return; }
     setSalvandoGestao(true); setErro(''); setSucesso('');
     try {
-      var nova = await duplicarNegociacaoComIbgeOrigem(tabela.id, sessao);
+      var nova = await duplicarNegociacaoComIbgeOrigem(modalDuplicarIbge.tabela.id, novaOrigemDuplicar, sessao);
+      setModalDuplicarIbge(null);
       await carregar();
-      setSucesso('Cópia criada com ibge_origem preenchido. Abrindo...');
+      setSucesso('Cópia criada para ' + novaOrigemDuplicar.cidade + '/' + novaOrigemDuplicar.uf + '. Abrindo...');
       await abrirNegociacaoGestao(nova);
     } catch (e) { setErro(e.message || 'Erro ao duplicar negociação.'); }
     finally { setSalvandoGestao(false); }
@@ -4747,6 +4753,43 @@ export default function TabelasNegociacaoPage() {
           </div>
         </div>
       ) : null}
+
+      {/* MODAL DUPLICAR COM NOVA ORIGEM IBGE */}
+      {renderModalPortal(modalDuplicarIbge ? (
+        <div
+          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', zIndex: 100000, display: 'grid', placeItems: 'center', padding: 20 }}
+          onMouseDown={function(e) { if (e.target === e.currentTarget) setModalDuplicarIbge(null); }}
+        >
+          <div className="sim-card" style={{ width: '100%', maxWidth: 440, padding: 24 }}>
+            <h3 style={{ margin: '0 0 4px' }}>Duplicar negociação com nova origem</h3>
+            <p style={{ margin: '0 0 16px', fontSize: 13, color: '#64748b' }}>
+              Copiando tabela de <strong>{modalDuplicarIbge.tabela.transportadora}</strong>
+              {modalDuplicarIbge.tabela.origem ? ' · ' + modalDuplicarIbge.tabela.origem : ''}.
+              Todos os itens terão a nova cidade, UF e IBGE origem.
+            </p>
+            <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Nova origem (cidade)</label>
+            <CampoOrigemMunicipio
+              value={novaOrigemDuplicar.cidade}
+              uf={novaOrigemDuplicar.uf}
+              onTexto={function(v) { setNovaOrigemDuplicar(function(p) { return Object.assign({}, p, { cidade: v, ibge: '' }); }); }}
+              onSelect={function(sel) { setNovaOrigemDuplicar({ cidade: sel.cidade, uf: sel.uf, ibge: sel.ibge }); }}
+              placeholder="Ex.: Serra"
+            />
+            {novaOrigemDuplicar.ibge ? (
+              <div style={{ marginTop: 8, fontSize: 12, color: '#14733b' }}>
+                ✔ {novaOrigemDuplicar.cidade}/{novaOrigemDuplicar.uf} · IBGE {novaOrigemDuplicar.ibge}
+              </div>
+            ) : null}
+            {erro ? <div className="sim-alert error" style={{ marginTop: 10 }}>{erro}</div> : null}
+            <div style={{ display: 'flex', gap: 8, marginTop: 20 }}>
+              <button className="primary" type="button" disabled={!novaOrigemDuplicar.ibge || salvandoGestao} onClick={confirmarDuplicarIbge}>
+                {salvandoGestao ? 'Duplicando...' : 'Duplicar'}
+              </button>
+              <button className="sim-tab" type="button" onClick={function() { setModalDuplicarIbge(null); }}>Cancelar</button>
+            </div>
+          </div>
+        </div>
+      ) : null)}
 
       {/* MODAL NOVA ORIGEM */}
       {renderModalPortal(modalNovaOrigem ? (

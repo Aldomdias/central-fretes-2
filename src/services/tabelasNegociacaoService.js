@@ -1,5 +1,4 @@
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
-import { normalizarTextoIbge } from './ibgeService';
 import {
   anexarResumoCapaNoPayload,
   erroColunaResumoCapaAusente,
@@ -3874,49 +3873,27 @@ export async function carregarSimulacaoSalvaDaNegociacao(negociacaoId, registroI
   return { tabela, registro };
 }
 
-// ─── DUPLICAÇÃO COM IBGE ORIGEM ──────────────────────────────────────────────
+// ─── DUPLICAÇÃO COM NOVA ORIGEM IBGE ─────────────────────────────────────────
 
 /**
- * Cria uma cópia de uma negociação com o campo ibge_origem preenchido em todos
- * os itens. Para cada par (cidade_origem, uf_origem) único, consulta a tabela
- * ibge_municipios pelo nome sem acento. Itens sem correspondência mantêm o
- * ibge_origem original (ou ficam vazios).
+ * Cria uma cópia de uma negociação substituindo a origem em todos os itens.
+ * novaOrigem = { cidade, uf, ibge } — vem da seleção do usuário no CampoOrigemMunicipio.
+ * cidade_origem, uf_origem e ibge_origem são substituídos em 100% dos itens copiados.
  */
-export async function duplicarNegociacaoComIbgeOrigem(tabelaId, sessao = null) {
-  const supabase = supabaseOrThrow();
+export async function duplicarNegociacaoComIbgeOrigem(tabelaId, novaOrigem = {}, sessao = null) {
+  if (!novaOrigem.cidade || !novaOrigem.uf || !novaOrigem.ibge) {
+    throw new Error('Informe a cidade, UF e IBGE da nova origem antes de duplicar.');
+  }
 
   const tabela = await obterTabelaNegociacao(tabelaId);
   if (!tabela) throw new Error('Negociação não encontrada.');
 
   const itens = await listarTodosItensTabelaNegociacao(tabelaId);
 
-  // Pares únicos de cidade+UF para buscar IBGE em lote.
-  const combos = new Map();
-  itens.forEach((item) => {
-    if (!item.cidade_origem || !item.uf_origem) return;
-    const uf = upper(item.uf_origem);
-    const chave = `${uf}|${normalizarTextoIbge(item.cidade_origem)}`;
-    if (!combos.has(chave)) combos.set(chave, { cidade: item.cidade_origem, uf });
-  });
+  const cidade = texto(novaOrigem.cidade);
+  const uf = upper(novaOrigem.uf);
+  const ibge = String(novaOrigem.ibge || '').replace(/\D/g, '').slice(0, 7);
 
-  // Busca em lote: só as UFs que realmente aparecem nos itens.
-  const ibgeMap = new Map();
-  if (combos.size > 0) {
-    const ufs = [...new Set([...combos.values()].map((c) => c.uf))];
-    const { data: municipios } = await supabase
-      .from('ibge_municipios')
-      .select('uf, nome_municipio, nome_municipio_sem_acento, codigo_municipio_completo')
-      .in('uf', ufs);
-
-    (municipios || []).forEach((m) => {
-      const chave = `${m.uf}|${normalizarTextoIbge(m.nome_municipio_sem_acento || m.nome_municipio)}`;
-      const ibge = String(m.codigo_municipio_completo || '').replace(/\D/g, '').slice(0, 7);
-      if (ibge) ibgeMap.set(chave, ibge);
-    });
-  }
-
-  // Cria nova negociação com mesmos campos, mas nome diferente e sem histórico.
-  const nomeOrigem = texto(tabela.descricao || tabela.transportadora);
   const novaTabela = await criarTabelaNegociacao({
     transportadora: tabela.transportadora,
     cnpj_transportadora: tabela.cnpj_transportadora,
@@ -3924,8 +3901,8 @@ export async function duplicarNegociacaoComIbgeOrigem(tabelaId, sessao = null) {
     tipo_tabela: tabela.tipo_tabela,
     tipo_negociacao: tabela.tipo_negociacao,
     modalidade: tabela.modalidade,
-    origem: tabela.origem,
-    uf_origem: tabela.uf_origem,
+    origem: cidade,
+    uf_origem: uf,
     uf_destino: tabela.uf_destino,
     regiao: tabela.regiao,
     comparar_com_proprio_realizado: tabela.comparar_com_proprio_realizado,
@@ -3935,29 +3912,31 @@ export async function duplicarNegociacaoComIbgeOrigem(tabelaId, sessao = null) {
     numero_amd: tabela.numero_amd,
     incluir_simulacao: Boolean(tabela.incluir_simulacao),
     generalidades: tabela.generalidades,
-    descricao: nomeOrigem ? `${nomeOrigem} (IBGE)` : '',
-    observacao: `Cópia com ibge_origem a partir da negociação ${tabelaId}`,
+    descricao: texto(tabela.descricao),
+    observacao: `Cópia de ${tabela.origem || tabelaId} → ${cidade}/${uf} (IBGE ${ibge})`,
     tabela_alternativa_de: tabela.tabela_alternativa_de,
-    variante_tabela: tabela.variante_tabela ? `${tabela.variante_tabela} IBGE` : 'IBGE',
+    variante_tabela: tabela.variante_tabela,
     usuario: sessao,
     criado_por: sessao?.id,
     criado_por_nome: sessao?.nome,
   });
 
-  // Aplica ibge_origem nos itens copiados.
   const itensCopia = itens.map((item) => {
-    const uf = upper(item.uf_origem);
-    const chave = `${uf}|${normalizarTextoIbge(item.cidade_origem)}`;
-    const ibge = ibgeMap.get(chave) || texto(item.ibge_origem);
     const { id: _id, tabela_negociacao_id: _tab, ...resto } = item;
-    return { ...resto, tabela_negociacao_id: novaTabela.id, ibge_origem: ibge };
+    return {
+      ...resto,
+      tabela_negociacao_id: novaTabela.id,
+      cidade_origem: cidade,
+      uf_origem: uf,
+      ibge_origem: ibge,
+    };
   });
 
   if (itensCopia.length > 0) {
     await substituirItensTabelaNegociacao(novaTabela, itensCopia, {
       modo: 'total',
       origemImportacao: 'DUPLICACAO_IBGE',
-      observacao: 'Itens copiados com ibge_origem preenchido',
+      observacao: `Itens copiados de ${tabela.origem || tabelaId} com nova origem ${cidade}/${uf}`,
     });
   }
 
