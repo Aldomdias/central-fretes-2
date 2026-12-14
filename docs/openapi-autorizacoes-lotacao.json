@@ -1,0 +1,129 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Central de Fretes — Aprovação de Lotação",
+    "version": "1.0.0",
+    "description": "Consulta a fila de autorizações de lotação e devolve as decisões (autorizar/recusar)."
+  },
+  "servers": [{ "url": "https://central-fretes-2.vercel.app" }],
+  "security": [{ "ApiKey": [] }],
+  "paths": {
+    "/api/autorizacoes-lotacao": {
+      "get": {
+        "summary": "Consultar a fila",
+        "parameters": [
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["PENDENTE", "AUTORIZADA", "RECUSADA", "TODAS"], "default": "PENDENTE" } },
+          { "name": "transportadora", "in": "query", "schema": { "type": "string" } },
+          { "name": "chave_cte", "in": "query", "schema": { "type": "string" } },
+          { "name": "numero_pedido", "in": "query", "schema": { "type": "string" } },
+          { "name": "desde", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "limite", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 200 } },
+          { "name": "pagina", "in": "query", "schema": { "type": "integer", "minimum": 1, "default": 1 } }
+        ],
+        "responses": {
+          "200": { "description": "Lista", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ListaResposta" } } } },
+          "400": { "description": "Parâmetro inválido" },
+          "401": { "description": "Chave inválida" },
+          "503": { "description": "Integração não ativada" }
+        }
+      },
+      "post": {
+        "summary": "Enviar decisões (até 100)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisoesBody" } } }
+        },
+        "responses": {
+          "200": { "description": "Todas processadas", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisoesResposta" } } } },
+          "207": { "description": "Alguma decisão rejeitada; as demais foram gravadas", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisoesResposta" } } } },
+          "400": { "description": "Corpo inválido ou mais de 100 decisões" },
+          "401": { "description": "Chave inválida" },
+          "503": { "description": "Integração não ativada" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": { "ApiKey": { "type": "apiKey", "in": "header", "name": "x-api-key" } },
+    "schemas": {
+      "Item": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "status": { "type": "string", "enum": ["PENDENTE", "AUTORIZADA", "RECUSADA"] },
+          "chave_cte": { "type": "string", "nullable": true },
+          "chave_nfe": { "type": "string", "nullable": true },
+          "numero_pedido": { "type": "string", "nullable": true },
+          "transportadora": { "type": "string", "nullable": true },
+          "origem": { "type": "string", "nullable": true },
+          "destino": { "type": "string", "nullable": true },
+          "valor_nf": { "type": "number" },
+          "valor_cte": { "type": "number" },
+          "frete_atual": { "type": "number" },
+          "percentual_nf_atual": { "type": "number", "nullable": true },
+          "adicional": { "type": "number" },
+          "frete_com_adicional": { "type": "number" },
+          "percentual_nf_com_adicional": { "type": "number", "nullable": true },
+          "observacao_auditoria": { "type": "string", "nullable": true },
+          "valor_sugerido": { "type": "number" },
+          "enviado_em": { "type": "string", "format": "date-time", "nullable": true },
+          "decisao": {
+            "type": "object", "nullable": true,
+            "properties": {
+              "valor_autorizado": { "type": "number" },
+              "justificativa": { "type": "string", "nullable": true },
+              "decidido_por": { "type": "string", "nullable": true },
+              "decidido_em": { "type": "string", "format": "date-time", "nullable": true }
+            }
+          }
+        }
+      },
+      "ListaResposta": {
+        "type": "object",
+        "properties": {
+          "succeeded": { "type": "boolean" },
+          "total": { "type": "integer" },
+          "pagina": { "type": "integer" },
+          "limite": { "type": "integer" },
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } },
+          "error": { "type": "string", "nullable": true }
+        }
+      },
+      "Decisao": {
+        "type": "object",
+        "required": ["id", "decisao", "justificativa"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "decisao": { "type": "string", "enum": ["AUTORIZAR", "RECUSAR"] },
+          "valor_autorizado": { "type": "number", "description": "Obrigatório e > 0 para AUTORIZAR. Aceita também texto no formato 2.552,72." },
+          "justificativa": { "type": "string" },
+          "decidido_por": { "type": "string", "description": "Quem aprovou no sistema do parceiro." }
+        }
+      },
+      "DecisoesBody": {
+        "type": "object",
+        "required": ["decisoes"],
+        "properties": { "decisoes": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/Decisao" } } }
+      },
+      "DecisoesResposta": {
+        "type": "object",
+        "properties": {
+          "succeeded": { "type": "boolean" },
+          "resultados": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "nullable": true },
+                "resultado": { "type": "string", "enum": ["AUTORIZADA", "RECUSADA", "ja_decidido", "nao_encontrado", "invalido", "erro"] },
+                "status_atual": { "type": "string" },
+                "erro": { "type": "string" }
+              }
+            }
+          },
+          "error": { "type": "string", "nullable": true }
+        }
+      }
+    }
+  }
+}
