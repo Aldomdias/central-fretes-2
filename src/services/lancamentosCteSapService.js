@@ -361,7 +361,7 @@ export async function buscarCtesBaseParaAnalise(numeroCtes, _competenciaRef, onP
     let ultimo = null;
     for (;;) {
       let q = client.from('realizado_local_ctes')
-        .select('id,numero_cte,cnpj_transportadora,data_emissao,valor_cte,transportadora')
+        .select('id,numero_cte,cnpj_transportadora,data_emissao,valor_cte,transportadora,canal')
         .in('numero_cte', chunk)
         .order('id').limit(PAGINA);
       if (ultimo) q = q.gt('id', ultimo);
