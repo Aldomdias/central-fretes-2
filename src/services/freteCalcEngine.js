@@ -128,7 +128,7 @@ function calcularTde(generalidades = {}, documentoDestinatario = '') {
   return regra ? toNumber(regra.valor) : 0;
 }
 
-export function resolverTaxas({ generalidades = {}, taxaDestino = {}, valorNf = 0, pesoKg = 0, documentoDestinatario = '' }) {
+export function resolverTaxas({ generalidades = {}, taxaDestino = {}, valorNf = 0, pesoKg = 0, documentoDestinatario = '', valorFrete = 0 }) {
   // Campos de taxaDestino vêm de linhas importadas por IBGE, sempre gravadas com
   // 0 (nunca null/undefined) quando não preenchidas. Por isso 0 aqui significa
   // "não configurado neste destino", não "zerado propositalmente" — cai para a
@@ -146,6 +146,7 @@ export function resolverTaxas({ generalidades = {}, taxaDestino = {}, valorNf = 
   let taxaExtra = 0;
   const taxasExtrasDetalhes = taxasExtras.map((te) => {
     const pct = toNumber(te.pct);
+    const pctFrete = toNumber(te.pctFrete ?? te.pct_frete);
     const valor = toNumber(te.valor);
     const min = toNumber(te.min);
     const valorPorPeso = toNumber(te.valorPorPeso ?? te.valor_por_peso);
@@ -154,12 +155,18 @@ export function resolverTaxas({ generalidades = {}, taxaDestino = {}, valorNf = 
     const franquiaKg = toNumber(te.franquiaKg ?? te.franquia_kg);
     let v = 0;
     let valorPercentual = 0;
+    let valorPercentualFrete = 0;
     let valorFixo = 0;
     let valorPeso = 0;
     let valorPorKgTaxa = 0;
     if (pct > 0) {
       valorPercentual = Math.max(toNumber(valorNf) * toPercent(pct), min);
       v += valorPercentual;
+    }
+    if (pctFrete > 0) {
+      const minimoFrete = pct > 0 ? 0 : min;
+      valorPercentualFrete = Math.max(toNumber(valorFrete) * toPercent(pctFrete), minimoFrete);
+      v += valorPercentualFrete;
     }
     // Taxa por kg com franquia (ex.: coleta/entrega Rodocap): até a franquia
     // cobra só o mínimo; acima dela, o maior entre mínimo e peso x R$/kg.
@@ -182,7 +189,7 @@ export function resolverTaxas({ generalidades = {}, taxaDestino = {}, valorNf = 
       v += valorPeso;
     }
     taxaExtra += v;
-    return { nome: te.nome || '', valor: v, pct, min, valorFixo, valorPorPeso, pesoBase, valorPeso, valorPercentual, valorKg, franquiaKg, valorPorKgTaxa };
+    return { nome: te.nome || '', valor: v, pct, pctFrete, min, valorFixo, valorPorPeso, pesoBase, valorPeso, valorPercentual, valorPercentualFrete, valorKg, franquiaKg, valorPorKgTaxa };
   });
 
   return {
@@ -329,7 +336,7 @@ export function calcularFretePercentual({ rota = {}, cotacao = {}, generalidades
     ? escolherComponenteBase({ pesoMaisPercentual: valorKg + valorPercentual, freteMinimo: minimoAplicavel })
     : escolherComponenteBase({ kgGarantia: valorKg, fretePercentual: valorPercentual, freteMinimo: minimoAplicavel });
   const valorBase = componenteBase.valor;
-  const taxas = resolverTaxas({ generalidades, taxaDestino, valorNf: nf, pesoKg: peso, documentoDestinatario });
+  const taxas = resolverTaxas({ generalidades, taxaDestino, valorNf: nf, pesoKg: peso, documentoDestinatario, valorFrete: valorBase });
   const subtotalSemEmergencial = valorBase + taxas.adValorem + taxas.gris + taxas.pedagio + taxas.tas + taxas.ctrc + taxas.tda + taxas.tde + taxas.trt + taxas.suframa + taxas.outras + taxas.taxaExtra;
   const taxaEmergencialPct = toPercent(generalidades.taxaEmergencial ?? 0);
   const valorEmergencial = subtotalSemEmergencial * taxaEmergencialPct;
@@ -398,7 +405,7 @@ export function calcularFreteFaixaPeso({ rota = {}, cotacao = {}, generalidades 
     ? valorFaixaComExcedente + minimoAplicavel
     : Math.max(valorFaixa, valorPercentual, valorExcedente, minimoAplicavel);
 
-  const taxas = resolverTaxas({ generalidades, taxaDestino, valorNf: nf, pesoKg: peso, documentoDestinatario });
+  const taxas = resolverTaxas({ generalidades, taxaDestino, valorNf: nf, pesoKg: peso, documentoDestinatario, valorFrete: valorBase });
   const subtotalSemEmergencial = valorBase + taxas.adValorem + taxas.gris + taxas.pedagio + taxas.tas + taxas.ctrc + taxas.tda + taxas.tde + taxas.trt + taxas.suframa + taxas.outras + taxas.taxaExtra;
   const taxaEmergencialPct = toPercent(generalidades.taxaEmergencial ?? 0);
   const valorEmergencial = subtotalSemEmergencial * taxaEmergencialPct;

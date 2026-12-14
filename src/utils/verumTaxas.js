@@ -30,6 +30,7 @@ export function taxasVerum(taxa = {}) {
   (taxa.taxasExtras || []).forEach((extra) => {
     const partes = [];
     if (numero(extra.pct)) partes.push(`${valor(extra.pct)}% NF`);
+    if (numero(extra.pctFrete ?? extra.pct_frete)) partes.push(`${valor(extra.pctFrete ?? extra.pct_frete)}% Frete`);
     if (numero(extra.valor)) partes.push(`R$ ${valor(extra.valor)} fixo`);
     if (numero(extra.valorPorPeso ?? extra.valor_por_peso)) partes.push(`R$ ${valor(extra.valorPorPeso ?? extra.valor_por_peso)}/${valor(numero(extra.pesoBase ?? extra.peso_base) || 100)} kg`);
     if (numero(extra.valorKg ?? extra.valor_kg)) {

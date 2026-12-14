@@ -534,6 +534,7 @@ function descreverCoringasTaxa(lista) {
     var valorKg = Number(te.valorKg ?? te.valor_kg) || 0;
     var franquia = Number(te.franquiaKg ?? te.franquia_kg) || 0;
     if (Number(te.pct) > 0) partes.push(Number(te.pct).toLocaleString('pt-BR') + '% NF' + (min > 0 ? ' (mín. ' + formatMoney(min) + ')' : ''));
+    if (Number(te.pctFrete ?? te.pct_frete) > 0) partes.push(Number(te.pctFrete ?? te.pct_frete).toLocaleString('pt-BR') + '% Frete' + (min > 0 && !Number(te.pct) ? ' (mín. ' + formatMoney(min) + ')' : ''));
     if (Number(te.valor) > 0) partes.push(formatMoney(te.valor) + ' fixo');
     if (Number(te.valorPorPeso) > 0) partes.push(formatMoney(te.valorPorPeso) + '/' + (Number(te.pesoBase) || 100) + ' kg');
     if (valorKg > 0) {
@@ -546,7 +547,7 @@ function descreverCoringasTaxa(lista) {
   }).join(' | ');
 }
 
-const TAXA_EXTRA_VAZIA = { nome: '', valor: '', pct: '', min: '', valorPorPeso: '', pesoBase: '', valorKg: '', franquiaKg: '' };
+const TAXA_EXTRA_VAZIA = { nome: '', valor: '', pct: '', pctFrete: '', min: '', valorPorPeso: '', pesoBase: '', valorKg: '', franquiaKg: '' };
 const TAXA_VAZIA = {
   ibge_destino: '', uf_destino: '', cidade_destino: '',
   tda: '', trt: '', suframa: '', outras_taxas: '',
@@ -944,6 +945,7 @@ function exportarTaxasDestinoNegociacao(taxas, nomeTabela) {
       linha[n + ' R$/fracao'] = te ? (te.valorPorPeso || te.valor_por_peso || '') : '';
       linha[n + ' kg/fracao'] = te ? (te.pesoBase || te.peso_base || '') : '';
       linha[n + ' % NF'] = te ? (te.pct || '') : '';
+      linha[n + ' % Frete'] = te ? (te.pctFrete || te.pct_frete || '') : '';
       linha[n + ' Min'] = te ? (te.min || '') : '';
       linha[n + ' R$ por kg'] = te ? (te.valorKg || te.valor_kg || '') : '';
       linha[n + ' Franquia kg'] = te ? (te.franquiaKg || te.franquia_kg || '') : '';
@@ -2566,7 +2568,7 @@ export default function TabelasNegociacaoPage() {
       outras_taxas: taxa.outras_taxas || '', gris: taxa.gris || '',
       gris_minimo: taxa.gris_minimo || '', advalorem: taxa.advalorem || '',
       advalorem_minimo: taxa.advalorem_minimo || '', observacao: taxa.observacao || '',
-      taxas_extras: Array.isArray(taxa.taxas_extras) ? taxa.taxas_extras.map(function(te) { return { nome: te.nome || '', valor: te.valor || '', pct: te.pct || '', min: te.min || '', valorPorPeso: te.valorPorPeso || te.valor_por_peso || '', pesoBase: te.pesoBase || te.peso_base || '', valorKg: te.valorKg || te.valor_kg || '', franquiaKg: te.franquiaKg || te.franquia_kg || '' }; }) : [],
+      taxas_extras: Array.isArray(taxa.taxas_extras) ? taxa.taxas_extras.map(function(te) { return { nome: te.nome || '', valor: te.valor || '', pct: te.pct || '', pctFrete: te.pctFrete || te.pct_frete || '', min: te.min || '', valorPorPeso: te.valorPorPeso || te.valor_por_peso || '', pesoBase: te.pesoBase || te.peso_base || '', valorKg: te.valorKg || te.valor_kg || '', franquiaKg: te.franquiaKg || te.franquia_kg || '' }; }) : [],
     });
     setAbaNegoc('taxas');
   }
@@ -4268,7 +4270,7 @@ export default function TabelasNegociacaoPage() {
                 <div style={{ marginTop: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
                     <strong style={{ fontSize: '0.85rem' }}>Taxas coringa</strong>
-                    <small style={{ color: '#94a3b8' }}>% NF com mínimo, R$ fixo, R$ por fração, ou R$/kg com franquia (até a franquia cobra o mínimo; acima, o maior entre mínimo e peso x R$/kg) — pode adicionar quantas quiser</small>
+                    <small style={{ color: '#94a3b8' }}>% NF, % Frete com mínimo, R$ fixo, R$ por fração, ou R$/kg com franquia — pode adicionar quantas quiser</small>
                     <button type="button" className="sim-tab" style={{ marginLeft: 'auto', fontSize: '0.78rem', padding: '2px 10px' }}
                       onClick={function() { setNovaTaxa(function(p) { return Object.assign({}, p, { taxas_extras: (p.taxas_extras || []).concat([Object.assign({}, TAXA_EXTRA_VAZIA)]) }); }); }}>
                       + Adicionar coringa
@@ -4278,9 +4280,10 @@ export default function TabelasNegociacaoPage() {
                     function upd(field, val) { setNovaTaxa(function(p) { var arr = (p.taxas_extras || []).slice(); arr[idx] = Object.assign({}, arr[idx], { [field]: val }); return Object.assign({}, p, { taxas_extras: arr }); }); }
                     function rem() { setNovaTaxa(function(p) { var arr = (p.taxas_extras || []).filter(function(_, i) { return i !== idx; }); return Object.assign({}, p, { taxas_extras: arr }); }); }
                     return (
-                      <div key={idx} className="sim-form-grid" style={{ gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 6, alignItems: 'end' }}>
+                      <div key={idx} className="sim-form-grid" style={{ gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 6, alignItems: 'end' }}>
                         <label style={{ margin: 0 }}>Nome<input value={te.nome} onChange={function(e) { upd('nome', e.target.value); }} placeholder="Ex: TRT por destino" /></label>
                         <label style={{ margin: 0 }}>% NF <small style={{ color: '#94a3b8' }}>(prior.)</small><input type="number" step="0.0001" value={te.pct} onChange={function(e) { upd('pct', e.target.value); }} /></label>
+                        <label style={{ margin: 0 }}>% Frete<input type="number" step="0.0001" value={te.pctFrete} onChange={function(e) { upd('pctFrete', e.target.value); }} placeholder="Ex: 2" /></label>
                         <label style={{ margin: 0 }}>Mín (R$)<input type="number" step="0.01" value={te.min} onChange={function(e) { upd('min', e.target.value); }} /></label>
                         <label style={{ margin: 0 }}>R$ fixo <small style={{ color: '#94a3b8' }}>(se %=0)</small><input type="number" step="0.01" value={te.valor} onChange={function(e) { upd('valor', e.target.value); }} /></label>
                         <label style={{ margin: 0 }}>R$ por fracao<input type="number" step="0.01" value={te.valorPorPeso} onChange={function(e) { upd('valorPorPeso', e.target.value); }} placeholder="Ex: 8,50" /></label>

@@ -92,6 +92,7 @@ function normalizarTaxasExtras(raw) {
         nome: String(te.nome ?? '').trim(),
         valor: Number(te.valor) || 0,
         pct: Number(te.pct) || 0,
+        pctFrete: Number(te.pctFrete ?? te.pct_frete) || 0,
         min: Number(te.min) || 0,
         valorPorPeso: Number(te.valorPorPeso ?? te.valor_por_peso) || 0,
         pesoBase: Number(te.pesoBase ?? te.peso_base ?? te.baseKg ?? te.base_kg) || 0,
@@ -99,7 +100,7 @@ function normalizarTaxasExtras(raw) {
         franquiaKg: Number(te.franquiaKg ?? te.franquia_kg) || 0,
       };
     })
-    .filter(function(te) { return te.pct > 0 || te.valor > 0 || te.valorPorPeso > 0 || te.valorKg > 0; });
+    .filter(function(te) { return te.pct > 0 || te.pctFrete > 0 || te.valor > 0 || te.valorPorPeso > 0 || te.valorKg > 0; });
 }
 function numero(value) {
   if (value === null || value === undefined || value === '') return 0;
