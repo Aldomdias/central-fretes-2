@@ -115,11 +115,15 @@ export function AnaliseCompetencia() {
         const gt = g.transportadoras.get(nome) || { qtd: 0, valor: 0 };
         gt.qtd += 1; gt.valor += valor;
         g.transportadoras.set(nome, gt);
-        // canal
+        // canal + sub-canal (canal_original)
         const canal = melhor.canal || '(sem canal)';
-        const gc = g.canais.get(canal) || { qtd: 0, valor: 0 };
+        const subcanal = melhor.canal_original || canal;
+        if (!g.canais.has(canal)) g.canais.set(canal, { qtd: 0, valor: 0, subcanais: new Map() });
+        const gc = g.canais.get(canal);
         gc.qtd += 1; gc.valor += valor;
-        g.canais.set(canal, gc);
+        const gsc = gc.subcanais.get(subcanal) || { qtd: 0, valor: 0 };
+        gsc.qtd += 1; gsc.valor += valor;
+        gc.subcanais.set(subcanal, gsc);
       });
 
       const totalQtd = partidas.length;
@@ -157,17 +161,27 @@ export function AnaliseCompetencia() {
     return [...mapa.values()].sort((a, b) => (b.doMesValor + b.outrosValor) - (a.doMesValor + a.outrosValor));
   }, [resultado, mes]);
 
-  // Detalhe por canal + mês (para ver em qual mês cada canal ficou)
-  const linhasCanal = useMemo(() => {
+  // Detalhe por sub-canal (canal_original) dentro de cada canal
+  const resumoSubCanal = useMemo(() => {
     if (!resultado) return [];
-    const arr = [];
+    const mapa = new Map();
     resultado.ctesPorMes.forEach((g, comp) => {
+      const ehDoMes = comp === mes;
       g.canais.forEach((c, canal) => {
-        arr.push({ canal, comp, qtd: c.qtd, valor: c.valor });
+        c.subcanais.forEach((sc, subcanal) => {
+          const key = `${canal}|||${subcanal}`;
+          const ex = mapa.get(key) || { canal, subcanal, doMesQtd: 0, doMesValor: 0, outrosQtd: 0, outrosValor: 0 };
+          if (ehDoMes) { ex.doMesQtd += sc.qtd; ex.doMesValor += sc.valor; }
+          else { ex.outrosQtd += sc.qtd; ex.outrosValor += sc.valor; }
+          mapa.set(key, ex);
+        });
       });
     });
-    return arr.sort((a, b) => a.canal.localeCompare(b.canal) || b.comp.localeCompare(a.comp));
-  }, [resultado]);
+    return [...mapa.values()].sort((a, b) =>
+      a.canal.localeCompare(b.canal) ||
+      (b.doMesValor + b.outrosValor) - (a.doMesValor + a.outrosValor)
+    );
+  }, [resultado, mes]);
 
   const linhasTransp = useMemo(() => {
     if (!resultado) return [];
@@ -225,7 +239,7 @@ export function AnaliseCompetencia() {
       naoLocalizadosValor: resultado.naoLocalizados.reduce((a, p) => a + Number(p.montante || 0), 0),
       linhasMes: linhasMes.map((l) => ({ ...l })),
       resumoCanal: resumoCanal.map((r) => ({ ...r })),
-      linhasCanal: linhasCanal.map((l) => ({ ...l })),
+      resumoSubCanal: resumoSubCanal.map((r) => ({ ...r })),
       linhasTranspTodas: linhasTranspTodas.map((t) => ({ ...t })),
     };
     const novos = [novoSnap, ...snapshots].slice(0, 20);
@@ -257,7 +271,7 @@ export function AnaliseCompetencia() {
   const exibirNaoLocValor = src ? src.naoLocalizadosValor : (resultado?.naoLocalizados?.reduce((a, p) => a + Number(p.montante || 0), 0) || 0);
   const exibirLinhasMes = src ? src.linhasMes : linhasMes;
   const exibirResumoCanal = src ? src.resumoCanal : resumoCanal;
-  const exibirLinhasCanal = src ? src.linhasCanal : linhasCanal;
+  const exibirResumoSubCanal = src ? (src.resumoSubCanal || []) : resumoSubCanal;
   const exibirLinhasTransp = src
     ? src.linhasTranspTodas.filter((t) => t.outrosMeses > 0).sort((a, b) => b.valorOutros - a.valorOutros)
     : linhasTransp;
@@ -279,6 +293,13 @@ export function AnaliseCompetencia() {
     }
     const linhasCanalXls = exibirResumoCanal.map((r) => [
       r.canal,
+      r.doMesQtd, ajve(r.doMesValor),
+      r.outrosQtd, ajve(r.outrosValor),
+      r.doMesQtd + r.outrosQtd, ajve(r.doMesValor + r.outrosValor),
+      Number((r.doMesValor + r.outrosValor) ? ((r.outrosValor / (r.doMesValor + r.outrosValor)) * 100).toFixed(1) : 0),
+    ]);
+    const linhasSubCanalXls = exibirResumoSubCanal.map((r) => [
+      r.canal, r.subcanal,
       r.doMesQtd, ajve(r.doMesValor),
       r.outrosQtd, ajve(r.outrosValor),
       r.doMesQtd + r.outrosQtd, ajve(r.doMesValor + r.outrosValor),
@@ -339,6 +360,21 @@ export function AnaliseCompetencia() {
           { titulo: '% fora do mês', tipo: 'percentual', largura: 14 },
         ],
         linhas: linhasCanalXls,
+      },
+      {
+        nome: 'Por sub-canal',
+        colunas: [
+          { titulo: 'Canal', largura: 20 },
+          { titulo: 'Sub-canal', largura: 32 },
+          { titulo: 'CT-es do mês', tipo: 'inteiro', largura: 14 },
+          { titulo: `Valor do mês${sufixoExibir}`, tipo: 'moeda', largura: 22 },
+          { titulo: 'CT-es fora do mês', tipo: 'inteiro', largura: 16 },
+          { titulo: `Valor fora${sufixoExibir}`, tipo: 'moeda', largura: 22 },
+          { titulo: 'CT-es total', tipo: 'inteiro', largura: 12 },
+          { titulo: `Valor total${sufixoExibir}`, tipo: 'moeda', largura: 22 },
+          { titulo: '% fora do mês', tipo: 'percentual', largura: 14 },
+        ],
+        linhas: linhasSubCanalXls,
       },
       {
         nome: 'Por transportadora',
@@ -405,6 +441,20 @@ export function AnaliseCompetencia() {
         <td align="right">${totalV ? ((r.outrosValor / totalV) * 100).toFixed(1) : 0}%</td>
       </tr>`;
     }).join('');
+    const linhasSubCanalHtml = exibirResumoSubCanal.map((r, i) => {
+      const totalV = r.doMesValor + r.outrosValor;
+      const anterior = i > 0 ? exibirResumoSubCanal[i - 1].canal : null;
+      return `<tr>
+        <td style="font-weight:${r.canal !== anterior ? 700 : 400};color:${r.canal !== anterior ? '#1e3a8a' : '#94a3b8'}">${r.canal !== anterior ? r.canal : '↳'}</td>
+        <td>${r.subcanal}</td>
+        <td align="right">${r.doMesQtd.toLocaleString('pt-BR')}</td>
+        <td align="right">${moeda(ajve(r.doMesValor))}</td>
+        <td align="right" style="color:${r.outrosQtd > 0 ? '#c0392b' : 'inherit'};font-weight:${r.outrosQtd > 0 ? 600 : 400}">${r.outrosQtd.toLocaleString('pt-BR')}</td>
+        <td align="right" style="color:${r.outrosQtd > 0 ? '#c0392b' : 'inherit'};font-weight:${r.outrosQtd > 0 ? 600 : 400}">${moeda(ajve(r.outrosValor))}</td>
+        <td align="right">${moeda(ajve(totalV))}</td>
+        <td align="right">${totalV ? ((r.outrosValor / totalV) * 100).toFixed(1) : 0}%</td>
+      </tr>`;
+    }).join('');
     const linhasTranspHtml = exibirLinhasTransp.slice(0, 30).map((t) => `<tr>
       <td>${t.nome}</td>
       <td align="right" style="color:#c0392b;font-weight:600">${t.outrosMeses.toLocaleString('pt-BR')}</td>
@@ -445,6 +495,9 @@ td{padding:6px 10px;border-bottom:1px solid #e2e8f0;font-size:12px}
 ${linhasCanalHtml ? `<h2>Por canal</h2>
 <table><thead><tr><th>Canal</th><th>CT-es do mês</th><th>Valor do mês</th><th>CT-es fora</th><th>Valor fora</th><th>Total lançado</th><th>% fora</th></tr></thead>
 <tbody>${linhasCanalHtml}</tbody></table>` : ''}
+${linhasSubCanalHtml ? `<h2>Detalhe por sub-canal</h2>
+<table><thead><tr><th>Canal</th><th>Sub-canal</th><th>CT-es do mês</th><th>Valor do mês</th><th>CT-es fora</th><th>Valor fora</th><th>Total lançado</th><th>% fora</th></tr></thead>
+<tbody>${linhasSubCanalHtml}</tbody></table>` : ''}
 ${linhasTranspHtml ? `<h2>Transportadoras com CT-es fora da competência (top 30)</h2>
 <table><thead><tr><th>Transportadora</th><th>CT-es fora</th><th>Valor fora</th><th>CT-es do mês</th><th>Valor do mês</th><th>Total lançado</th><th>% fora</th></tr></thead>
 <tbody>${linhasTranspHtml}</tbody></table>` : ''}
@@ -674,6 +727,9 @@ ${linhasTranspHtml ? `<h2>Transportadoras com CT-es fora da competência (top 30
                   <p className="compact" style={{ opacity: 0.7, marginBottom: '0.5rem' }}>
                     Total lançado em {fmtMes(exibirMes)} por canal de venda — separando CT-es da competência do mês e os de meses anteriores.
                   </p>
+
+                  {/* Nível 1: canal agrupado (B2C, ATACADO, LOTACAO…) */}
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#475569', marginBottom: '0.4rem' }}>Resumo por canal</div>
                   <div className="sim-analise-tabela-wrap">
                     <table className="sim-analise-tabela">
                       <thead>
@@ -714,38 +770,47 @@ ${linhasTranspHtml ? `<h2>Transportadoras com CT-es fora da competência (top 30
                     </table>
                   </div>
 
-                  {/* Detalhe: qual mês cada canal ficou */}
-                  {exibirLinhasCanal.length > 0 && (
+                  {/* Nível 2: sub-canal (canal_original: Pneu Store, ML, Magalu…) */}
+                  {exibirResumoSubCanal.length > 0 && (
                     <>
                       <div style={{ fontSize: 13, fontWeight: 600, color: '#475569', marginTop: '1rem', marginBottom: '0.4rem' }}>
-                        Detalhe por canal e mês de emissão
+                        Detalhe por sub-canal
                       </div>
                       <div className="sim-analise-tabela-wrap">
                         <table className="sim-analise-tabela">
                           <thead>
                             <tr>
                               <th>Canal</th>
-                              <th>Mês de emissão do CT-e</th>
-                              <th>Qtd CT-es</th>
-                              <th>Valor lançado</th>
-                              <th>Situação</th>
+                              <th>Sub-canal</th>
+                              <th>CT-es do mês</th>
+                              <th>Valor do mês</th>
+                              <th>CT-es fora da comp.</th>
+                              <th>Valor fora da comp.</th>
+                              <th>Total lançado</th>
+                              <th>% fora</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {exibirLinhasCanal.map((l, i) => {
-                              const ehDoMes = l.comp === exibirMes;
-                              const anteriorCanal = i > 0 ? exibirLinhasCanal[i - 1].canal : null;
+                            {exibirResumoSubCanal.map((r, i) => {
+                              const totalV = r.doMesValor + r.outrosValor;
+                              const pctFora = totalV ? ((r.outrosValor / totalV) * 100).toFixed(1) : '0';
+                              const anteriorCanal = i > 0 ? exibirResumoSubCanal[i - 1].canal : null;
                               return (
-                                <tr key={`${l.canal}|${l.comp}`} style={ehDoMes ? { background: 'rgba(21,128,61,0.06)' } : { background: 'rgba(192,57,43,0.04)' }}>
-                                  <td style={{ fontWeight: l.canal !== anteriorCanal ? 700 : 400, color: l.canal !== anteriorCanal ? '#1e3a8a' : 'inherit' }}>
-                                    {l.canal !== anteriorCanal ? l.canal : ''}
+                                <tr key={`${r.canal}|||${r.subcanal}`} style={{ background: r.outrosQtd > 0 ? 'rgba(192,57,43,0.04)' : 'inherit' }}>
+                                  <td style={{ fontWeight: r.canal !== anteriorCanal ? 700 : 400, color: r.canal !== anteriorCanal ? '#1e3a8a' : '#94a3b8', fontSize: r.canal !== anteriorCanal ? undefined : 11 }}>
+                                    {r.canal !== anteriorCanal ? r.canal : '↳'}
                                   </td>
-                                  <td>{fmtMes(l.comp)}</td>
-                                  <td>{l.qtd.toLocaleString('pt-BR')}</td>
-                                  <td>{fmtMoeda(ajve(l.valor))}</td>
-                                  <td style={{ color: ehDoMes ? '#15803d' : '#c0392b', fontWeight: 600 }}>
-                                    {ehDoMes ? '✓ Do mês' : '⚠ Fora da competência'}
+                                  <td>{r.subcanal}</td>
+                                  <td>{r.doMesQtd.toLocaleString('pt-BR')}</td>
+                                  <td>{fmtMoeda(ajve(r.doMesValor))}</td>
+                                  <td style={{ color: r.outrosQtd > 0 ? '#c0392b' : 'inherit', fontWeight: r.outrosQtd > 0 ? 600 : 400 }}>
+                                    {r.outrosQtd.toLocaleString('pt-BR')}
                                   </td>
+                                  <td style={{ color: r.outrosQtd > 0 ? '#c0392b' : 'inherit', fontWeight: r.outrosQtd > 0 ? 600 : 400 }}>
+                                    {fmtMoeda(ajve(r.outrosValor))}
+                                  </td>
+                                  <td>{fmtMoeda(ajve(totalV))}</td>
+                                  <td style={{ color: Number(pctFora) > 10 ? '#c0392b' : '#64748b' }}>{pctFora}%</td>
                                 </tr>
                               );
                             })}
