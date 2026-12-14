@@ -82,12 +82,24 @@ export const OPERADOR_ROBO_OMS = Object.freeze({ id: 'robo-auditor', name: 'Robo
 
 export const omsInvoiceIdValido = (id) => /^[0-9a-f]{24}$/i.test(String(id || '').trim());
 
-/** Corpo do lote de 1 fatura (so liberar). O valor aprovado e o valor da fatura, mesmo com desconto. */
-export function montarPayloadLiberacao({ requestId, omsInvoiceId, valorFatura, performedBy }) {
+/**
+ * Corpo do lote de 1 fatura (liberar). O valor aprovado e o valor da fatura, mesmo com desconto.
+ * ctesTratativas: lista de { cteKey (44 digitos), motivoCode, note? } para CT-es com divergencias
+ * autorizadas pela gestao. Sem isso o OMS registra VALUE_DIVERGENCE_UNTREATED e o SAP reten a fatura.
+ */
+export function montarPayloadLiberacao({ requestId, omsInvoiceId, valorFatura, performedBy, ctesTratativas = [] }) {
+  const invoice = { invoiceId: String(omsInvoiceId).toLowerCase(), approvedChargeValue: Number(Number(valorFatura || 0).toFixed(2)), release: true };
+  const ctesValidos = (ctesTratativas || []).filter((t) => /^\d{44}$/.test(String(t?.cteKey || '')));
+  if (ctesValidos.length) {
+    invoice.ctes = ctesValidos.map((t) => ({
+      cteKey: String(t.cteKey),
+      valueTreatment: { reasonCode: String(t.motivoCode), ...(t.note ? { note: String(t.note).slice(0, 500) } : {}) },
+    }));
+  }
   return {
     requestId,
     ...(performedBy ? { performedBy } : {}),
-    invoices: [{ invoiceId: String(omsInvoiceId).toLowerCase(), approvedChargeValue: Number(Number(valorFatura || 0).toFixed(2)), release: true }],
+    invoices: [invoice],
   };
 }
 

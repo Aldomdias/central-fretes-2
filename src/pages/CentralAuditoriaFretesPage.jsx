@@ -47,6 +47,7 @@ import OmsCtesFaltantesPanel from '../components/OmsCtesFaltantesPanel';
 import { guardarXmlsOriginais, montarRegistroXml } from '../services/cteXmlOriginalService';
 import { importarIdsOmsDaPlanilha, resumirImportacaoIds } from '../services/omsIdFaturasService';
 import { ROTULO_ENVIO_OMS, STATUS_LIBERADOS_AMD, atualizarEnvioOms, estadoEnvioOms, faturasComMesmoCte, listarEnviosOms, liberarFaturaNoOms, liberarNoOmsAposAprovacao } from '../services/omsFaturasEnvioService';
+import { carregarMotivos } from '../services/omsFaturasService';
 import AlertaBloqueioOms from '../components/AlertaBloqueioOms';
 import { explicarTravasOms } from '../utils/omsEnvioPuro';
 import { getSupabaseClient as getSupabaseOms } from '../lib/supabaseClient';
@@ -10025,7 +10026,7 @@ function AprovacaoGestao({ state, onState }) {
           if (!itens.length) throw new Error('nenhum CT-e com adicional calculado pela AMD nesta fatura (sem simulacao ou sem diferenca positiva).');
           const totalAdicional = itens.reduce((acc, item) => acc + item.valor_divergente, 0);
           statusNovo = 'PRONTA_PARA_PAGAMENTO';
-          campos = { desconto_aplicado_confirmado: false, desconto_pendente_valor: 0 };
+          campos = { desconto_aplicado_confirmado: false, desconto_pendente_valor: 0, valor_recuperado: 0, auditoria_total_descontar: 0 };
           if (tipo === 'SEM_DESCONTO') {
             await autorizarPelaGestao(itens, { observacao: `Aprovacao de Gestao (${nome}) sem desconto: ${texto}`, usuarioNome });
             acao = 'APROVACAO_GESTAO_SEM_DESCONTO';
@@ -10056,7 +10057,20 @@ function AprovacaoGestao({ state, onState }) {
             } : {},
         });
         // Aprovada e liberada no AMD (inclui a decisao da gestao): libera no OMS/SAP. RECUSAR nao entra (status COM_DIVERGENCIA).
-        const rOms = await liberarNoOmsAposAprovacao({ fatura: { ...fatura, ...campos }, statusNovo, nomeAuditor: usuarioNome });
+        // SEM_DESCONTO: inclui tratativas de CT-e no payload do OMS para evitar VALUE_DIVERGENCE_UNTREATED (que faria o SAP reter a fatura).
+        let ctesTratativas = [];
+        if (tipo === 'SEM_DESCONTO' && itens?.length) {
+          try {
+            const motivos = await carregarMotivos();
+            const motivoCode = motivos?.valor?.[0]?.code;
+            if (motivoCode) {
+              ctesTratativas = itens
+                .map((item) => ({ cteKey: String(item.chave_cte || '').replace(/\D/g, ''), motivoCode, note: `Gestao: sem desconto (${usuarioNome})` }))
+                .filter((t) => t.cteKey.length === 44);
+            }
+          } catch { /* motivos indisponiveis: envia sem tratativa */ }
+        }
+        const rOms = await liberarNoOmsAposAprovacao({ fatura: { ...fatura, ...campos }, statusNovo, nomeAuditor: usuarioNome, ctesTratativas });
         resultados.push({ ok: true, nome, oms: rOms });
       } catch (error) {
         resultados.push({ ok: false, nome: fatura.numero_fatura, erro: error.message || String(error) });

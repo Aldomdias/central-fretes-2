@@ -88,7 +88,7 @@ async function transmitir(envio, nomeAuditor) {
  * Libera a fatura no OMS. Retorna { resultado, envio?, mensagem }.
  * resultado: sem_id | sem_partida | ja_liberada | bloqueada | enviado | pendente | recusado
  */
-export async function liberarFaturaNoOms({ fatura, nomeAuditor }) {
+export async function liberarFaturaNoOms({ fatura, nomeAuditor, ctesTratativas = [] }) {
   if (!omsInvoiceIdValido(fatura?.oms_invoice_id)) {
     return { resultado: 'sem_id', mensagem: 'Fatura sem Id do OMS: reimporte a planilha de faturas da Verum (coluna "Id") para enviar ao SAP.' };
   }
@@ -124,7 +124,7 @@ export async function liberarFaturaNoOms({ fatura, nomeAuditor }) {
   // performedBy gravado no corpo: reenvio (inclusive pelo cron) tem de ser identico, senao o OMS responde REQUEST_ID_REUSED.
   const { data: sessaoAuth } = await db().auth.getSession();
   const idAuditor = sessaoAuth?.session?.user?.id || carregarSessao()?.id;
-  const payload = montarPayloadLiberacao({ requestId, omsInvoiceId, valorFatura: fatura.valor_fatura, performedBy: idAuditor ? { id: idAuditor, name: String(nomeAuditor || '').slice(0, 120) } : null });
+  const payload = montarPayloadLiberacao({ requestId, omsInvoiceId, valorFatura: fatura.valor_fatura, performedBy: idAuditor ? { id: idAuditor, name: String(nomeAuditor || '').slice(0, 120) } : null, ctesTratativas });
   // requestId gravado ANTES de chamar o OMS.
   const { data: criado, error } = await db().from(TABELA).insert({
     fatura_id: fatura.id, oms_invoice_id: omsInvoiceId, request_id: requestId, payload,
@@ -169,10 +169,10 @@ export const STATUS_LIBERADOS_AMD = new Set(['PRONTA_PARA_PAGAMENTO', 'LIBERADA_
  * O valor aprovado e o valor da fatura mesmo com desconto: o desconto e tratado a parte, nao muda o valor no OMS.
  * Nunca lanca: falha no OMS nao desfaz a liberacao no AMD. Retorna { resultado, mensagem, envio? } ou null se nao se aplica.
  */
-export async function liberarNoOmsAposAprovacao({ fatura, statusNovo, nomeAuditor }) {
+export async function liberarNoOmsAposAprovacao({ fatura, statusNovo, nomeAuditor, ctesTratativas = [] }) {
   if (!STATUS_LIBERADOS_AMD.has(statusNovo)) return null;
   try {
-    return await liberarFaturaNoOms({ fatura, nomeAuditor });
+    return await liberarFaturaNoOms({ fatura, nomeAuditor, ctesTratativas });
   } catch (e) {
     return { resultado: 'erro', mensagem: `Envio ao OMS nao feito: ${e.message}` };
   }
