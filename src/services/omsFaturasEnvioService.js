@@ -88,7 +88,11 @@ async function transmitir(envio, nomeAuditor) {
  * Libera a fatura no OMS. Retorna { resultado, envio?, mensagem }.
  * resultado: sem_id | sem_partida | ja_liberada | bloqueada | enviado | pendente | recusado
  */
-export async function liberarFaturaNoOms({ fatura, nomeAuditor }) {
+/**
+ * semVerificacaoPartidas: quando true, nao bloqueia o envio por CT-es sem partida nem compensados.
+ * Use apenas para AUDITORIA_FUTURA, onde a gestao autorizou pagar antes da auditoria estar completa.
+ */
+export async function liberarFaturaNoOms({ fatura, nomeAuditor, semVerificacaoPartidas = false }) {
   if (!omsInvoiceIdValido(fatura?.oms_invoice_id)) {
     return { resultado: 'sem_id', mensagem: 'Fatura sem Id do OMS: reimporte a planilha de faturas da Verum (coluna "Id") para enviar ao SAP.' };
   }
@@ -96,14 +100,18 @@ export async function liberarFaturaNoOms({ fatura, nomeAuditor }) {
 
   // Trava do AMD: so vai ao SAP com TODOS os CT-es com partida e nenhuma partida compensada (Fenix ou outra).
   // Sem conseguir conferir, nao envia (melhor reenviar depois do que mandar sem partida).
+  // semVerificacaoPartidas bypassa essa trava para AUDITORIA_FUTURA (gestao autorizou pagar antes).
   let aptidao;
   try {
     const resumo = (await carregarResumoCtesFaturas([fatura.id])).get(String(fatura.id));
     aptidao = aptidaoEnvioSap(resumo);
   } catch (e) {
-    return { resultado: 'sem_partida', pendentes: [], mensagem: `Não enviada ao OMS: não foi possível conferir as partidas dos CT-es (${e.message}). Use "Enviar ao OMS" depois.` };
+    if (!semVerificacaoPartidas) {
+      return { resultado: 'sem_partida', pendentes: [], mensagem: `Não enviada ao OMS: não foi possível conferir as partidas dos CT-es (${e.message}). Use "Enviar ao OMS" depois.` };
+    }
+    aptidao = { apta: false, verificado: false, pendentes: [], mensagem: e.message };
   }
-  if (!aptidao.apta) {
+  if (!aptidao.apta && !semVerificacaoPartidas) {
     return { resultado: 'sem_partida', pendentes: aptidao.pendentes, mensagem: `Não enviada ao OMS: ${aptidao.mensagem} Atualize no SAP e use "Enviar ao OMS" na fatura.` };
   }
 
@@ -169,10 +177,10 @@ export const STATUS_LIBERADOS_AMD = new Set(['PRONTA_PARA_PAGAMENTO', 'LIBERADA_
  * O valor aprovado e o valor da fatura mesmo com desconto: o desconto e tratado a parte, nao muda o valor no OMS.
  * Nunca lanca: falha no OMS nao desfaz a liberacao no AMD. Retorna { resultado, mensagem, envio? } ou null se nao se aplica.
  */
-export async function liberarNoOmsAposAprovacao({ fatura, statusNovo, nomeAuditor }) {
+export async function liberarNoOmsAposAprovacao({ fatura, statusNovo, nomeAuditor, semVerificacaoPartidas = false }) {
   if (!STATUS_LIBERADOS_AMD.has(statusNovo)) return null;
   try {
-    return await liberarFaturaNoOms({ fatura, nomeAuditor });
+    return await liberarFaturaNoOms({ fatura, nomeAuditor, semVerificacaoPartidas });
   } catch (e) {
     return { resultado: 'erro', mensagem: `Envio ao OMS nao feito: ${e.message}` };
   }
