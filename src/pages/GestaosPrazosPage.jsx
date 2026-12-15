@@ -1,0 +1,589 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  listarRegras, salvarRegra, excluirRegra,
+  resumoPrazosPorTransportadora, listarPrazosCadastrados,
+  simularDesempenho,
+  listarSolicitacoes, carregarSolicitacao, criarSolicitacao,
+  atualizarStatusSolicitacao, gerarArquivoVerum, listarHistorico,
+} from '../services/gestaosPrazosService';
+
+const STATUS_SOL = {
+  PENDENTE: ['Pendente', 'warning'],
+  EM_ANALISE: ['Em análise', 'info'],
+  APROVADO: ['Aprovado', 'success'],
+  REJEITADO: ['Rejeitado', 'danger'],
+  APLICADO: ['Aplicado no Verum', 'neutral'],
+};
+
+const STATUS_DESEMP = {
+  NO_PRAZO: ['No prazo', 'success'],
+  ATRASADO: ['Entregue com atraso', 'danger'],
+  EM_TRANSITO_NO_PRAZO: ['Em trânsito — ok', 'info'],
+  EM_TRANSITO_ATRASADO: ['Em trânsito — atrasado', 'warning'],
+  SEM_REGRA: ['Sem regra configurada', 'neutral'],
+};
+
+const num = (v, c = 0) => Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
+const dataBr = (v) => { if (!v) return '-'; const d = new Date(`${String(v).slice(0, 10)}T12:00:00`); return Number.isNaN(d.getTime()) ? '-' : d.toLocaleDateString('pt-BR'); };
+const dataHoraBr = (v) => { if (!v) return '-'; try { return new Date(v).toLocaleString('pt-BR'); } catch { return '-'; } };
+
+function Badge({ tipo, valor }) {
+  const mapa = tipo === 'sol' ? STATUS_SOL : STATUS_DESEMP;
+  const [label, tone] = mapa[valor] || [valor || '-', 'neutral'];
+  return <span className={`tracking-prazo-badge ${tone}`}>{label}</span>;
+}
+
+const REGRA_VAZIA = { transportadora: '', nome_cd: '', uf_origem: '', uf_destino: '', prazo_base_dias: 1, dias_expedicao: 1, acrescimo_apos_almoco: false, dias_adicionais: 0, vigencia_inicio: '', vigencia_fim: '', descricao: '', ativo: true };
+
+function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando }) {
+  const [form, setForm] = useState(regra);
+  const set = (campo, valor) => setForm((f) => ({ ...f, [campo]: valor }));
+  return (
+    <div className="panel-card" style={{ marginBottom: 16 }}>
+      <strong style={{ display: 'block', marginBottom: 12 }}>{regra.id ? 'Editar regra' : 'Nova regra'}</strong>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
+        <label className="field"><span>Transportadora *</span><input value={form.transportadora} onChange={(e) => set('transportadora', e.target.value)} placeholder="Nome exato" /></label>
+        <label className="field"><span>Nome do CD *</span><input value={form.nome_cd} onChange={(e) => set('nome_cd', e.target.value)} placeholder="Ex: Jaboatão" /></label>
+        <label className="field"><span>UF Origem</span><input value={form.uf_origem} onChange={(e) => set('uf_origem', e.target.value.toUpperCase())} placeholder="Todas" maxLength={2} /></label>
+        <label className="field"><span>UF Destino</span><input value={form.uf_destino} onChange={(e) => set('uf_destino', e.target.value.toUpperCase())} placeholder="Todas" maxLength={2} /></label>
+        <label className="field"><span>Prazo base (dias) *</span><input type="number" min={0} value={form.prazo_base_dias} onChange={(e) => set('prazo_base_dias', e.target.value)} /></label>
+        <label className="field"><span>Dias expedição</span><input type="number" min={0} max={5} value={form.dias_expedicao} onChange={(e) => set('dias_expedicao', e.target.value)} /></label>
+        <label className="field"><span>Dias adicionais</span><input type="number" min={0} value={form.dias_adicionais} onChange={(e) => set('dias_adicionais', e.target.value)} /></label>
+        <label className="field"><span>Vigência início</span><input type="date" value={form.vigencia_inicio} onChange={(e) => set('vigencia_inicio', e.target.value)} /></label>
+        <label className="field"><span>Vigência fim</span><input type="date" value={form.vigencia_fim} onChange={(e) => set('vigencia_fim', e.target.value)} /></label>
+        <label className="field" style={{ gridColumn: '1 / -1' }}><span>Descrição</span><input value={form.descricao} onChange={(e) => set('descricao', e.target.value)} placeholder="Ex: Black Friday, temporada, etc." /></label>
+        <label className="field" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <input type="checkbox" checked={form.acrescimo_apos_almoco} onChange={(e) => set('acrescimo_apos_almoco', e.target.checked)} />
+          <span>+1 dia se pedido depois do almoço</span>
+        </label>
+        <label className="field" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <input type="checkbox" checked={form.ativo} onChange={(e) => set('ativo', e.target.checked)} />
+          <span>Ativa</span>
+        </label>
+      </div>
+      <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+        <button className="btn-primary" type="button" onClick={() => onSalvar(form)} disabled={salvando || !form.transportadora || !form.nome_cd}>{salvando ? 'Salvando...' : 'Salvar'}</button>
+        <button className="btn-secondary" type="button" onClick={onCancelar}>Cancelar</button>
+      </div>
+    </div>
+  );
+}
+
+export default function GestaosPrazosPage() {
+  const [aba, setAba] = useState('prazos');
+
+  // ── Prazos cadastrados ─────────────────────────────────────────────
+  const [resumoPrazos, setResumoPrazos] = useState([]);
+  const [detalheTransp, setDetalheTransp] = useState(null);
+  const [itensPrazos, setItensPrazos] = useState([]);
+  const [filtroPrazo, setFiltroPrazo] = useState({ transportadora: '', canal: '', uf: '' });
+  const [carregandoPrazos, setCarregandoPrazos] = useState(false);
+  const [errosPrazos, setErroPrazos] = useState('');
+
+  async function carregarResumoPrazos() {
+    setCarregandoPrazos(true); setErroPrazos('');
+    try { setResumoPrazos(await resumoPrazosPorTransportadora()); }
+    catch (e) { setErroPrazos(e.message); }
+    finally { setCarregandoPrazos(false); }
+  }
+
+  async function abrirDetalheTransp(transportadora) {
+    setDetalheTransp(transportadora); setItensPrazos([]);
+    try {
+      const itens = await listarPrazosCadastrados({ transportadora, canal: filtroPrazo.canal, ufOrigem: filtroPrazo.uf });
+      setItensPrazos(itens);
+    } catch (e) { setErroPrazos(e.message); }
+  }
+
+  function exportarPrazos() {
+    const cols = ['transportadora', 'canal', 'uf_origem', 'cidade_origem', 'uf_destino', 'cidade_destino', 'prazo'];
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const csv = [cols.join(';'), ...itensPrazos.map((r) => cols.map((c) => esc(r[c])).join(';'))].join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([`﻿${csv}`], { type: 'text/csv' }));
+    a.download = `prazos-${detalheTransp || 'todos'}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click(); URL.revokeObjectURL(a.href);
+  }
+
+  useEffect(() => { if (aba === 'prazos') carregarResumoPrazos(); }, [aba]);
+
+  // ── Desempenho ─────────────────────────────────────────────────────
+  const [filtroDesemp, setFiltroDesemp] = useState({ diasHistorico: 90, transportadora: '', ufOrigem: '' });
+  const [desemp, setDesemp] = useState({ linhas: [], rankingTransportadoras: [] });
+  const [carregandoDesemp, setCarregandoDesemp] = useState(false);
+  const [erroDesemp, setErroDesemp] = useState('');
+  const [abaDesemp, setAbaDesemp] = useState('ranking');
+  const [filtroStatusDesemp, setFiltroStatusDesemp] = useState('');
+
+  async function rodarSimulacao() {
+    setCarregandoDesemp(true); setErroDesemp('');
+    try { setDesemp(await simularDesempenho(filtroDesemp)); }
+    catch (e) { setErroDesemp(e.message); }
+    finally { setCarregandoDesemp(false); }
+  }
+
+  const linhasFiltradas = useMemo(() => {
+    if (!filtroStatusDesemp) return desemp.linhas;
+    return desemp.linhas.filter((l) => l.status_proprio === filtroStatusDesemp);
+  }, [desemp.linhas, filtroStatusDesemp]);
+
+  const kpisDesemp = useMemo(() => {
+    const ls = desemp.linhas;
+    return {
+      total: ls.length,
+      no_prazo: ls.filter((l) => l.status_proprio === 'NO_PRAZO').length,
+      atrasados: ls.filter((l) => l.status_proprio === 'ATRASADO').length,
+      em_transito_atrasado: ls.filter((l) => l.status_proprio === 'EM_TRANSITO_ATRASADO').length,
+      sem_regra: ls.filter((l) => l.status_proprio === 'SEM_REGRA').length,
+    };
+  }, [desemp.linhas]);
+
+  // ── Solicitações ───────────────────────────────────────────────────
+  const [solicitacoes, setSolicitacoes] = useState([]);
+  const [solDetalhe, setSolDetalhe] = useState(null);
+  const [carregandoSol, setCarregandoSol] = useState(false);
+  const [erroSol, setErroSol] = useState('');
+  const [filtroSol, setFiltroSol] = useState({ transportadora: '', status: '' });
+  const [novaSol, setNovaSol] = useState(null);
+  const [salvandoSol, setSalvandoSol] = useState(false);
+  const [abaModalSol, setAbaModalSol] = useState('detalhes');
+
+  async function carregarSolicitacoes() {
+    setCarregandoSol(true); setErroSol('');
+    try { setSolicitacoes(await listarSolicitacoes(filtroSol)); }
+    catch (e) { setErroSol(e.message); }
+    finally { setCarregandoSol(false); }
+  }
+
+  async function abrirSolicitacao(id) {
+    try { setSolDetalhe(await carregarSolicitacao(id)); setAbaModalSol('detalhes'); }
+    catch (e) { setErroSol(e.message); }
+  }
+
+  async function mudarStatusSol(id, status, obs) {
+    try {
+      await atualizarStatusSolicitacao(id, { status, observacaoInterna: obs, usuario: 'Equipe AMD' });
+      await carregarSolicitacoes();
+      if (solDetalhe?.id === id) setSolDetalhe((d) => ({ ...d, status }));
+    } catch (e) { setErroSol(e.message); }
+  }
+
+  async function baixarVerum(id) {
+    try {
+      const csv = await gerarArquivoVerum(id);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([`﻿${csv}`], { type: 'text/csv' }));
+      a.download = `verum-prazos-${id.slice(0, 8)}-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click(); URL.revokeObjectURL(a.href);
+    } catch (e) { setErroSol(e.message); }
+  }
+
+  useEffect(() => { if (aba === 'solicitacoes') carregarSolicitacoes(); }, [aba]);
+
+  // ── Regras / Configuração ──────────────────────────────────────────
+  const [regras, setRegras] = useState([]);
+  const [editandoRegra, setEditandoRegra] = useState(null);
+  const [novaRegra, setNovaRegra] = useState(false);
+  const [salvandoRegra, setSalvandoRegra] = useState(false);
+  const [erroRegras, setErroRegras] = useState('');
+
+  async function carregarRegras() {
+    try { setRegras(await listarRegras()); }
+    catch (e) { setErroRegras(e.message); }
+  }
+
+  async function salvarRegraHandler(form) {
+    setSalvandoRegra(true); setErroRegras('');
+    try {
+      await salvarRegra(form);
+      await carregarRegras();
+      setEditandoRegra(null); setNovaRegra(false);
+    } catch (e) { setErroRegras(e.message); }
+    finally { setSalvandoRegra(false); }
+  }
+
+  async function excluirRegraHandler(id) {
+    if (!window.confirm('Excluir esta regra?')) return;
+    try { await excluirRegra(id); await carregarRegras(); }
+    catch (e) { setErroRegras(e.message); }
+  }
+
+  useEffect(() => { if (aba === 'configuracao') carregarRegras(); }, [aba]);
+
+  return (
+    <div className="page-shell">
+      <header className="page-top">
+        <div className="page-header">
+          <div className="amd-mini-brand">AMD Log • Gestão operacional</div>
+          <h1>Gestão de Prazos de Entrega</h1>
+          <p>Visualize os prazos cadastrados, analise o desempenho real das transportadoras e gerencie solicitações de alteração com rastreabilidade completa.</p>
+        </div>
+      </header>
+
+      <nav className="tracking-prazos-tabs" aria-label="Módulo de prazos">
+        <button className={aba === 'prazos' ? 'active' : ''} onClick={() => setAba('prazos')} type="button">Prazos Cadastrados</button>
+        <button className={aba === 'desempenho' ? 'active' : ''} onClick={() => setAba('desempenho')} type="button">Desempenho Real</button>
+        <button className={aba === 'solicitacoes' ? 'active' : ''} onClick={() => setAba('solicitacoes')} type="button">Solicitações</button>
+        <button className={aba === 'configuracao' ? 'active' : ''} onClick={() => setAba('configuracao')} type="button">Configuração</button>
+      </nav>
+
+      {/* ═══ ABA: PRAZOS CADASTRADOS ═══ */}
+      {aba === 'prazos' && (
+        <div>
+          {errosPrazos && <div className="sim-alert error">{errosPrazos}</div>}
+          {!detalheTransp ? (
+            <section className="table-card">
+              <div className="tracking-prazos-table-head">
+                <div>
+                  <strong>Resumo de prazos por transportadora</strong>
+                  <small>Prazos atualmente cadastrados no sistema. Clique numa transportadora para ver detalhes e baixar.</small>
+                </div>
+                <button className="btn-secondary" type="button" onClick={carregarResumoPrazos} disabled={carregandoPrazos}>{carregandoPrazos ? 'Carregando...' : 'Atualizar'}</button>
+              </div>
+              <div className="tracking-prazos-table-wrap">
+                <table>
+                  <thead><tr><th>Transportadora</th><th>Canais</th><th>Origens (UF)</th><th>Destinos (UF)</th><th>Total rotas</th><th>Prazo mín.</th><th>Prazo máx.</th><th>Prazo médio</th><th></th></tr></thead>
+                  <tbody>
+                    {resumoPrazos.map((r) => (
+                      <tr key={r.transportadora}>
+                        <td><strong>{r.transportadora}</strong></td>
+                        <td>{r.canais || '-'}</td>
+                        <td>{num(r.total_origens)}</td>
+                        <td>{num(r.total_destinos)}</td>
+                        <td>{num(r.total_rotas)}</td>
+                        <td>{r.prazo_minimo} d</td>
+                        <td>{r.prazo_maximo} d</td>
+                        <td><strong>{r.prazo_medio} d</strong></td>
+                        <td><button className="tracking-link" type="button" onClick={() => abrirDetalheTransp(r.transportadora)}>Ver rotas →</button></td>
+                      </tr>
+                    ))}
+                    {!resumoPrazos.length && !carregandoPrazos && <tr><td colSpan={9} className="empty">Nenhuma transportadora com prazos cadastrados.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : (
+            <section className="table-card">
+              <div className="tracking-prazos-table-head">
+                <div>
+                  <strong>Prazos: {detalheTransp}</strong>
+                  <small>{num(itensPrazos.length)} rotas cadastradas</small>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn-secondary" type="button" onClick={exportarPrazos} disabled={!itensPrazos.length}>Baixar CSV</button>
+                  <button className="btn-secondary" type="button" onClick={() => { setDetalheTransp(null); setItensPrazos([]); }}>← Voltar</button>
+                </div>
+              </div>
+              <div className="tracking-prazos-table-wrap">
+                <table>
+                  <thead><tr><th>Canal</th><th>UF Origem</th><th>Cidade Origem</th><th>UF Destino</th><th>Cidade Destino</th><th>Prazo (dias)</th></tr></thead>
+                  <tbody>
+                    {itensPrazos.map((r, i) => (
+                      <tr key={i}>
+                        <td>{r.canal || '-'}</td>
+                        <td>{r.uf_origem || '-'}</td>
+                        <td>{r.cidade_origem || '-'}</td>
+                        <td>{r.uf_destino || '-'}</td>
+                        <td>{r.cidade_destino || '-'}</td>
+                        <td><strong>{r.prazo} d</strong></td>
+                      </tr>
+                    ))}
+                    {!itensPrazos.length && <tr><td colSpan={6} className="empty">Carregando...</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ═══ ABA: DESEMPENHO REAL ═══ */}
+      {aba === 'desempenho' && (
+        <div>
+          <section className="panel-card tracking-prazos-filtros">
+            <label className="field">Período<select value={filtroDesemp.diasHistorico} onChange={(e) => setFiltroDesemp((f) => ({ ...f, diasHistorico: Number(e.target.value) }))}><option value={30}>Últimos 30 dias</option><option value={60}>Últimos 60 dias</option><option value={90}>Últimos 90 dias</option><option value={180}>Últimos 6 meses</option></select></label>
+            <label className="field">Transportadora<input value={filtroDesemp.transportadora} onChange={(e) => setFiltroDesemp((f) => ({ ...f, transportadora: e.target.value }))} placeholder="Todas" /></label>
+            <label className="field">UF Origem<input value={filtroDesemp.ufOrigem} onChange={(e) => setFiltroDesemp((f) => ({ ...f, ufOrigem: e.target.value.toUpperCase() }))} placeholder="Todas" maxLength={2} /></label>
+            <button className="btn-primary" type="button" onClick={rodarSimulacao} disabled={carregandoDesemp}>{carregandoDesemp ? 'Simulando...' : 'Simular desempenho'}</button>
+          </section>
+
+          {erroDesemp && <div className="sim-alert error">{erroDesemp}</div>}
+
+          {desemp.linhas.length > 0 && (
+            <>
+              <div className="tracking-prazos-kpis">
+                <article><span>Total analisados</span><strong>{num(kpisDesemp.total)}</strong><small>CT-es com regra de prazo</small></article>
+                <article className="success"><span>No prazo</span><strong>{num(kpisDesemp.no_prazo)}</strong><small>{num(kpisDesemp.total ? (kpisDesemp.no_prazo / (kpisDesemp.no_prazo + kpisDesemp.atrasados)) * 100 : 0, 1)}% aderência</small></article>
+                <article className="danger"><span>Entregues com atraso</span><strong>{num(kpisDesemp.atrasados)}</strong></article>
+                <article className="warning"><span>Em trânsito — atrasados</span><strong>{num(kpisDesemp.em_transito_atrasado)}</strong></article>
+                {kpisDesemp.sem_regra > 0 && <article className="neutral"><span>Sem regra configurada</span><strong>{num(kpisDesemp.sem_regra)}</strong><small>Configure na aba Configuração</small></article>}
+              </div>
+
+              <nav className="tracking-prazos-tabs" style={{ marginTop: 16 }} aria-label="Visão desempenho">
+                <button className={abaDesemp === 'ranking' ? 'active' : ''} onClick={() => setAbaDesemp('ranking')} type="button">Por transportadora</button>
+                <button className={abaDesemp === 'ctes' ? 'active' : ''} onClick={() => setAbaDesemp('ctes')} type="button">CT-es individual</button>
+              </nav>
+
+              {abaDesemp === 'ranking' && (
+                <section className="table-card">
+                  <div className="tracking-prazos-table-wrap">
+                    <table>
+                      <thead><tr><th>Transportadora</th><th>Total</th><th>No prazo</th><th>Atrasados</th><th>Em trânsito ok</th><th>Em trânsito atrasado</th><th>Sem regra</th><th>Aderência</th><th>Atraso médio</th></tr></thead>
+                      <tbody>
+                        {desemp.rankingTransportadoras.map((r) => (
+                          <tr key={r.transportadora}>
+                            <td><strong>{r.transportadora}</strong></td>
+                            <td>{num(r.total)}</td>
+                            <td className="success">{num(r.no_prazo)}</td>
+                            <td className={r.atrasados ? 'delay' : ''}>{num(r.atrasados)}</td>
+                            <td>{num(r.em_transito_ok)}</td>
+                            <td className={r.em_transito_atrasado ? 'delay' : ''}>{num(r.em_transito_atrasado)}</td>
+                            <td>{num(r.sem_regra)}</td>
+                            <td><strong className={r.aderencia_pct < 80 ? 'delay' : ''}>{r.aderencia_pct == null ? '-' : `${num(r.aderencia_pct, 1)}%`}</strong></td>
+                            <td>{r.desvio_medio ? `+${r.desvio_medio} d` : '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
+              {abaDesemp === 'ctes' && (
+                <section className="table-card">
+                  <div className="tracking-prazos-table-head">
+                    <div><strong>CT-es individuais</strong><small>Comparativo: prazo nosso × data de entrega real</small></div>
+                    <label className="field">
+                      Filtrar status
+                      <select value={filtroStatusDesemp} onChange={(e) => setFiltroStatusDesemp(e.target.value)}>
+                        <option value="">Todos</option>
+                        {Object.entries(STATUS_DESEMP).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
+                      </select>
+                    </label>
+                    <span>{num(linhasFiltradas.length)} registros</span>
+                  </div>
+                  <div className="tracking-prazos-table-wrap">
+                    <table>
+                      <thead><tr><th>Status (nosso)</th><th>Transportadora</th><th>Origem</th><th>Destino</th><th>Data embarque</th><th>Data esperada (nosso)</th><th>Data entrega</th><th>Desvio</th><th>Previsão Verum</th></tr></thead>
+                      <tbody>
+                        {linhasFiltradas.slice(0, 500).map((row) => (
+                          <tr key={row.id}>
+                            <td><Badge tipo="desemp" valor={row.status_proprio} /></td>
+                            <td>{row.transportadora || '-'}</td>
+                            <td>{row.cidade_origem || '-'}/{row.uf_origem || '-'}</td>
+                            <td>{row.cidade_destino || '-'}/{row.uf_destino || '-'}</td>
+                            <td>{dataBr(row.data_transporte)}</td>
+                            <td><strong>{dataBr(row.data_esperada_propria)}</strong></td>
+                            <td>{dataBr(row.data_entrega)}</td>
+                            <td className={row.desvio_proprio > 0 ? 'delay' : ''}>{row.desvio_proprio == null ? '-' : `${row.desvio_proprio > 0 ? '+' : ''}${row.desvio_proprio} d`}</td>
+                            <td>{dataBr(row.previsao_cliente)}</td>
+                          </tr>
+                        ))}
+                        {!linhasFiltradas.length && <tr><td colSpan={9} className="empty">Nenhum CT-e neste filtro.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+
+          {!desemp.linhas.length && !carregandoDesemp && (
+            <div className="panel-card" style={{ textAlign: 'center', color: '#666', padding: 40 }}>
+              Configure as regras na aba Configuração, selecione os filtros e clique em Simular desempenho.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ═══ ABA: SOLICITAÇÕES ═══ */}
+      {aba === 'solicitacoes' && (
+        <div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <label className="field"><span>Transportadora</span><input value={filtroSol.transportadora} onChange={(e) => setFiltroSol((f) => ({ ...f, transportadora: e.target.value }))} placeholder="Todas" /></label>
+            <label className="field"><span>Status</span><select value={filtroSol.status} onChange={(e) => setFiltroSol((f) => ({ ...f, status: e.target.value }))}><option value="">Todos</option>{Object.entries(STATUS_SOL).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}</select></label>
+            <button className="btn-secondary" type="button" onClick={carregarSolicitacoes} disabled={carregandoSol}>Buscar</button>
+            <button className="btn-primary" type="button" onClick={() => setNovaSol({ transportadora: '', canal: '', descricao: '', observacao: '' })}>+ Nova solicitação</button>
+          </div>
+
+          {erroSol && <div className="sim-alert error">{erroSol}</div>}
+
+          {novaSol && (
+            <div className="panel-card" style={{ marginBottom: 16 }}>
+              <strong style={{ display: 'block', marginBottom: 12 }}>Nova solicitação de alteração de prazo</strong>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
+                <label className="field"><span>Transportadora *</span><input value={novaSol.transportadora} onChange={(e) => setNovaSol((f) => ({ ...f, transportadora: e.target.value }))} /></label>
+                <label className="field"><span>Canal</span><select value={novaSol.canal} onChange={(e) => setNovaSol((f) => ({ ...f, canal: e.target.value }))}><option value="">Ambos</option><option value="B2C">B2C</option><option value="ATACADO">ATACADO</option></select></label>
+                <label className="field" style={{ gridColumn: '1 / -1' }}><span>Descrição</span><input value={novaSol.descricao} onChange={(e) => setNovaSol((f) => ({ ...f, descricao: e.target.value }))} placeholder="Resumo da solicitação" /></label>
+                <label className="field" style={{ gridColumn: '1 / -1' }}><span>Observação da transportadora</span><textarea rows={2} value={novaSol.observacao} onChange={(e) => setNovaSol((f) => ({ ...f, observacao: e.target.value }))} style={{ width: '100%', padding: 6, border: '1px solid #ddd', borderRadius: 4 }} /></label>
+              </div>
+              <p style={{ fontSize: 12, color: '#666', margin: '10px 0 0' }}>Após criar, adicione os itens de alteração de prazo na tela de detalhe da solicitação.</p>
+              <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                <button className="btn-primary" type="button" disabled={salvandoSol || !novaSol.transportadora} onClick={async () => {
+                  setSalvandoSol(true); setErroSol('');
+                  try {
+                    const sol = await criarSolicitacao({ ...novaSol, solicitadoPor: 'Sistema' });
+                    setNovaSol(null); await carregarSolicitacoes(); await abrirSolicitacao(sol.id);
+                  } catch (e) { setErroSol(e.message); } finally { setSalvandoSol(false); }
+                }}>{salvandoSol ? 'Criando...' : 'Criar solicitação'}</button>
+                <button className="btn-secondary" type="button" onClick={() => setNovaSol(null)}>Cancelar</button>
+              </div>
+            </div>
+          )}
+
+          <section className="table-card">
+            <div className="tracking-prazos-table-wrap">
+              <table>
+                <thead><tr><th>Protocolo</th><th>Transportadora</th><th>Canal</th><th>Status</th><th>Itens</th><th>Solicitado em</th><th>Aprovado em</th><th>Ações</th></tr></thead>
+                <tbody>
+                  {solicitacoes.map((sol) => (
+                    <tr key={sol.id}>
+                      <td><strong>{sol.protocolo}</strong></td>
+                      <td>{sol.transportadora}</td>
+                      <td>{sol.canal || 'Ambos'}</td>
+                      <td><Badge tipo="sol" valor={sol.status} /></td>
+                      <td>{num(sol.total_itens)}</td>
+                      <td>{dataHoraBr(sol.solicitado_em)}</td>
+                      <td>{dataBr(sol.aprovado_em)}</td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button className="btn-secondary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => abrirSolicitacao(sol.id)}>Detalhe</button>
+                          {sol.status === 'APROVADO' && <button className="btn-primary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => baixarVerum(sol.id)}>↓ Verum</button>}
+                          {sol.status === 'PENDENTE' && <button className="btn-secondary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => mudarStatusSol(sol.id, 'EM_ANALISE', '')}>Analisar</button>}
+                          {sol.status === 'EM_ANALISE' && (
+                            <>
+                              <button className="btn-primary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => { const obs = window.prompt('Observação (opcional):'); mudarStatusSol(sol.id, 'APROVADO', obs || ''); }}>Aprovar</button>
+                              <button className="btn-secondary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => { const obs = window.prompt('Motivo da rejeição:'); if (obs !== null) mudarStatusSol(sol.id, 'REJEITADO', obs); }}>Rejeitar</button>
+                            </>
+                          )}
+                          {sol.status === 'APROVADO' && <button className="btn-secondary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => mudarStatusSol(sol.id, 'APLICADO', '')}>Marcar aplicado</button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!solicitacoes.length && !carregandoSol && <tr><td colSpan={8} className="empty">Nenhuma solicitação encontrada.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Modal de detalhe da solicitação */}
+          {solDetalhe && (
+            <div className="sim-overlay" onClick={() => setSolDetalhe(null)} role="presentation">
+              <div className="sim-modal" style={{ maxWidth: 820, maxHeight: '80vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+                  <div>
+                    <div style={{ fontSize: 12, color: '#666' }}>Solicitação de alteração de prazo</div>
+                    <h2 style={{ margin: 0, fontSize: 18 }}>{solDetalhe.protocolo} — {solDetalhe.transportadora}</h2>
+                    <div style={{ marginTop: 4 }}><Badge tipo="sol" valor={solDetalhe.status} /></div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    {solDetalhe.status === 'APROVADO' && <button className="btn-primary" type="button" onClick={() => baixarVerum(solDetalhe.id)}>↓ Gerar arquivo Verum</button>}
+                    <button className="btn-secondary" type="button" onClick={() => setSolDetalhe(null)}>Fechar</button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16, fontSize: 13 }}>
+                  <div><strong>Solicitado por:</strong> {solDetalhe.solicitado_por || '-'}<br /><strong>Em:</strong> {dataHoraBr(solDetalhe.solicitado_em)}</div>
+                  <div><strong>Aprovado por:</strong> {solDetalhe.aprovado_por || '-'}<br /><strong>Em:</strong> {dataHoraBr(solDetalhe.aprovado_em)}</div>
+                  {solDetalhe.descricao && <div style={{ gridColumn: '1 / -1' }}><strong>Descrição:</strong> {solDetalhe.descricao}</div>}
+                  {solDetalhe.observacao_transportadora && <div style={{ gridColumn: '1 / -1' }}><strong>Observação da transportadora:</strong> {solDetalhe.observacao_transportadora}</div>}
+                  {solDetalhe.observacao_interna && <div style={{ gridColumn: '1 / -1' }}><strong>Observação interna:</strong> {solDetalhe.observacao_interna}</div>}
+                </div>
+
+                <strong style={{ display: 'block', marginBottom: 8 }}>Itens da solicitação ({num((solDetalhe.itens || []).length)})</strong>
+                <div className="tracking-prazos-table-wrap">
+                  <table>
+                    <thead><tr><th>UF Orig.</th><th>Cidade Origem</th><th>UF Dest.</th><th>Cidade Destino</th><th>Prazo atual</th><th>Prazo proposto</th><th>Variação</th><th>Motivo</th></tr></thead>
+                    <tbody>
+                      {(solDetalhe.itens || []).map((item) => (
+                        <tr key={item.id}>
+                          <td>{item.uf_origem || '-'}</td>
+                          <td>{item.cidade_origem || '-'}</td>
+                          <td>{item.uf_destino || '-'}</td>
+                          <td>{item.cidade_destino || '-'}</td>
+                          <td>{item.prazo_atual ?? '-'} d</td>
+                          <td><strong>{item.prazo_proposto} d</strong></td>
+                          <td className={item.prazo_proposto > (item.prazo_atual ?? 0) ? 'delay' : 'success'}>
+                            {item.prazo_atual != null ? `${item.prazo_proposto > item.prazo_atual ? '+' : ''}${item.prazo_proposto - item.prazo_atual} d` : '-'}
+                          </td>
+                          <td>{item.motivo || '-'}</td>
+                        </tr>
+                      ))}
+                      {!(solDetalhe.itens || []).length && <tr><td colSpan={8} className="empty">Sem itens cadastrados.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ═══ ABA: CONFIGURAÇÃO ═══ */}
+      {aba === 'configuracao' && (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <div>
+              <strong>Regras de prazo próprio</strong>
+              <p style={{ margin: '4px 0 0', fontSize: 13, color: '#666' }}>Configure os prazos corretos por transportadora e origem para o cálculo de desempenho real.</p>
+            </div>
+            <button className="btn-primary" type="button" onClick={() => { setNovaRegra(true); setEditandoRegra(null); }}>+ Nova regra</button>
+          </div>
+
+          {erroRegras && <div className="sim-alert error">{erroRegras}</div>}
+
+          {novaRegra && <FormRegra onSalvar={salvarRegraHandler} onCancelar={() => setNovaRegra(false)} salvando={salvandoRegra} />}
+
+          <section className="table-card">
+            <div className="tracking-prazos-table-wrap">
+              <table>
+                <thead><tr><th>Transportadora</th><th>CD</th><th>UF Orig.</th><th>UF Dest.</th><th>Prazo base</th><th>Expedição</th><th>Adicionais</th><th>Vigência</th><th>Depois almoço</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                  {regras.map((r) => (
+                    <tr key={r.id}>
+                      {editandoRegra === r.id ? (
+                        <td colSpan={11}><FormRegra regra={r} onSalvar={salvarRegraHandler} onCancelar={() => setEditandoRegra(null)} salvando={salvandoRegra} /></td>
+                      ) : (
+                        <>
+                          <td><strong>{r.transportadora}</strong></td>
+                          <td>{r.nome_cd}</td>
+                          <td>{r.uf_origem || '—'}</td>
+                          <td>{r.uf_destino || '—'}</td>
+                          <td>{r.prazo_base_dias} d</td>
+                          <td>{r.dias_expedicao} d</td>
+                          <td>{r.dias_adicionais ? `+${r.dias_adicionais} d` : '—'}</td>
+                          <td style={{ fontSize: 12 }}>{r.vigencia_inicio ? `${dataBr(r.vigencia_inicio)} → ${r.vigencia_fim ? dataBr(r.vigencia_fim) : 'indefinido'}` : 'Sempre'}</td>
+                          <td>{r.acrescimo_apos_almoco ? '+1 d' : '—'}</td>
+                          <td><span className={`tracking-prazo-badge ${r.ativo ? 'success' : 'neutral'}`}>{r.ativo ? 'Ativa' : 'Inativa'}</span></td>
+                          <td>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button className="btn-secondary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => setEditandoRegra(r.id)}>Editar</button>
+                              <button className="btn-secondary" type="button" style={{ padding: '2px 10px', fontSize: 12 }} onClick={() => excluirRegraHandler(r.id)}>Excluir</button>
+                            </div>
+                          </td>
+                        </>
+                      )}
+                    </tr>
+                  ))}
+                  {!regras.length && <tr><td colSpan={11} className="empty">Nenhuma regra configurada. Adicione regras para habilitar a simulação de desempenho.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <div className="panel-card" style={{ marginTop: 16, fontSize: 13 }}>
+            <strong>Como funciona o cálculo de desempenho</strong>
+            <ul style={{ marginTop: 8, paddingLeft: 20, lineHeight: 1.8 }}>
+              <li>A regra mais específica (transportadora + UF origem + UF destino + vigência) tem prioridade sobre regras genéricas.</li>
+              <li><strong>Data base:</strong> data de embarque (<code>data_transporte</code>) no tracking.</li>
+              <li><strong>Data esperada:</strong> data base + prazo base + dias adicionais (calendar days).</li>
+              <li>CT-es sem regra configurada aparecem como &quot;Sem regra&quot; e não entram no cálculo de aderência.</li>
+              <li>O <strong>+1 dia depois do almoço</strong> e os dias de expedição são configuráveis mas aplicados manualmente na análise — para aplicação automática, ligue a opção e garanta que o CT-e tenha timestamp de emissão.</li>
+            </ul>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

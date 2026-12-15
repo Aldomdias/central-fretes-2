@@ -31,6 +31,7 @@ import ProdutosCatalogoPage from './pages/ProdutosCatalogoPage';
 import TorreControlePage from './pages/TorreControlePage';
 import ReajustesPage from './pages/ReajustesPage';
 import AvaliacaoPrazosPage from './pages/AvaliacaoPrazosPage';
+import GestaosPrazosPage from './pages/GestaosPrazosPage';
 import PrazoPagamentoPage from './pages/PrazoPagamentoPage';
 import ProvisaoPage from './pages/ProvisaoPage';
 import CtePage from './pages/CtePage';
@@ -295,6 +296,7 @@ export default function App() {
     'torre-controle': <TorreControlePage />,
     reajustes: <ReajustesPage transportadoras={transportadorasMemo} />,
     'avaliacao-prazos': <AvaliacaoPrazosPage />,
+    'gestao-prazos': <GestaosPrazosPage />,
     'prazo-pagamento': <PrazoPagamentoPage />,
     provisao: <ProvisaoPage />,
     lotacao: <GestaoTabelasLotacaoPage abaInicial="tabelas" podeAcessar={(pagina) => usuarioTemAcesso(sessao, pagina)} />,
