@@ -118,7 +118,9 @@ export async function resumoPrazosPorTransportadora({ transportadora = '', canal
     .select('transportadora, canal, uf_origem, uf_destino, prazo')
     .not('prazo', 'is', null)
     .gt('prazo', 0)
-    .limit(50000);
+    .order('transportadora')
+    .order('uf_origem')
+    .limit(200000);
 
   if (transportadora) q = q.ilike('transportadora', `%${transportadora}%`);
   if (canal) q = q.eq('canal', canal);

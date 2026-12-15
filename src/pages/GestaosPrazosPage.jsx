@@ -61,16 +61,16 @@ function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transp
 
         <label className="field">
           <span>Transportadora *</span>
-          <select value={form.transportadora} onChange={(e) => set('transportadora', e.target.value)}>
-            <option value="">Selecione...</option>
+          <select value={form.transportadora} onChange={(e) => set('transportadora', e.target.value)} disabled={!transportadoras.length}>
+            <option value="">{transportadoras.length ? 'Selecione...' : 'Carregando...'}</option>
             {transportadoras.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </label>
 
         <label className="field">
           <span>CD de origem *</span>
-          <select value={origemSelecionada?.label || ''} onChange={(e) => selecionarOrigem(e.target.value)}>
-            <option value="">Selecione o CD...</option>
+          <select value={origemSelecionada?.label || ''} onChange={(e) => selecionarOrigem(e.target.value)} disabled={!origens.length}>
+            <option value="">{origens.length ? 'Selecione o CD...' : 'Carregando...'}</option>
             {origens.map((o) => <option key={o.label} value={o.label}>{o.label}</option>)}
           </select>
         </label>
@@ -226,6 +226,7 @@ export default function GestaosPrazosPage() {
   const [erroRegras, setErroRegras] = useState('');
   const [transportadorasOpcoes, setTransportadorasOpcoes] = useState([]);
   const [origensOpcoes, setOrigensOpcoes] = useState([]);
+  const [carregandoOpcoes, setCarregandoOpcoes] = useState(false);
 
   async function carregarRegras() {
     try { setRegras(await listarRegras()); }
@@ -233,6 +234,8 @@ export default function GestaosPrazosPage() {
   }
 
   async function carregarOpcoes() {
+    if (carregandoOpcoes || transportadorasOpcoes.length) return;
+    setCarregandoOpcoes(true);
     try {
       const [transp, orig] = await Promise.all([
         listarTransportadorasDisponiveis(),
@@ -240,7 +243,8 @@ export default function GestaosPrazosPage() {
       ]);
       setTransportadorasOpcoes(transp);
       setOrigensOpcoes(orig);
-    } catch (e) { setErroRegras(e.message); }
+    } catch (e) { setErroRegras(`Erro ao carregar opções: ${e.message}`); }
+    finally { setCarregandoOpcoes(false); }
   }
 
   async function salvarRegraHandler(form) {
@@ -259,11 +263,11 @@ export default function GestaosPrazosPage() {
     catch (e) { setErroRegras(e.message); }
   }
 
+  // Carrega opções dos selects uma vez ao montar (não aguarda o usuário chegar na aba)
+  useEffect(() => { carregarOpcoes(); }, []);
+
   useEffect(() => {
-    if (aba === 'configuracao') {
-      carregarRegras();
-      if (!transportadorasOpcoes.length) carregarOpcoes();
-    }
+    if (aba === 'configuracao') carregarRegras();
   }, [aba]);
 
   return (
