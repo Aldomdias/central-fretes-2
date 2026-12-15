@@ -5,6 +5,45 @@ function db() {
   return getSupabaseClient();
 }
 
+// ─── Opções para formulários ─────────────────────────────────────────────────
+
+export async function listarTransportadorasDisponiveis() {
+  const { data, error } = await db()
+    .from('tabelas_negociacao_itens')
+    .select('transportadora')
+    .not('transportadora', 'is', null)
+    .order('transportadora')
+    .limit(5000);
+  if (error) throw new Error(error.message);
+  return [...new Set((data || []).map((r) => r.transportadora))].filter(Boolean).sort((a, b) => a.localeCompare(b));
+}
+
+export async function listarOrigensDistribuicao() {
+  // Busca origens com volume significativo (CDs reais, não origens avulsas)
+  const { data, error } = await db()
+    .from('tracking_rows')
+    .select('cidade_origem, uf_origem')
+    .not('cidade_origem', 'is', null)
+    .not('uf_origem', 'is', null)
+    .limit(50000);
+  if (error) throw new Error(error.message);
+
+  const contagem = new Map();
+  for (const r of (data || [])) {
+    const chave = `${r.cidade_origem}|||${r.uf_origem}`;
+    contagem.set(chave, (contagem.get(chave) || 0) + 1);
+  }
+
+  // Retorna apenas origens com pelo menos 10 CT-es (CDs reais)
+  return [...contagem.entries()]
+    .filter(([, qtd]) => qtd >= 10)
+    .map(([chave]) => {
+      const [cidade, uf] = chave.split('|||');
+      return { cidade, uf, label: `${cidade} (${uf})` };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
 // ─── Regras internas ────────────────────────────────────────────────────────
 
 export async function listarRegras() {

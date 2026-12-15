@@ -5,7 +5,10 @@ import {
   simularDesempenho,
   listarSolicitacoes, carregarSolicitacao, criarSolicitacao,
   atualizarStatusSolicitacao, gerarArquivoVerum, listarHistorico,
+  listarTransportadorasDisponiveis, listarOrigensDistribuicao,
 } from '../services/gestaosPrazosService';
+
+const UFS_BRASIL = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
 
 const STATUS_SOL = {
   PENDENTE: ['Pendente', 'warning'],
@@ -35,34 +38,69 @@ function Badge({ tipo, valor }) {
 
 const REGRA_VAZIA = { transportadora: '', nome_cd: '', uf_origem: '', uf_destino: '', prazo_base_dias: 1, dias_expedicao: 1, acrescimo_apos_almoco: false, dias_adicionais: 0, vigencia_inicio: '', vigencia_fim: '', descricao: '', ativo: true };
 
-function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando }) {
+function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transportadoras = [], origens = [] }) {
   const [form, setForm] = useState(regra);
   const set = (campo, valor) => setForm((f) => ({ ...f, [campo]: valor }));
+
+  function selecionarOrigem(label) {
+    // label = "CIDADE (UF)" → extrai cidade e UF
+    const origem = origens.find((o) => o.label === label);
+    if (origem) {
+      setForm((f) => ({ ...f, nome_cd: origem.cidade, uf_origem: origem.uf }));
+    } else {
+      setForm((f) => ({ ...f, nome_cd: '', uf_origem: '' }));
+    }
+  }
+
+  const origemSelecionada = origens.find((o) => o.cidade === form.nome_cd && o.uf === form.uf_origem);
+
   return (
     <div className="panel-card" style={{ marginBottom: 16 }}>
       <strong style={{ display: 'block', marginBottom: 12 }}>{regra.id ? 'Editar regra' : 'Nova regra'}</strong>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
-        <label className="field"><span>Transportadora *</span><input value={form.transportadora} onChange={(e) => set('transportadora', e.target.value)} placeholder="Nome exato" /></label>
-        <label className="field"><span>Nome do CD *</span><input value={form.nome_cd} onChange={(e) => set('nome_cd', e.target.value)} placeholder="Ex: Jaboatão" /></label>
-        <label className="field"><span>UF Origem</span><input value={form.uf_origem} onChange={(e) => set('uf_origem', e.target.value.toUpperCase())} placeholder="Todas" maxLength={2} /></label>
-        <label className="field"><span>UF Destino</span><input value={form.uf_destino} onChange={(e) => set('uf_destino', e.target.value.toUpperCase())} placeholder="Todas" maxLength={2} /></label>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
+
+        <label className="field">
+          <span>Transportadora *</span>
+          <select value={form.transportadora} onChange={(e) => set('transportadora', e.target.value)}>
+            <option value="">Selecione...</option>
+            {transportadoras.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+
+        <label className="field">
+          <span>CD de origem *</span>
+          <select value={origemSelecionada?.label || ''} onChange={(e) => selecionarOrigem(e.target.value)}>
+            <option value="">Selecione o CD...</option>
+            {origens.map((o) => <option key={o.label} value={o.label}>{o.label}</option>)}
+          </select>
+        </label>
+
+        <label className="field">
+          <span>UF Destino <small style={{ color: '#888' }}>(vazio = todas)</small></span>
+          <select value={form.uf_destino} onChange={(e) => set('uf_destino', e.target.value)}>
+            <option value="">Todas as UFs</option>
+            {UFS_BRASIL.map((uf) => <option key={uf} value={uf}>{uf}</option>)}
+          </select>
+        </label>
+
         <label className="field"><span>Prazo base (dias) *</span><input type="number" min={0} value={form.prazo_base_dias} onChange={(e) => set('prazo_base_dias', e.target.value)} /></label>
-        <label className="field"><span>Dias expedição</span><input type="number" min={0} max={5} value={form.dias_expedicao} onChange={(e) => set('dias_expedicao', e.target.value)} /></label>
-        <label className="field"><span>Dias adicionais</span><input type="number" min={0} value={form.dias_adicionais} onChange={(e) => set('dias_adicionais', e.target.value)} /></label>
+        <label className="field"><span>Dias de expedição</span><input type="number" min={0} max={5} value={form.dias_expedicao} onChange={(e) => set('dias_expedicao', e.target.value)} /></label>
+        <label className="field"><span>Dias adicionais (ex: Black Friday)</span><input type="number" min={0} value={form.dias_adicionais} onChange={(e) => set('dias_adicionais', e.target.value)} /></label>
         <label className="field"><span>Vigência início</span><input type="date" value={form.vigencia_inicio} onChange={(e) => set('vigencia_inicio', e.target.value)} /></label>
         <label className="field"><span>Vigência fim</span><input type="date" value={form.vigencia_fim} onChange={(e) => set('vigencia_fim', e.target.value)} /></label>
-        <label className="field" style={{ gridColumn: '1 / -1' }}><span>Descrição</span><input value={form.descricao} onChange={(e) => set('descricao', e.target.value)} placeholder="Ex: Black Friday, temporada, etc." /></label>
+        <label className="field" style={{ gridColumn: '1 / -1' }}><span>Descrição / motivo</span><input value={form.descricao} onChange={(e) => set('descricao', e.target.value)} placeholder="Ex: Black Friday 2026, ajuste sazonal..." /></label>
+
         <label className="field" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <input type="checkbox" checked={form.acrescimo_apos_almoco} onChange={(e) => set('acrescimo_apos_almoco', e.target.checked)} />
           <span>+1 dia se pedido depois do almoço</span>
         </label>
         <label className="field" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <input type="checkbox" checked={form.ativo} onChange={(e) => set('ativo', e.target.checked)} />
-          <span>Ativa</span>
+          <span>Regra ativa</span>
         </label>
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-        <button className="btn-primary" type="button" onClick={() => onSalvar(form)} disabled={salvando || !form.transportadora || !form.nome_cd}>{salvando ? 'Salvando...' : 'Salvar'}</button>
+        <button className="btn-primary" type="button" onClick={() => onSalvar(form)} disabled={salvando || !form.transportadora || !form.nome_cd}>{salvando ? 'Salvando...' : 'Salvar regra'}</button>
         <button className="btn-secondary" type="button" onClick={onCancelar}>Cancelar</button>
       </div>
     </div>
@@ -186,10 +224,23 @@ export default function GestaosPrazosPage() {
   const [novaRegra, setNovaRegra] = useState(false);
   const [salvandoRegra, setSalvandoRegra] = useState(false);
   const [erroRegras, setErroRegras] = useState('');
+  const [transportadorasOpcoes, setTransportadorasOpcoes] = useState([]);
+  const [origensOpcoes, setOrigensOpcoes] = useState([]);
 
   async function carregarRegras() {
     try { setRegras(await listarRegras()); }
     catch (e) { setErroRegras(e.message); }
+  }
+
+  async function carregarOpcoes() {
+    try {
+      const [transp, orig] = await Promise.all([
+        listarTransportadorasDisponiveis(),
+        listarOrigensDistribuicao(),
+      ]);
+      setTransportadorasOpcoes(transp);
+      setOrigensOpcoes(orig);
+    } catch (e) { setErroRegras(e.message); }
   }
 
   async function salvarRegraHandler(form) {
@@ -208,7 +259,12 @@ export default function GestaosPrazosPage() {
     catch (e) { setErroRegras(e.message); }
   }
 
-  useEffect(() => { if (aba === 'configuracao') carregarRegras(); }, [aba]);
+  useEffect(() => {
+    if (aba === 'configuracao') {
+      carregarRegras();
+      if (!transportadorasOpcoes.length) carregarOpcoes();
+    }
+  }, [aba]);
 
   return (
     <div className="page-shell">
@@ -533,7 +589,7 @@ export default function GestaosPrazosPage() {
 
           {erroRegras && <div className="sim-alert error">{erroRegras}</div>}
 
-          {novaRegra && <FormRegra onSalvar={salvarRegraHandler} onCancelar={() => setNovaRegra(false)} salvando={salvandoRegra} />}
+          {novaRegra && <FormRegra onSalvar={salvarRegraHandler} onCancelar={() => setNovaRegra(false)} salvando={salvandoRegra} transportadoras={transportadorasOpcoes} origens={origensOpcoes} />}
 
           <section className="table-card">
             <div className="tracking-prazos-table-wrap">
@@ -543,7 +599,7 @@ export default function GestaosPrazosPage() {
                   {regras.map((r) => (
                     <tr key={r.id}>
                       {editandoRegra === r.id ? (
-                        <td colSpan={11}><FormRegra regra={r} onSalvar={salvarRegraHandler} onCancelar={() => setEditandoRegra(null)} salvando={salvandoRegra} /></td>
+                        <td colSpan={11}><FormRegra regra={r} onSalvar={salvarRegraHandler} onCancelar={() => setEditandoRegra(null)} salvando={salvandoRegra} transportadoras={transportadorasOpcoes} origens={origensOpcoes} /></td>
                       ) : (
                         <>
                           <td><strong>{r.transportadora}</strong></td>
