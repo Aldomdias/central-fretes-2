@@ -7,43 +7,48 @@ function db() {
 
 // ─── Opções para formulários ─────────────────────────────────────────────────
 
-// Busca da tabela pai (uma linha por negociação, não por rota) → retorna todas as transportadoras
+// Fonte: tabela transportadoras (cadastro oficial, um nome por transportadora)
 export async function listarTransportadorasDisponiveis() {
   const { data, error } = await db()
-    .from('tabelas_negociacao')
-    .select('transportadora')
-    .not('transportadora', 'is', null)
-    .order('transportadora')
+    .from('transportadoras')
+    .select('nome')
+    .order('nome')
     .limit(1000);
   if (error) throw new Error(error.message);
-  return [...new Set((data || []).map((r) => r.transportadora))].filter(Boolean).sort((a, b) => a.localeCompare(b));
+  return (data || []).map((r) => r.nome).filter(Boolean);
 }
 
-// Origens disponíveis para uma transportadora específica.
-// Filtra pelo tabela_negociacao_id (FK do pai) para garantir consistência
-// independente do campo transportadora nos itens.
+// Remove caracteres não-alfanuméricos para comparação tolerante a variações de grafia
+function normTransp(s) {
+  return (s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+// Verifica se dois nomes de transportadora correspondem ao mesmo operador,
+// mesmo com variações de grafia (ex: "CONEXAO LOG TRANSPORTE" vs "CONEXAO LOG TRANSPORTES E LOGISTICA")
+export function transportadorasBatem(nomeRegra, nomeTracking) {
+  if (!nomeRegra) return true;
+  const r = normTransp(nomeRegra);
+  const t = normTransp(nomeTracking);
+  return t.includes(r) || r.includes(t);
+}
+
+// Origens da transportadora a partir do tracking (fonte autoritativa do CT-e real).
+// Usa busca parcial pelo nome para tolerar variações de grafia.
 export async function listarOrigensPorTransportadora(transportadora) {
   if (!transportadora) return [];
 
-  // 1. Busca os IDs das tabelas desta transportadora
-  const { data: tabelas, error: e1 } = await db()
-    .from('tabelas_negociacao')
-    .select('id')
-    .ilike('transportadora', transportadora);
-  if (e1) throw new Error(e1.message);
-  if (!tabelas?.length) return [];
+  // Primeira palavra significativa como âncora de busca (ex: "CONEXAO LOG..." → "CONEXAO")
+  const palavras = transportadora.trim().split(/\s+/);
+  const ancora = palavras.find((p) => p.length >= 4) || palavras[0];
 
-  const ids = tabelas.map((t) => t.id);
-
-  // 2. Busca origens distintas nos itens dessas tabelas
-  const { data, error: e2 } = await db()
-    .from('tabelas_negociacao_itens')
+  const { data, error } = await db()
+    .from('tracking_rows')
     .select('cidade_origem, uf_origem')
-    .in('tabela_negociacao_id', ids)
+    .ilike('transportadora', `%${ancora}%`)
     .not('cidade_origem', 'is', null)
     .not('uf_origem', 'is', null)
-    .limit(100000);
-  if (e2) throw new Error(e2.message);
+    .limit(50000);
+  if (error) throw new Error(error.message);
 
   const seen = new Set();
   const result = [];
@@ -181,9 +186,8 @@ export async function resumoPrazosPorTransportadora({ transportadora = '', canal
 function encontrarRegra(regras, row) {
   const candidatas = regras.filter((r) => {
     if (!r.ativo) return false;
-    const transp = (r.transportadora || '').toUpperCase();
-    const rowTransp = (row.transportadora || '').toUpperCase();
-    if (transp && transp !== rowTransp) return false;
+    // Matching tolerante: "CONEXAO LOG TRANSPORTE" casa com "CONEXAO LOG TRANSPORTES E LOGISTICA"
+    if (r.transportadora && !transportadorasBatem(r.transportadora, row.transportadora)) return false;
     if (r.uf_origem && r.uf_origem !== row.uf_origem) return false;
     if (r.uf_destino && r.uf_destino !== row.uf_destino) return false;
     const dataRef = row.data_transporte;
