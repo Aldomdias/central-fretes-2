@@ -4446,7 +4446,26 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                     {localizadas > 0 && <div className="compact" style={{ color: '#166534' }}>✓ Chave da NF localizada automaticamente (base/tracking) em {localizadas} CT-e(s).</div>}
                     {pendentes.length > 0 && (
                       <>
-                        <strong>Chave da NF * — nao localizada no tracking em {pendentes.length} CT-e(s); informe (44 digitos):</strong>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
+                          <strong>Chave da NF * — nao localizada no tracking em {pendentes.length} CT-e(s); informe (44 digitos):</strong>
+                          <button
+                            className="btn-secondary audit-small-button"
+                            onClick={() => {
+                              const faltando = pendentes.map(({ it }) => it.chave_cte);
+                              setModalSuprimentos((p) => ({ ...p, buscandoNf: true }));
+                              buscarChavesNfeTracking(faltando).then((achadas) => {
+                                setModalSuprimentos((prev) => (prev && prev.destino === 'TRANSPORTE' ? {
+                                  ...prev,
+                                  buscandoNf: false,
+                                  itens: prev.itens.map((i) => {
+                                    const nfe = achadas.get(String(i.chave_cte || '').replace(/\D/g, ''));
+                                    return !i.chave_nfe_automatica && nfe ? { ...i, chave_nfe: nfe, chave_nfe_automatica: true } : i;
+                                  }),
+                                } : prev));
+                              });
+                            }}
+                          >Buscar no tracking</button>
+                        </div>
                         {pendentes.map(({ it, idx }) => {
                           const ok = String(it.chave_nfe || '').replace(/\D/g, '').length === 44;
                           return (
