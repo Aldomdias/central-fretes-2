@@ -16,6 +16,7 @@ import {
   listarAutorizacoes,
   transferirParaTransporte,
 } from '../services/transporteAutorizacoesService';
+import { FILTROS_HISTORICO_VAZIOS, filtrarHistorico, resumirHistorico } from '../utils/historicoAutorizacoes';
 
 const dinheiro = (valor) => Number(valor || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const dataHora = (valor) => (valor ? new Date(valor).toLocaleString('pt-BR') : '-');
@@ -51,7 +52,8 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
   const [destinoTransferencia, setDestinoTransferencia] = useState('');
   // Aviso de validacao ao lado do botao da linha (a mensagem geral fica la no topo, fora da vista).
   const [avisoLinha, setAvisoLinha] = useState({ id: '', texto: '' });
-  const [filtroFonte, setFiltroFonte] = useState('');
+  const [filtrosHist, setFiltrosHist] = useState(FILTROS_HISTORICO_VAZIOS);
+  const [limiteHist, setLimiteHist] = useState(100);
   const [filtroTransp, setFiltroTransp] = useState('');
   const [filtroChamado, setFiltroChamado] = useState('');
   const [filtroBusca, setFiltroBusca] = useState('');
@@ -107,6 +109,21 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
     });
   }, [pendentes, filtroTransp, filtroChamado, filtroBusca]);
   const decididas = useMemo(() => itens.filter((item) => item.status !== 'PENDENTE'), [itens]);
+  const historicoFiltrado = useMemo(() => filtrarHistorico(decididas, filtrosHist, fonteAutorizacao), [decididas, filtrosHist]);
+  const resumoHist = useMemo(() => resumirHistorico(historicoFiltrado), [historicoFiltrado]);
+  const transportadorasHist = useMemo(() => [...new Set(decididas.map((i) => i.transportadora).filter(Boolean))].sort(), [decididas]);
+  const filtrosHistAtivos = JSON.stringify(filtrosHist) !== JSON.stringify(FILTROS_HISTORICO_VAZIOS);
+  const mudarFiltroHist = (campo, valor) => { setFiltrosHist((f) => ({ ...f, [campo]: valor })); setLimiteHist(100); };
+  const exportarHistorico = () => {
+    const linhas = historicoFiltrado.map((i) => ({
+      'Decidido em': dataHora(i.decidido_em), Fonte: fonteAutorizacao(i), Status: i.status, Pedido: i.numero_pedido || '',
+      Transportadora: i.transportadora || '', 'Chave CT-e': i.chave_cte || '', 'Chave NF': i.chave_nfe || '',
+      'Valor autorizado': Number(i.valor_autorizado || 0), Observacao: i.observacao_gestor || '', Por: i.decidido_por || '',
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(linhas), 'Historico');
+    XLSX.writeFile(wb, `historico-autorizacoes-${canal.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
   const totalAutorizado = decididas.filter((item) => item.status === 'AUTORIZADA').reduce((acc, item) => acc + Number(item.valor_autorizado || 0), 0);
 
   const campo = (id, chave, padrao) => edicao[id]?.[chave] ?? padrao;
@@ -395,24 +412,51 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
 
       {aba === 'historico' && (
         <div className="table-card">
-          <div style={{ padding: '8px 0' }}>
-            <select value={filtroFonte} onChange={(e) => setFiltroFonte(e.target.value)}>
+          <div style={{ padding: '8px 0', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <input style={{ flex: '1 1 320px' }} value={filtrosHist.busca} onChange={(e) => mudarFiltroHist('busca', e.target.value)} placeholder="Buscar: chave CT-e/NF (ou final), pedido/DIST, NF, transportadora, justificativa, quem decidiu..." />
+            <select value={filtrosHist.status} onChange={(e) => mudarFiltroHist('status', e.target.value)}>
+              <option value="">Todos os status</option>
+              <option value="AUTORIZADA">Autorizadas</option>
+              <option value="RECUSADA">Recusadas</option>
+            </select>
+            <select value={filtrosHist.origemDecisao} onChange={(e) => mudarFiltroHist('origemDecisao', e.target.value)}>
+              <option value="">Via API e manual</option>
+              <option value="API">Decididas via API</option>
+              <option value="MANUAL">Decididas na Central</option>
+            </select>
+            <select value={filtrosHist.transportadora} onChange={(e) => mudarFiltroHist('transportadora', e.target.value)}>
+              <option value="">Todas as transportadoras</option>
+              {transportadorasHist.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <select value={filtrosHist.fonte} onChange={(e) => mudarFiltroHist('fonte', e.target.value)}>
               <option value="">Todas as fontes</option>
               <option value="IMPORTADO">Importado (planilha atacado)</option>
               <option value="LANCADO">Lancado pelo gestor</option>
               <option value="AUDITORIA">Fila da auditoria</option>
             </select>
+            <label style={{ fontSize: 12 }}>Decidido de <input type="date" value={filtrosHist.de} onChange={(e) => mudarFiltroHist('de', e.target.value)} /></label>
+            <label style={{ fontSize: 12 }}>até <input type="date" value={filtrosHist.ate} onChange={(e) => mudarFiltroHist('ate', e.target.value)} /></label>
+            <select value={filtrosHist.ordem} onChange={(e) => mudarFiltroHist('ordem', e.target.value)}>
+              <option value="recentes">Decisão mais recente primeiro</option>
+              <option value="antigas">Decisão mais antiga primeiro</option>
+            </select>
+            {filtrosHistAtivos && <button className="btn-secondary" onClick={() => { setFiltrosHist(FILTROS_HISTORICO_VAZIOS); setLimiteHist(100); }}>Limpar filtros</button>}
+            <button className="btn-secondary" disabled={!historicoFiltrado.length} onClick={exportarHistorico} title="Baixa em Excel o que esta filtrado na tela">Exportar Excel</button>
+          </div>
+          <div style={{ fontSize: 12, padding: '0 0 8px', color: '#475569' }}>
+            {resumoHist.total} de {decididas.length} registro(s) · {resumoHist.autorizadas} autorizada(s) · {resumoHist.recusadas} recusada(s) · autorizado nesta lista: <strong>{dinheiro(resumoHist.valorAutorizado)}</strong>
           </div>
           <div className="sim-analise-tabela-wrap">
           <table className="sim-analise-tabela">
-            <thead><tr><th>Decidido em</th><th>Fonte</th><th>Status</th><th>Pedido</th><th>Chave CT-e</th><th>Chave NF</th><th>NF / Série</th><th>Valor autorizado</th><th>Observacao</th><th>Por</th><th /></tr></thead>
+            <thead><tr><th>Decidido em</th><th>Fonte</th><th>Status</th><th>Pedido</th><th>Transportadora</th><th>Chave CT-e</th><th>Chave NF</th><th>NF / Série</th><th>Valor autorizado</th><th>Observacao</th><th>Por</th><th /></tr></thead>
             <tbody>
-              {decididas.filter((item) => !filtroFonte || fonteAutorizacao(item) === filtroFonte).map((item) => (
+              {historicoFiltrado.slice(0, limiteHist).map((item) => (
                 <tr key={item.id}>
                   <td>{dataHora(item.decidido_em)}</td>
                   <td>{{ IMPORTADO: 'Importado (planilha atacado)', GESTAO: 'Aprovacao de Gestao', LANCADO: 'Lancado pelo gestor', AUDITORIA: 'Fila da auditoria' }[fonteAutorizacao(item)]}</td>
                   <td>{item.status}</td>
                   <td>{item.numero_pedido || '-'}</td>
+                  <td>{item.transportadora || '-'}</td>
                   <td style={{ fontSize: 11 }}>{item.chave_cte || '-'}</td>
                   <td style={{ fontSize: 11 }}>{item.chave_nfe || '-'}</td>
                   <td><NfSerieDestaque chave={item.chave_nfe} /></td>
@@ -422,10 +466,17 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
                   <td>{ehGestao && item.status === 'AUTORIZADA' && <button className="btn-secondary" onClick={() => remover(item)}>Remover</button>}</td>
                 </tr>
               ))}
-              {!decididas.length && <tr><td colSpan={11}>Nada decidido ainda.</td></tr>}
+              {!decididas.length && <tr><td colSpan={12}>Nada decidido ainda.</td></tr>}
+              {!!decididas.length && !historicoFiltrado.length && <tr><td colSpan={12}>Nenhum registro com esses filtros.</td></tr>}
             </tbody>
           </table>
-        </div></div>
+          </div>
+          {historicoFiltrado.length > limiteHist && (
+            <div style={{ padding: '10px 0', textAlign: 'center' }}>
+              <button className="btn-secondary" onClick={() => setLimiteHist((n) => n + 100)}>Mostrar mais ({limiteHist} de {historicoFiltrado.length})</button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
