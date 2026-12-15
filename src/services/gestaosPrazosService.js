@@ -32,27 +32,25 @@ export function transportadorasBatem(nomeRegra, nomeTracking) {
   return t.includes(r) || r.includes(t);
 }
 
-// Origens da transportadora a partir do tracking (fonte autoritativa do CT-e real).
-// Usa busca parcial pelo nome para tolerar variações de grafia.
+// Origens da transportadora a partir das tabelas de negociação (mesma fonte de "Prazos Cadastrados").
+// Busca por correspondência parcial no campo transportadora dos itens para tolerar variações de grafia.
 export async function listarOrigensPorTransportadora(transportadora) {
   if (!transportadora) return [];
 
-  // Primeira palavra significativa como âncora de busca (ex: "CONEXAO LOG..." → "CONEXAO")
-  const palavras = transportadora.trim().split(/\s+/);
-  const ancora = palavras.find((p) => p.length >= 4) || palavras[0];
-
   const { data, error } = await db()
-    .from('tracking_rows')
+    .from('tabelas_negociacao_itens')
     .select('cidade_origem, uf_origem')
-    .ilike('transportadora', `%${ancora}%`)
+    .ilike('transportadora', `%${transportadora}%`)
     .not('cidade_origem', 'is', null)
     .not('uf_origem', 'is', null)
-    .limit(50000);
+    .order('cidade_origem')
+    .limit(100000);
   if (error) throw new Error(error.message);
 
   const seen = new Set();
   const result = [];
   for (const r of (data || [])) {
+    if (!r.uf_origem) continue;
     const key = `${r.cidade_origem}|||${r.uf_origem}`;
     if (!seen.has(key)) {
       seen.add(key);
