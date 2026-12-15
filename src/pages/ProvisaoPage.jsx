@@ -161,6 +161,18 @@ export function AnaliseCompetencia() {
     return [...mapa.values()].sort((a, b) => (b.doMesValor + b.outrosValor) - (a.doMesValor + a.outrosValor));
   }, [resultado, mes]);
 
+  // Por mês → quais canais compõem aquele mês
+  const linhasMesCanal = useMemo(() => {
+    if (!resultado) return [];
+    const arr = [];
+    resultado.ctesPorMes.forEach((g, comp) => {
+      g.canais.forEach((c, canal) => {
+        arr.push({ comp, canal, qtd: c.qtd, valor: c.valor });
+      });
+    });
+    return arr.sort((a, b) => b.comp.localeCompare(a.comp) || a.canal.localeCompare(b.canal));
+  }, [resultado]);
+
   // Detalhe por sub-canal (canal_original) dentro de cada canal
   const resumoSubCanal = useMemo(() => {
     if (!resultado) return [];
@@ -239,6 +251,7 @@ export function AnaliseCompetencia() {
       naoLocalizadosValor: resultado.naoLocalizados.reduce((a, p) => a + Number(p.montante || 0), 0),
       linhasMes: linhasMes.map((l) => ({ ...l })),
       resumoCanal: resumoCanal.map((r) => ({ ...r })),
+      linhasMesCanal: linhasMesCanal.map((l) => ({ ...l })),
       resumoSubCanal: resumoSubCanal.map((r) => ({ ...r })),
       linhasTranspTodas: linhasTranspTodas.map((t) => ({ ...t })),
     };
@@ -271,6 +284,7 @@ export function AnaliseCompetencia() {
   const exibirNaoLocValor = src ? src.naoLocalizadosValor : (resultado?.naoLocalizados?.reduce((a, p) => a + Number(p.montante || 0), 0) || 0);
   const exibirLinhasMes = src ? src.linhasMes : linhasMes;
   const exibirResumoCanal = src ? src.resumoCanal : resumoCanal;
+  const exibirLinhasMesCanal = src ? (src.linhasMesCanal || []) : linhasMesCanal;
   const exibirResumoSubCanal = src ? (src.resumoSubCanal || []) : resumoSubCanal;
   const exibirLinhasTransp = src
     ? src.linhasTranspTodas.filter((t) => t.outrosMeses > 0).sort((a, b) => b.valorOutros - a.valorOutros)
@@ -291,6 +305,14 @@ export function AnaliseCompetencia() {
     if (exibirNaoLocCount) {
       linhasMesXls.push(['(não localizado)', exibirNaoLocCount, ajve(exibirNaoLocValor), Number(pct(ajve(exibirNaoLocValor), totV)), 'Sem CT-e na base']);
     }
+    const linhasMesCanalXls = exibirLinhasMesCanal.map((l) => {
+      const totalDoComp = exibirLinhasMesCanal.filter((x) => x.comp === l.comp).reduce((a, x) => a + x.valor, 0);
+      return [
+        `${l.comp.slice(5, 7)}/${l.comp.slice(0, 4)}`, l.canal, l.qtd, ajve(l.valor),
+        Number(totalDoComp ? ((l.valor / totalDoComp) * 100).toFixed(1) : 0),
+        l.comp === exibirMes ? 'Do mês' : 'Fora da competência',
+      ];
+    });
     const linhasCanalXls = exibirResumoCanal.map((r) => [
       r.canal,
       r.doMesQtd, ajve(r.doMesValor),
@@ -346,6 +368,18 @@ export function AnaliseCompetencia() {
             ],
           },
         ],
+      },
+      {
+        nome: 'Por mês e canal',
+        colunas: [
+          { titulo: 'Mês de emissão', largura: 18 },
+          { titulo: 'Canal', largura: 20 },
+          { titulo: 'Qtd CT-es', tipo: 'inteiro', largura: 12 },
+          { titulo: `Valor${sufixoExibir}`, tipo: 'moeda', largura: 22 },
+          { titulo: '% do mês', tipo: 'percentual', largura: 12 },
+          { titulo: 'Situação', largura: 24 },
+        ],
+        linhas: linhasMesCanalXls,
       },
       {
         nome: 'Por canal',
@@ -728,8 +762,52 @@ ${linhasTranspHtml ? `<h2>Transportadoras com CT-es fora da competência (top 30
                     Total lançado em {fmtMes(exibirMes)} por canal de venda — separando CT-es da competência do mês e os de meses anteriores.
                   </p>
 
+                  {/* Mês → canais: para cada mês ver quanto é de cada canal */}
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#475569', marginBottom: '0.4rem' }}>Por mês e canal</div>
+                  <div className="sim-analise-tabela-wrap">
+                    <table className="sim-analise-tabela">
+                      <thead>
+                        <tr>
+                          <th>Mês de emissão</th>
+                          <th>Canal</th>
+                          <th>Qtd CT-es</th>
+                          <th>Valor lançado</th>
+                          <th>% do mês</th>
+                          <th>Situação</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {exibirLinhasMesCanal.map((l, i) => {
+                          const ehDoMes = l.comp === exibirMes;
+                          const anteriorComp = i > 0 ? exibirLinhasMesCanal[i - 1].comp : null;
+                          const totalDoComp = exibirLinhasMesCanal
+                            .filter((x) => x.comp === l.comp)
+                            .reduce((a, x) => a + x.valor, 0);
+                          const pct = totalDoComp ? ((l.valor / totalDoComp) * 100).toFixed(1) : '0';
+                          return (
+                            <tr key={`${l.comp}|${l.canal}`} style={ehDoMes ? { background: 'rgba(21,128,61,0.06)' } : { background: 'rgba(192,57,43,0.04)' }}>
+                              <td style={{ fontWeight: l.comp !== anteriorComp ? 700 : 400, color: l.comp !== anteriorComp ? '#1e3a8a' : '#94a3b8', fontSize: l.comp !== anteriorComp ? undefined : 11 }}>
+                                {l.comp !== anteriorComp ? fmtMes(l.comp) : '↳'}
+                              </td>
+                              <td>{l.canal}</td>
+                              <td>{l.qtd.toLocaleString('pt-BR')}</td>
+                              <td>{fmtMoeda(ajve(l.valor))}</td>
+                              <td>{pct}%</td>
+                              <td style={{ color: ehDoMes ? '#15803d' : '#c0392b', fontWeight: 600 }}>
+                                {ehDoMes ? '✓ Do mês' : '⚠ Fora da comp.'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {!exibirLinhasMesCanal.length && (
+                          <tr><td colSpan="6">Nenhum dado disponível.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
                   {/* Nível 1: canal agrupado (B2C, ATACADO, LOTACAO…) */}
-                  <div style={{ fontSize: 13, fontWeight: 600, color: '#475569', marginBottom: '0.4rem' }}>Resumo por canal</div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#475569', marginTop: '1rem', marginBottom: '0.4rem' }}>Resumo por canal</div>
                   <div className="sim-analise-tabela-wrap">
                     <table className="sim-analise-tabela">
                       <thead>
