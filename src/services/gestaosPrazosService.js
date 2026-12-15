@@ -32,19 +32,19 @@ export function transportadorasBatem(nomeRegra, nomeTracking) {
   return t.includes(r) || r.includes(t);
 }
 
-// Origens da transportadora a partir das tabelas de negociação (CDs oficiais onde a transp. opera).
-// tracking_rows.cidade_origem = onde o REMETENTE está, não onde a transportadora tem CD.
+// Origens da transportadora direto da view de prazos (mesma fonte que a Auditoria usa).
+// A view mvw_avaliacao_prazos_cobertura já faz o join de rotas + tabelas_negociacao_itens.
 export async function listarOrigensPorTransportadora(transportadora) {
   if (!transportadora) return [];
 
   const { data, error } = await db()
-    .from('tabelas_negociacao_itens')
+    .from('mvw_avaliacao_prazos_cobertura')
     .select('cidade_origem, uf_origem')
     .ilike('transportadora', `%${transportadora}%`)
     .not('cidade_origem', 'is', null)
     .not('uf_origem', 'is', null)
     .neq('uf_origem', '')
-    .order('cidade_origem')
+    .gt('prazo', 0)
     .limit(100000);
   if (error) throw new Error(error.message);
 
@@ -207,9 +207,29 @@ function addDias(dataStr, dias) {
   return d.toISOString().slice(0, 10);
 }
 
+// Busca prazos da view para o matching (mesma fonte da Auditoria).
+// Retorna map: "UF_ORIGEM|UF_DESTINO" → prazo mínimo
+async function carregarPrazosView(transportadora) {
+  const { data, error } = await db()
+    .from('mvw_avaliacao_prazos_cobertura')
+    .select('transportadora, uf_origem, uf_destino, prazo')
+    .ilike('transportadora', `%${transportadora}%`)
+    .not('uf_origem', 'is', null)
+    .not('uf_destino', 'is', null)
+    .gt('prazo', 0)
+    .limit(50000);
+  if (error) return {};
+  const mapa = {};
+  for (const r of (data || [])) {
+    const chave = `${r.uf_origem}|${r.uf_destino}`;
+    if (!mapa[chave] || r.prazo < mapa[chave]) mapa[chave] = r.prazo;
+  }
+  return mapa;
+}
+
 export async function simularDesempenho({ diasHistorico = 90, transportadora = '', ufOrigem = '' } = {}) {
   const dataLimite = new Date(Date.now() - diasHistorico * 86400000).toISOString().slice(0, 10);
-  const [regras, { data: rows, error }] = await Promise.all([
+  const [regras, { data: rows, error }, prazosView] = await Promise.all([
     listarRegras(),
     (() => {
       let q = db()
@@ -222,6 +242,7 @@ export async function simularDesempenho({ diasHistorico = 90, transportadora = '
       if (ufOrigem) q = q.eq('uf_origem', ufOrigem);
       return q.limit(10000);
     })(),
+    transportadora ? carregarPrazosView(transportadora) : Promise.resolve({}),
   ]);
 
   if (error) throw new Error(error.message);
@@ -229,10 +250,14 @@ export async function simularDesempenho({ diasHistorico = 90, transportadora = '
   const hoje = new Date().toISOString().slice(0, 10);
   const linhas = (rows || []).map((row) => {
     const regra = encontrarRegra(regras, row);
-    if (!regra) return { ...row, status_proprio: 'SEM_REGRA', data_esperada_propria: null, desvio_proprio: null };
 
-    const totalDias = regra.prazo_base_dias + regra.dias_adicionais;
-    const dataEsperada = addDias(row.data_transporte, totalDias);
+    // Fallback: prazo da view (mesma fonte da Auditoria) quando não há regra própria
+    const prazoView = !regra ? (prazosView[`${row.uf_origem}|${row.uf_destino}`] || null) : null;
+    const prazoTotal = regra ? (regra.prazo_base_dias + regra.dias_adicionais) : prazoView;
+
+    if (!prazoTotal) return { ...row, status_proprio: 'SEM_REGRA', data_esperada_propria: null, desvio_proprio: null, fonte_prazo: null };
+
+    const dataEsperada = addDias(row.data_transporte, prazoTotal);
 
     let status_proprio;
     let desvio_proprio = null;
@@ -250,10 +275,11 @@ export async function simularDesempenho({ diasHistorico = 90, transportadora = '
 
     return {
       ...row,
-      regra_id: regra.id,
-      nome_cd: regra.nome_cd,
-      prazo_base_dias: regra.prazo_base_dias,
-      dias_adicionais: regra.dias_adicionais,
+      regra_id: regra?.id || null,
+      nome_cd: regra?.nome_cd || null,
+      prazo_base_dias: prazoTotal,
+      dias_adicionais: regra ? regra.dias_adicionais : 0,
+      fonte_prazo: regra ? 'REGRA_PROPRIA' : 'TABELA_NEGOCIADA',
       data_esperada_propria: dataEsperada,
       status_proprio,
       desvio_proprio,
