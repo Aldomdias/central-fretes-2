@@ -32,71 +32,29 @@ export function transportadorasBatem(nomeRegra, nomeTracking) {
   return t.includes(r) || r.includes(t);
 }
 
-// Origens da transportadora: combina tracking (CT-es reais) + tabelas de negociação.
-// Tracking mostra de onde a transportadora efetivamente coletou; tabelas mostram CDs oficiais.
-// UFs ausentes no tracking são preenchidas consultando destinos no sistema.
+// Origens da transportadora a partir das tabelas de negociação (CDs oficiais onde a transp. opera).
+// tracking_rows.cidade_origem = onde o REMETENTE está, não onde a transportadora tem CD.
 export async function listarOrigensPorTransportadora(transportadora) {
   if (!transportadora) return [];
 
-  const ancora = transportadora.trim().split(/\s+/).find((w) => w.length >= 4) || transportadora.split(' ')[0];
+  const { data, error } = await db()
+    .from('tabelas_negociacao_itens')
+    .select('cidade_origem, uf_origem')
+    .ilike('transportadora', `%${transportadora}%`)
+    .not('cidade_origem', 'is', null)
+    .not('uf_origem', 'is', null)
+    .neq('uf_origem', '')
+    .order('cidade_origem')
+    .limit(100000);
+  if (error) throw new Error(error.message);
 
-  // Tracking + tabelas em paralelo
-  const [{ data: trackData, error: e1 }, { data: tabData, error: e2 }] = await Promise.all([
-    db()
-      .from('tracking_rows')
-      .select('cidade_origem, uf_origem')
-      .ilike('transportadora', `%${ancora}%`)
-      .not('cidade_origem', 'is', null)
-      .limit(50000),
-    db()
-      .from('tabelas_negociacao_itens')
-      .select('cidade_origem, uf_origem')
-      .ilike('transportadora', `%${transportadora}%`)
-      .not('cidade_origem', 'is', null)
-      .order('cidade_origem')
-      .limit(100000),
-  ]);
-  if (e1) throw new Error(e1.message);
-  if (e2) throw new Error(e2.message);
-
-  // Mapa cidade→UF das tabelas (fonte confiável)
-  const ufMap = new Map();
-  for (const r of (tabData || [])) {
-    if (r.uf_origem) ufMap.set(r.cidade_origem.toUpperCase(), r.uf_origem);
-  }
-
-  // Cidades do tracking sem UF que ainda não estão no mapa → busca nos destinos
-  const semUF = [...new Set(
-    (trackData || []).filter((r) => !r.uf_origem && r.cidade_origem).map((r) => r.cidade_origem.toUpperCase()),
-  )].filter((c) => !ufMap.has(c));
-
-  if (semUF.length > 0) {
-    const { data: destData } = await db()
-      .from('tabelas_negociacao_itens')
-      .select('cidade_destino, uf_destino')
-      .or(semUF.map((c) => `cidade_destino.ilike.${c}`).join(','))
-      .not('uf_destino', 'is', null)
-      .neq('uf_destino', '')
-      .limit(1000);
-    for (const r of (destData || [])) {
-      if (r.cidade_destino && r.uf_destino) {
-        ufMap.set(r.cidade_destino.toUpperCase(), r.uf_destino);
-      }
-    }
-  }
-
-  // Merge: tracking + tabelas, deduplica por cidade+UF
   const seen = new Set();
   const result = [];
-  for (const r of [...(trackData || []), ...(tabData || [])]) {
-    const cidade = r.cidade_origem;
-    if (!cidade) continue;
-    const uf = r.uf_origem || ufMap.get(cidade.toUpperCase()) || '';
-    if (!uf) continue;
-    const key = `${cidade.toUpperCase()}|||${uf}`;
+  for (const r of (data || [])) {
+    const key = `${r.cidade_origem.toUpperCase()}|||${r.uf_origem}`;
     if (!seen.has(key)) {
       seen.add(key);
-      result.push({ cidade, uf, label: `${cidade} (${uf})` });
+      result.push({ cidade: r.cidade_origem, uf: r.uf_origem, label: `${r.cidade_origem} (${r.uf_origem})` });
     }
   }
   return result.sort((a, b) => a.label.localeCompare(b.label));
