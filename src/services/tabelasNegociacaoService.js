@@ -36,6 +36,7 @@ import {
   podePublicarOficial,
 } from '../utils/tabelasNegociacaoGestao';
 import { atualizarSolicitacaoCentralNegociacao, concluirSolicitacaoCentral } from './centralSolicitacoesService';
+import { vincularAnexosNegociacaoOficial } from './tabelasFisicasService';
 import { cnpjPreenchidoValido, normalizarCnpj, obterRaizCnpj } from '../utils/cnpj';
 import { montarResumoInicialRevisao } from '../utils/tabelasNegociacaoRevisao';
 
@@ -3613,6 +3614,19 @@ export async function publicarNegociacaoNaBaseOficial(id, dados = {}) {
     nova_tabela_aprovada_snapshot: promocaoOficial,
     resumo_simulacao: resumoFinal,
   }, { respostaLeve: true });
+
+  // Vínculo automático: arquivos originais da IA vão para tabelas físicas da transportadora.
+  try {
+    const transpOficial = await localizarTransportadoraOficialDb(tabela.transportadora, cnpj);
+    const transpId = transpOficial?.id;
+    if (transpId) {
+      await vincularAnexosNegociacaoOficial(transpId, tabela.transportadora, id, {
+        enviadoPor: texto(dados.usuario?.nome || dados.usuario_aprovacao) || '',
+        origem: tabela.origem || '',
+        dataDocumento: dados.data_inicio_vigencia || tabela.data_inicio_vigencia || '',
+      });
+    }
+  } catch (_) { /* silencioso — não bloqueia publicação */ }
 
   if (texto(tabela.numero_amd || publicada.numero_amd)) {
     try {

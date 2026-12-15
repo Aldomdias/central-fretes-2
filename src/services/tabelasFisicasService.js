@@ -77,7 +77,7 @@ export async function enviarTabelaFisica(transportadoraId, transportadoraNome, a
 
 export async function removerTabelaFisica(id, caminhoStorage) {
   const client = cliente();
-  if (caminhoStorage) {
+  if (caminhoStorage && !caminhoStorage.startsWith('https://')) {
     await client.storage.from(BUCKET).remove([caminhoStorage]);
   }
   const { error } = await client.from(TABELA).delete().eq('id', id);
@@ -85,8 +85,50 @@ export async function removerTabelaFisica(id, caminhoStorage) {
 }
 
 export function urlTabelaFisica(caminhoStorage) {
+  if (caminhoStorage?.startsWith('https://')) return caminhoStorage;
   const { data } = getSupabaseClient().storage.from(BUCKET).getPublicUrl(caminhoStorage);
   return data?.publicUrl || '';
+}
+
+// Vínculo automático: quando uma negociação é publicada na base oficial,
+// registra aqui os arquivos originais que o usuário enviou à IA.
+export async function vincularAnexosNegociacaoOficial(transportadoraId, transportadoraNome, negociacaoId, opcoes = {}) {
+  if (!transportadoraId || !negociacaoId) return [];
+  const client = cliente();
+  const { data: perguntas, error } = await client
+    .from('ia_perguntas')
+    .select('id, numero, mensagens')
+    .filter('origem->>negociacao_id', 'eq', negociacaoId);
+  if (error || !perguntas?.length) return [];
+
+  const vinculados = [];
+  for (const pergunta of perguntas) {
+    const mensagens = Array.isArray(pergunta.mensagens) ? pergunta.mensagens : [];
+    const userAnexos = mensagens
+      .filter((m) => m.autor === 'usuario')
+      .flatMap((m) => (Array.isArray(m.anexos) ? m.anexos : []));
+    for (const anexo of userAnexos) {
+      if (!anexo.url || !anexo.nome) continue;
+      try {
+        const registro = {
+          transportadora_id: String(transportadoraId),
+          transportadora_nome: transportadoraNome,
+          nome_arquivo: anexo.nome,
+          caminho_storage: anexo.url,
+          tamanho_bytes: anexo.tamanho || null,
+          tipo_mime: null,
+          observacao: `Publicado na base oficial — pedido #${pergunta.numero}`,
+          enviado_por: opcoes.enviadoPor || null,
+          origem: opcoes.origem || null,
+          data_documento: opcoes.dataDocumento || null,
+        };
+        // eslint-disable-next-line no-await-in-loop
+        const { data } = await client.from(TABELA).insert(registro).select().single();
+        if (data) vinculados.push(data);
+      } catch (_) { /* silencioso — não bloqueia publicação */ }
+    }
+  }
+  return vinculados;
 }
 
 export function formatarTamanho(bytes) {
