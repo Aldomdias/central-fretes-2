@@ -7,41 +7,40 @@ function db() {
 
 // ─── Opções para formulários ─────────────────────────────────────────────────
 
+// Busca da tabela pai (uma linha por negociação, não por rota) → retorna todas as transportadoras
 export async function listarTransportadorasDisponiveis() {
   const { data, error } = await db()
-    .from('tabelas_negociacao_itens')
+    .from('tabelas_negociacao')
     .select('transportadora')
     .not('transportadora', 'is', null)
     .order('transportadora')
-    .limit(5000);
+    .limit(1000);
   if (error) throw new Error(error.message);
   return [...new Set((data || []).map((r) => r.transportadora))].filter(Boolean).sort((a, b) => a.localeCompare(b));
 }
 
-export async function listarOrigensDistribuicao() {
-  // Busca origens com volume significativo (CDs reais, não origens avulsas)
+// Origens disponíveis para uma transportadora específica (da tabela de itens)
+export async function listarOrigensPorTransportadora(transportadora) {
+  if (!transportadora) return [];
   const { data, error } = await db()
-    .from('tracking_rows')
+    .from('tabelas_negociacao_itens')
     .select('cidade_origem, uf_origem')
+    .ilike('transportadora', transportadora)
     .not('cidade_origem', 'is', null)
     .not('uf_origem', 'is', null)
     .limit(50000);
   if (error) throw new Error(error.message);
 
-  const contagem = new Map();
+  const seen = new Set();
+  const result = [];
   for (const r of (data || [])) {
-    const chave = `${r.cidade_origem}|||${r.uf_origem}`;
-    contagem.set(chave, (contagem.get(chave) || 0) + 1);
+    const key = `${r.cidade_origem}|||${r.uf_origem}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push({ cidade: r.cidade_origem, uf: r.uf_origem, label: `${r.cidade_origem} (${r.uf_origem})` });
+    }
   }
-
-  // Retorna apenas origens com pelo menos 10 CT-es (CDs reais)
-  return [...contagem.entries()]
-    .filter(([, qtd]) => qtd >= 10)
-    .map(([chave]) => {
-      const [cidade, uf] = chave.split('|||');
-      return { cidade, uf, label: `${cidade} (${uf})` };
-    })
-    .sort((a, b) => a.label.localeCompare(b.label));
+  return result.sort((a, b) => a.label.localeCompare(b.label));
 }
 
 // ─── Regras internas ────────────────────────────────────────────────────────

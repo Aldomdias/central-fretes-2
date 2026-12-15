@@ -5,7 +5,7 @@ import {
   simularDesempenho,
   listarSolicitacoes, carregarSolicitacao, criarSolicitacao,
   atualizarStatusSolicitacao, gerarArquivoVerum, listarHistorico,
-  listarTransportadorasDisponiveis, listarOrigensDistribuicao,
+  listarTransportadorasDisponiveis, listarOrigensPorTransportadora,
 } from '../services/gestaosPrazosService';
 
 const UFS_BRASIL = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
@@ -38,21 +38,38 @@ function Badge({ tipo, valor }) {
 
 const REGRA_VAZIA = { transportadora: '', nome_cd: '', uf_origem: '', uf_destino: '', prazo_base_dias: 1, dias_expedicao: 1, acrescimo_apos_almoco: false, dias_adicionais: 0, vigencia_inicio: '', vigencia_fim: '', descricao: '', ativo: true };
 
-function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transportadoras = [], origens = [] }) {
+function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transportadoras = [] }) {
   const [form, setForm] = useState(regra);
+  const [origensForm, setOrigensForm] = useState([]);
+  const [carregandoOrigens, setCarregandoOrigens] = useState(false);
+
   const set = (campo, valor) => setForm((f) => ({ ...f, [campo]: valor }));
 
-  function selecionarOrigem(label) {
-    // label = "CIDADE (UF)" → extrai cidade e UF
-    const origem = origens.find((o) => o.label === label);
-    if (origem) {
-      setForm((f) => ({ ...f, nome_cd: origem.cidade, uf_origem: origem.uf }));
-    } else {
-      setForm((f) => ({ ...f, nome_cd: '', uf_origem: '' }));
-    }
+  async function mudarTransportadora(transp) {
+    setForm((f) => ({ ...f, transportadora: transp, nome_cd: '', uf_origem: '' }));
+    setOrigensForm([]);
+    if (!transp) return;
+    setCarregandoOrigens(true);
+    try {
+      const orig = await listarOrigensPorTransportadora(transp);
+      setOrigensForm(orig);
+    } catch { /* silencioso */ }
+    finally { setCarregandoOrigens(false); }
   }
 
-  const origemSelecionada = origens.find((o) => o.cidade === form.nome_cd && o.uf === form.uf_origem);
+  // Ao editar uma regra existente, pré-carrega as origens da transportadora
+  useEffect(() => {
+    if (regra.transportadora) mudarTransportadora(regra.transportadora);
+  }, []);
+
+  function selecionarOrigem(label) {
+    const origem = origensForm.find((o) => o.label === label);
+    if (origem) setForm((f) => ({ ...f, nome_cd: origem.cidade, uf_origem: origem.uf }));
+    else setForm((f) => ({ ...f, nome_cd: '', uf_origem: '' }));
+  }
+
+  const origemSelecionada = origensForm.find((o) => o.cidade === form.nome_cd && o.uf === form.uf_origem);
+  const labelOrigem = origemSelecionada?.label || (form.nome_cd && form.uf_origem ? `${form.nome_cd} (${form.uf_origem})` : '');
 
   return (
     <div className="panel-card" style={{ marginBottom: 16 }}>
@@ -61,17 +78,19 @@ function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transp
 
         <label className="field">
           <span>Transportadora *</span>
-          <select value={form.transportadora} onChange={(e) => set('transportadora', e.target.value)} disabled={!transportadoras.length}>
+          <select value={form.transportadora} onChange={(e) => mudarTransportadora(e.target.value)} disabled={!transportadoras.length}>
             <option value="">{transportadoras.length ? 'Selecione...' : 'Carregando...'}</option>
             {transportadoras.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         </label>
 
         <label className="field">
-          <span>CD de origem *</span>
-          <select value={origemSelecionada?.label || ''} onChange={(e) => selecionarOrigem(e.target.value)} disabled={!origens.length}>
-            <option value="">{origens.length ? 'Selecione o CD...' : 'Carregando...'}</option>
-            {origens.map((o) => <option key={o.label} value={o.label}>{o.label}</option>)}
+          <span>Origem *</span>
+          <select value={labelOrigem} onChange={(e) => selecionarOrigem(e.target.value)} disabled={!form.transportadora || carregandoOrigens}>
+            <option value="">
+              {!form.transportadora ? 'Selecione a transportadora primeiro' : carregandoOrigens ? 'Carregando origens...' : origensForm.length ? 'Selecione a origem...' : 'Nenhuma origem encontrada'}
+            </option>
+            {origensForm.map((o) => <option key={o.label} value={o.label}>{o.label}</option>)}
           </select>
         </label>
 
@@ -225,7 +244,6 @@ export default function GestaosPrazosPage() {
   const [salvandoRegra, setSalvandoRegra] = useState(false);
   const [erroRegras, setErroRegras] = useState('');
   const [transportadorasOpcoes, setTransportadorasOpcoes] = useState([]);
-  const [origensOpcoes, setOrigensOpcoes] = useState([]);
   const [carregandoOpcoes, setCarregandoOpcoes] = useState(false);
 
   async function carregarRegras() {
@@ -237,13 +255,8 @@ export default function GestaosPrazosPage() {
     if (carregandoOpcoes || transportadorasOpcoes.length) return;
     setCarregandoOpcoes(true);
     try {
-      const [transp, orig] = await Promise.all([
-        listarTransportadorasDisponiveis(),
-        listarOrigensDistribuicao(),
-      ]);
-      setTransportadorasOpcoes(transp);
-      setOrigensOpcoes(orig);
-    } catch (e) { setErroRegras(`Erro ao carregar opções: ${e.message}`); }
+      setTransportadorasOpcoes(await listarTransportadorasDisponiveis());
+    } catch (e) { setErroRegras(`Erro ao carregar transportadoras: ${e.message}`); }
     finally { setCarregandoOpcoes(false); }
   }
 
@@ -593,7 +606,7 @@ export default function GestaosPrazosPage() {
 
           {erroRegras && <div className="sim-alert error">{erroRegras}</div>}
 
-          {novaRegra && <FormRegra onSalvar={salvarRegraHandler} onCancelar={() => setNovaRegra(false)} salvando={salvandoRegra} transportadoras={transportadorasOpcoes} origens={origensOpcoes} />}
+          {novaRegra && <FormRegra onSalvar={salvarRegraHandler} onCancelar={() => setNovaRegra(false)} salvando={salvandoRegra} transportadoras={transportadorasOpcoes} />}
 
           <section className="table-card">
             <div className="tracking-prazos-table-wrap">
@@ -603,7 +616,7 @@ export default function GestaosPrazosPage() {
                   {regras.map((r) => (
                     <tr key={r.id}>
                       {editandoRegra === r.id ? (
-                        <td colSpan={11}><FormRegra regra={r} onSalvar={salvarRegraHandler} onCancelar={() => setEditandoRegra(null)} salvando={salvandoRegra} transportadoras={transportadorasOpcoes} origens={origensOpcoes} /></td>
+                        <td colSpan={11}><FormRegra regra={r} onSalvar={salvarRegraHandler} onCancelar={() => setEditandoRegra(null)} salvando={salvandoRegra} transportadoras={transportadorasOpcoes} /></td>
                       ) : (
                         <>
                           <td><strong>{r.transportadora}</strong></td>
