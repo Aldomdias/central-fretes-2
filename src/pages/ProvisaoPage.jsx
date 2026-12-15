@@ -806,6 +806,50 @@ ${linhasTranspHtml ? `<h2>Transportadoras com CT-es fora da competência (top 30
                     </table>
                   </div>
 
+                  {/* Canal → meses: B2C total, e dentro do B2C quais meses */}
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#475569', marginTop: '1rem', marginBottom: '0.4rem' }}>Por canal e mês</div>
+                  <div className="sim-analise-tabela-wrap">
+                    <table className="sim-analise-tabela">
+                      <thead>
+                        <tr>
+                          <th>Canal</th>
+                          <th>Mês de emissão</th>
+                          <th>Qtd CT-es</th>
+                          <th>Valor lançado</th>
+                          <th>% do canal</th>
+                          <th>Situação</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[...exibirLinhasMesCanal]
+                          .sort((a, b) => a.canal.localeCompare(b.canal) || b.comp.localeCompare(a.comp))
+                          .map((l, i, arr) => {
+                            const ehDoMes = l.comp === exibirMes;
+                            const anteriorCanal = i > 0 ? arr[i - 1].canal : null;
+                            const totalDoCanal = arr.filter((x) => x.canal === l.canal).reduce((a, x) => a + x.valor, 0);
+                            const pct = totalDoCanal ? ((l.valor / totalDoCanal) * 100).toFixed(1) : '0';
+                            return (
+                              <tr key={`${l.canal}|${l.comp}`} style={ehDoMes ? { background: 'rgba(21,128,61,0.06)' } : { background: 'rgba(192,57,43,0.04)' }}>
+                                <td style={{ fontWeight: l.canal !== anteriorCanal ? 700 : 400, color: l.canal !== anteriorCanal ? '#1e3a8a' : '#94a3b8', fontSize: l.canal !== anteriorCanal ? undefined : 11 }}>
+                                  {l.canal !== anteriorCanal ? l.canal : '↳'}
+                                </td>
+                                <td>{fmtMes(l.comp)}</td>
+                                <td>{l.qtd.toLocaleString('pt-BR')}</td>
+                                <td>{fmtMoeda(ajve(l.valor))}</td>
+                                <td>{pct}%</td>
+                                <td style={{ color: ehDoMes ? '#15803d' : '#c0392b', fontWeight: 600 }}>
+                                  {ehDoMes ? '✓ Do mês' : '⚠ Fora da comp.'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        {!exibirLinhasMesCanal.length && (
+                          <tr><td colSpan="6">Nenhum dado disponível.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
                   {/* Nível 1: canal agrupado (B2C, ATACADO, LOTACAO…) */}
                   <div style={{ fontSize: 13, fontWeight: 600, color: '#475569', marginTop: '1rem', marginBottom: '0.4rem' }}>Resumo por canal</div>
                   <div className="sim-analise-tabela-wrap">
