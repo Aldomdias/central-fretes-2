@@ -19,17 +19,31 @@ export async function listarTransportadorasDisponiveis() {
   return [...new Set((data || []).map((r) => r.transportadora))].filter(Boolean).sort((a, b) => a.localeCompare(b));
 }
 
-// Origens disponíveis para uma transportadora específica (da tabela de itens)
+// Origens disponíveis para uma transportadora específica.
+// Filtra pelo tabela_negociacao_id (FK do pai) para garantir consistência
+// independente do campo transportadora nos itens.
 export async function listarOrigensPorTransportadora(transportadora) {
   if (!transportadora) return [];
-  const { data, error } = await db()
+
+  // 1. Busca os IDs das tabelas desta transportadora
+  const { data: tabelas, error: e1 } = await db()
+    .from('tabelas_negociacao')
+    .select('id')
+    .ilike('transportadora', transportadora);
+  if (e1) throw new Error(e1.message);
+  if (!tabelas?.length) return [];
+
+  const ids = tabelas.map((t) => t.id);
+
+  // 2. Busca origens distintas nos itens dessas tabelas
+  const { data, error: e2 } = await db()
     .from('tabelas_negociacao_itens')
     .select('cidade_origem, uf_origem')
-    .ilike('transportadora', transportadora)
+    .in('tabela_negociacao_id', ids)
     .not('cidade_origem', 'is', null)
     .not('uf_origem', 'is', null)
-    .limit(50000);
-  if (error) throw new Error(error.message);
+    .limit(100000);
+  if (e2) throw new Error(e2.message);
 
   const seen = new Set();
   const result = [];
