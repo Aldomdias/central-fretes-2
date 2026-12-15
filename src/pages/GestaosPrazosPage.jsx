@@ -78,10 +78,18 @@ function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transp
 
         <label className="field">
           <span>Transportadora *</span>
-          <select value={form.transportadora} onChange={(e) => mudarTransportadora(e.target.value)} disabled={!transportadoras.length}>
-            <option value="">{transportadoras.length ? 'Selecione...' : 'Carregando...'}</option>
-            {transportadoras.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
+          <input
+            list="transp-datalist"
+            value={form.transportadora}
+            onChange={(e) => mudarTransportadora(e.target.value)}
+            onBlur={(e) => { if (transportadoras.length && !transportadoras.includes(e.target.value)) mudarTransportadora(''); }}
+            placeholder={transportadoras.length ? 'Digite para buscar...' : 'Carregando...'}
+            disabled={!transportadoras.length}
+            autoComplete="off"
+          />
+          <datalist id="transp-datalist">
+            {transportadoras.map((t) => <option key={t} value={t} />)}
+          </datalist>
         </label>
 
         <label className="field">
