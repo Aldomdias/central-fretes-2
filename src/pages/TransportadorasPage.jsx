@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { opcoesTaxasVerum, VERUM_VERSAO_SEM_TAXA_PADRAO, excessoVerum } from '../utils/verumTaxas';
+import { opcoesTaxasVerum, VERUM_VERSAO_SEM_TAXA_PADRAO, excessoVerum, resolverGrupoVerum } from '../utils/verumTaxas';
 import { analisarCoberturaOrigem, baixarModelo, buildImportPayload, exportarInconsistenciasExcel, exportarSecao, gerarArquivosVerum, parseFileToRows } from '../utils/importacao';
 import AmdProcessingOverlay from '../components/AmdProcessingOverlay';
 import ModalChamadoAmdTabela from '../components/ModalChamadoAmdTabela';
@@ -2940,7 +2940,7 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
                   <option value="ATACADO+B2C">ATACADO + B2C</option>
                 </select>
                 <button className="btn-link inline-btn" onClick={() => setInconsistenciasOpen(origem.id)}>Ver inconsistências</button>
-                <button className="btn-link inline-btn" onClick={() => gerarArquivosVerum(transportadora, origem)}>Gerar Verum</button>
+                <button className="btn-link inline-btn" onClick={() => gerarVerumOrigemComResolucao(transportadora, origem)}>Gerar Verum</button>
                 <button
                   className="btn-link inline-btn"
                   title="Abrir chamado de ajuste de tabela para esta origem"
@@ -3585,6 +3585,26 @@ function formatarDataVigencia(iso) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
 }
 
+// Resolve qual grupo usar e gera Verum: se tiver vigência ativa usa o mais recente;
+// se ambíguo (vários grupos sem vigência) pergunta ao usuário via prompt simples.
+function gerarVerumOrigemComResolucao(transportadora, origem) {
+  const { grupo, ambiguo, opcoes } = resolverGrupoVerum(origem);
+  if (!ambiguo) {
+    gerarArquivosVerum(transportadora, origem, grupo);
+    return;
+  }
+  const labels = opcoes.map((g) => g === null ? 'Tabela principal' : g);
+  const resposta = window.prompt(
+    `Esta origem tem ${opcoes.length} tabelas sem vigência definida. Qual delas usar?\n` +
+    labels.map((l, i) => `${i + 1}. ${l}`).join('\n') +
+    '\n\nDigite o número:'
+  );
+  if (!resposta) return;
+  const idx = parseInt(resposta, 10) - 1;
+  if (isNaN(idx) || idx < 0 || idx >= opcoes.length) return;
+  gerarArquivosVerum(transportadora, origem, opcoes[idx]);
+}
+
 // Janela de vigência da tabela alternativa em edição. Preenchida = a tabela só
 // vale pra CT-es emitidos nessa janela (ex.: reajuste que entra em 01/10; a
 // principal segue valendo para os CT-es anteriores). Vazia = alternativa comum.
@@ -3894,7 +3914,7 @@ function OrigemDetail({ transportadora, origem, onBack, store, sessao }) {
   return (
     <div className="page-shell">
       <button className="back-link" onClick={onBack}>← {transportadora.nome}</button>
-      <div className="page-top between align-start"><div><h1 className="detail-title">{origem.cidade} —</h1><div className="detail-subtitle">{transportadora.nome} · <strong>{canalOrigemLabel(origem)}</strong> · {contagemOrigem(origem).rotas.toLocaleString('pt-BR')} rota(s) · {contagemOrigem(origem).cotacoes.toLocaleString('pt-BR')} frete(s){gruposExistentes.length ? <> · <span className="status-pill dark" title="Tabelas alternativas cadastradas nesta origem">{gruposExistentes.length} tabela(s) alternativa(s)</span></> : null}</div></div><div className="toolbar-wrap"><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => setInconsistenciasOpen(true)}>Ver inconsistências</button><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => gerarArquivosVerum(transportadora, origem)}>Gerar arquivo Verum</button><button className="btn-secondary" onClick={() => setChamadoAmdOpen(true)} title="Abrir chamado de ajuste de tabela na Central de Solicitações (AMD)">🎫 Abrir chamado AMD</button><span className="status-pill dark">{origem.status}</span></div></div>
+      <div className="page-top between align-start"><div><h1 className="detail-title">{origem.cidade} —</h1><div className="detail-subtitle">{transportadora.nome} · <strong>{canalOrigemLabel(origem)}</strong> · {contagemOrigem(origem).rotas.toLocaleString('pt-BR')} rota(s) · {contagemOrigem(origem).cotacoes.toLocaleString('pt-BR')} frete(s){gruposExistentes.length ? <> · <span className="status-pill dark" title="Tabelas alternativas cadastradas nesta origem">{gruposExistentes.length} tabela(s) alternativa(s)</span></> : null}</div></div><div className="toolbar-wrap"><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => setInconsistenciasOpen(true)}>Ver inconsistências</button><button className="btn-secondary" disabled={!origemCarregada} title={origemCarregada ? undefined : 'Volte e clique em Carregar tudo primeiro'} onClick={() => gerarVerumOrigemComResolucao(transportadora, origem)}>Gerar arquivo Verum</button><button className="btn-secondary" onClick={() => setChamadoAmdOpen(true)} title="Abrir chamado de ajuste de tabela na Central de Solicitações (AMD)">🎫 Abrir chamado AMD</button><span className="status-pill dark">{origem.status}</span></div></div>
       {feedbackChamado ? <div className="mini-feedback success top-space">{feedbackChamado}</div> : null}
       <div className="tabs-row"><TabButton active={aba === 'cadastro'} onClick={() => setAba('cadastro')}>Cadastro</TabButton><TabButton active={aba === 'canal'} onClick={() => setAba('canal')}>Canal</TabButton><TabButton active={aba === 'generalidades'} onClick={() => setAba('generalidades')}>Generalidades</TabButton><TabButton active={aba === 'rotas'} onClick={() => setAba('rotas')}>Rotas</TabButton><TabButton active={aba === 'cotacoes'} onClick={() => setAba('cotacoes')}>Cotações</TabButton><TabButton active={aba === 'taxas'} onClick={() => setAba('taxas')}>Taxas Especiais</TabButton><TabButton active={aba === 'tabelas'} onClick={() => setAba('tabelas')}>📋 Tabelas Oficiais</TabButton></div>
       {(aba === 'rotas' || aba === 'cotacoes' || aba === 'generalidades' || aba === 'taxas') ? (

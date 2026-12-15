@@ -46,12 +46,35 @@ export function opcoesTaxasVerum(rows = []) {
   return [...new Map(rows.flatMap(taxasVerum).map((item) => [item.id, item])).values()];
 }
 
-export function gerarDadosVerum(transportadora, origem = null) {
+// Determina qual grupo de tabela alternativa usar para gerar Verum.
+// Retorna { grupo, ambiguo, opcoes }:
+//   grupo = null → tabela principal; string → nome do grupo com vigência mais recente ≤ hoje
+//   ambiguo = true → existem grupos sem vigência definida; o chamador deve perguntar ao usuário
+export function resolverGrupoVerum(origemItem) {
+  const alternativas = origemItem.vigenciasAlternativas || {};
+  const grupos = Object.keys(alternativas);
+  if (!grupos.length) return { grupo: null, ambiguo: false, opcoes: [null] };
+  const hoje = new Date().toISOString().slice(0, 10);
+  let melhorGrupo = null, melhorData = null;
+  grupos.forEach((g) => {
+    const inicio = alternativas[g]?.inicio;
+    if (inicio && inicio <= hoje && (melhorData === null || inicio > melhorData)) {
+      melhorData = inicio; melhorGrupo = g;
+    }
+  });
+  if (melhorData !== null) return { grupo: melhorGrupo, ambiguo: false, opcoes: [null, ...grupos] };
+  return { grupo: null, ambiguo: true, opcoes: [null, ...grupos] };
+}
+
+// grupoForcado: undefined = auto-resolver por vigência; null = tabela principal; string = grupo específico
+export function gerarDadosVerum(transportadora, origem = null, grupoForcado) {
+  const autoResolve = grupoForcado === undefined;
   const rotas = [], cotacoes = [];
   (origem ? [origem] : transportadora?.origens || []).forEach((origemItem) => {
+    const grupo = autoResolve ? resolverGrupoVerum(origemItem).grupo : grupoForcado;
     const emitidas = new Set();
     const config = { ...VERUM_VERSAO_SEM_TAXA_PADRAO, ...(origemItem.taxasEspeciais || []).find((t) => t.verumVersaoSemTaxa)?.verumVersaoSemTaxa };
-    (origemItem.rotas || []).forEach((rota) => {
+    (origemItem.rotas || []).filter((r) => (r.grupoTabelaAlternativa || null) === grupo).forEach((rota) => {
       const base = String(rota.cotacao || rota.nomeRota || '').trim();
       const taxa = (origemItem.taxasEspeciais || []).find((t) => String(t.ibgeDestino).trim() === String(rota.ibgeDestino).trim()) || {};
       const taxas = taxasVerum(taxa);

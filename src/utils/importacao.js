@@ -113,8 +113,8 @@ export function exportarInconsistenciasExcel({
   XLSX.writeFile(wb, `${titulo}.xlsx`);
 }
 
-export function gerarArquivosVerum(transportadora, origem = null) {
-  const { rotas: rotasVerum, cotacoes: cotacoesVerum } = gerarDadosVerum(transportadora, origem);
+export function gerarArquivosVerum(transportadora, origem = null, grupoForcado) {
+  const { rotas: rotasVerum, cotacoes: cotacoesVerum } = gerarDadosVerum(transportadora, origem, grupoForcado);
   const baseName = origem
     ? `${transportadora?.nome || 'transportadora'}-${origem?.cidade || 'origem'}-verum`
     : `${transportadora?.nome || 'transportadora'}-verum`;
