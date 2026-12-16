@@ -202,6 +202,19 @@ export async function buscarChavesNfeTracking(chavesCte = []) {
         if (nfe.length === 44 && !mapa.has(soDigitos(l.chave_cte))) mapa.set(soDigitos(l.chave_cte), nfe);
       });
     }
+    // Fallback: busca na base de CT-es os que o tracking não cobriu.
+    const faltando = unicas.filter((c) => !mapa.has(c));
+    for (let i = 0; i < faltando.length; i += LOTE) {
+      const { data, error } = await supabase.from('realizado_local_ctes')
+        .select('chave_cte,chave_nfe')
+        .in('chave_cte', faltando.slice(i, i + LOTE))
+        .limit(2000);
+      if (error) break;
+      (data || []).forEach((l) => {
+        const nfe = soDigitos(l.chave_nfe);
+        if (nfe.length === 44 && !mapa.has(soDigitos(l.chave_cte))) mapa.set(soDigitos(l.chave_cte), nfe);
+      });
+    }
   } catch (error) {
     console.warn('[Chave NF] tracking indisponivel.', error?.message || error);
   }
