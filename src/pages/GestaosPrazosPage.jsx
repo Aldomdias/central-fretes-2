@@ -7,7 +7,7 @@ import {
   atualizarStatusSolicitacao, gerarArquivoVerum, listarHistorico,
   listarTransportadorasDisponiveis, listarOrigensPorTransportadora,
 } from '../services/gestaosPrazosService';
-import { simularCalibracao } from '../services/prazoCalibracaoService';
+import { simularCalibracao, upsertVigente, listarVigente } from '../services/prazoCalibracaoService';
 
 const UFS_BRASIL = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
 
@@ -136,12 +136,44 @@ function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transp
 }
 
 // ─── Aba Calibração OTD ──────────────────────────────────────────────────────
+const STATUS_VIGENTE = {
+  PENDENTE_VERUM: ['Pendente envio', 'warning'],
+  ENVIADO_VERUM:  ['Enviado ao Verum', 'success'],
+  ERRO_VERUM:     ['Erro no envio', 'danger'],
+  SEM_ROTA:       ['Sem rota na tabela', 'neutral'],
+  MANUAL:         ['Manual', 'info'],
+};
+
+function BadgeVigente({ status }) {
+  const [label, tone] = STATUS_VIGENTE[status] || [status || '—', 'neutral'];
+  return <span className={`tracking-prazo-badge ${tone}`}>{label}</span>;
+}
+
 function AbaCalibracao() {
   const [filtros, setFiltros] = useState({ transportadora: '', cidadeOrigem: '', cidadeDestino: '', metaOtd: 95, janelaDias: 30, amostraMinima: 30 });
   const [resultados, setResultados] = useState([]);
   const [detalhe, setDetalhe] = useState(null);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
+  const [vigente, setVigente] = useState([]);
+  const [salvando, setSalvando] = useState(false);
+  const [msgSalvo, setMsgSalvo] = useState('');
+
+  useEffect(() => { carregarVigente(); }, []);
+
+  async function carregarVigente() {
+    try { setVigente(await listarVigente()); } catch { /* silencioso */ }
+  }
+
+  async function salvarVigente() {
+    setSalvando(true); setMsgSalvo('');
+    try {
+      await upsertVigente(resultados, { metaOtd: filtros.metaOtd, janelaDias: filtros.janelaDias, geradoPor: 'MANUAL' });
+      setMsgSalvo(`${resultados.length} rota(s) salva(s) como vigente.`);
+      await carregarVigente();
+    } catch (e) { setMsgSalvo(`Erro: ${e.message}`); }
+    finally { setSalvando(false); }
+  }
 
   async function rodar() {
     setCarregando(true); setErro(''); setDetalhe(null);
@@ -200,9 +232,16 @@ function AbaCalibracao() {
         <button className="btn-primary" onClick={rodar} disabled={carregando} type="button">
           {carregando ? 'Calculando...' : 'Calcular'}
         </button>
+        {resultados.length > 0 && (
+          <button className="btn-secondary" onClick={salvarVigente} disabled={salvando} type="button"
+              title="Salva o resultado como prazo vigente (não envia ao Verum ainda)">
+            {salvando ? 'Salvando...' : 'Salvar como vigente'}
+          </button>
+        )}
       </div>
 
       {erro && <p className="msg-error">{erro}</p>}
+      {msgSalvo && <p style={{ fontSize: 13, color: msgSalvo.startsWith('Erro') ? 'var(--color-danger)' : 'var(--color-success)', marginBottom: 8 }}>{msgSalvo}</p>}
 
       {resultados.length > 0 && (
         <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 8 }}>
@@ -297,6 +336,52 @@ function AbaCalibracao() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* ─── Prazos vigentes (salvos pelo robô ou manualmente) ─── */}
+      {vigente.length > 0 && (
+        <div style={{ marginTop: 32 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}>
+            <h4 style={{ margin: 0 }}>Prazos Vigentes</h4>
+            <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
+              {vigente.length} rota(s) · tabela separada das tabelas oficiais · robô só altera prazo
+            </span>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="tracking-prazos-table">
+              <thead>
+                <tr>
+                  <th>Transportadora</th>
+                  <th>Origem</th>
+                  <th>Destino</th>
+                  <th style={{ textAlign: 'right' }}>Oficial (du)</th>
+                  <th style={{ textAlign: 'right' }}>Calibrado (du)</th>
+                  <th style={{ textAlign: 'right' }}>OTD</th>
+                  <th>Status</th>
+                  <th style={{ fontSize: 11 }}>Referência</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vigente.map((v, i) => (
+                  <tr key={i}>
+                    <td style={{ fontSize: 12 }}>{v.transportadora}</td>
+                    <td>{v.cidade_origem}</td>
+                    <td>{v.cidade_destino} <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>{v.uf_destino}</span></td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-text-muted)' }}>{v.prazo_oficial_du ?? '—'}</td>
+                    <td style={{ textAlign: 'right', fontWeight: 600,
+                        color: v.prazo_calibrado_du < v.prazo_oficial_du ? 'var(--color-success)'
+                             : v.prazo_calibrado_du > v.prazo_oficial_du ? 'var(--color-danger)' : undefined }}>
+                      {v.prazo_calibrado_du ?? '—'}
+                    </td>
+                    <td style={{ textAlign: 'right' }}>{v.otd_com_calibrado ? `${v.otd_com_calibrado}%` : '—'}</td>
+                    <td><BadgeVigente status={v.status} /></td>
+                    <td style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>{v.data_referencia} · {v.gerado_por}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

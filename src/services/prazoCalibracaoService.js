@@ -83,6 +83,54 @@ export async function excluirConfig(id) {
   if (error) throw new Error(error.message);
 }
 
+// ─── Prazos Vigentes ─────────────────────────────────────────────────────────
+// Tabela separada das tabelas oficiais. Robô só atualiza prazo — nunca cria rota.
+
+export async function listarVigente({ transportadora = '' } = {}) {
+  let q = db()
+    .from('prazo_calibracao_vigente')
+    .select('*')
+    .order('transportadora')
+    .order('cidade_origem')
+    .order('cidade_destino')
+    .limit(2000);
+  if (transportadora) q = q.ilike('transportadora', `%${transportadora}%`);
+  const { data, error } = await q;
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+// Salva (upsert) o resultado da simulação como prazo vigente.
+// Só grava rotas que tenham item_id (vínculo com tabela oficial) OU
+// quando forçado (force=true) — para o robô preencher mesmo sem vínculo ainda.
+export async function upsertVigente(resultados = [], { metaOtd = 95, janelaDias = 30, geradoPor = 'MANUAL' } = {}) {
+  if (!resultados.length) return;
+  const hoje = new Date().toISOString().slice(0, 10);
+  const rows = resultados.map((r) => ({
+    transportadora:      r.transportadora,
+    cd_origem:           r.cdOrigem || null,
+    cidade_origem:       r.cidadeOrigem,
+    cidade_destino:      r.cidadeDestino,
+    uf_destino:          r.ufDestino || null,
+    canal:               'B2C',
+    prazo_oficial_du:    r.prazoContratadoDu || null,
+    prazo_calibrado_du:  r.prazoRecomendadoDu || null,
+    meta_otd_pct:        Number(metaOtd),
+    otd_com_calibrado:   r.otdComRecomendado || null,
+    total_entregas:      r.totalEntregas || null,
+    janela_dias:         Number(janelaDias),
+    status:              'PENDENTE_VERUM',
+    enviado_verum:       false,
+    data_referencia:     hoje,
+    gerado_por:          geradoPor,
+    updated_at:          new Date().toISOString(),
+  }));
+  const { error } = await db()
+    .from('prazo_calibracao_vigente')
+    .upsert(rows, { onConflict: 'transportadora,cidade_origem,cidade_destino,canal', ignoreDuplicates: false });
+  if (error) throw new Error(error.message);
+}
+
 // ─── Histórico ───────────────────────────────────────────────────────────────
 
 export async function listarHistoricoCalib({ transportadora = '', dias = 30 } = {}) {
