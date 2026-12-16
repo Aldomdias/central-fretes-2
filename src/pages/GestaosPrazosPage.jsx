@@ -137,9 +137,9 @@ function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transp
 
 // ─── Aba Calibração OTD ──────────────────────────────────────────────────────
 function AbaCalibracao() {
-  const [filtros, setFiltros] = useState({ transportadora: '', ufOrigem: '', ufDestino: '', canal: 'B2C', metaOtd: 95, janelaDias: 30, amostraMinima: 30 });
+  const [filtros, setFiltros] = useState({ transportadora: '', cidadeOrigem: '', cidadeDestino: '', metaOtd: 95, janelaDias: 30, amostraMinima: 30 });
   const [resultados, setResultados] = useState([]);
-  const [detalhe, setDetalhe] = useState(null); // rota selecionada p/ ver tabela completa
+  const [detalhe, setDetalhe] = useState(null);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState('');
 
@@ -153,33 +153,39 @@ function AbaCalibracao() {
     finally { setCarregando(false); }
   }
 
-  const acao = (r) => {
-    if (!r.prazoRecomendadoDu) return { label: 'Sem dados', cls: 'neutral' };
-    return { label: `${r.prazoRecomendadoDu} du`, cls: 'info' };
-  };
+  function isDetalheAtivo(r) {
+    return detalhe?.transportadora === r.transportadora &&
+           detalhe?.cidadeOrigem === r.cidadeOrigem &&
+           detalhe?.cidadeDestino === r.cidadeDestino;
+  }
+
+  function acaoLabel(r) {
+    if (!r.prazoRecomendadoDu || !r.prazoContratadoDu) return { label: '—', cor: 'var(--color-text-muted)' };
+    if (r.prazoRecomendadoDu < r.prazoContratadoDu) return { label: `↓ Reduzir para ${r.prazoRecomendadoDu} du`, cor: 'var(--color-success)' };
+    if (r.prazoRecomendadoDu > r.prazoContratadoDu) return { label: `↑ Aumentar para ${r.prazoRecomendadoDu} du`, cor: 'var(--color-danger)' };
+    return { label: '✓ Manter', cor: 'var(--color-success)' };
+  }
 
   return (
     <div>
+      <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 12 }}>
+        Fonte: API de NFs entregues (B2C) · atualizada diariamente · inclui em trânsito sem baixa
+      </p>
+
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 16 }}>
-        <label className="field" style={{ flex: '1 1 180px' }}>
+        <label className="field" style={{ flex: '1 1 200px' }}>
           <span>Transportadora</span>
           <input value={filtros.transportadora} onChange={(e) => setFiltros((f) => ({ ...f, transportadora: e.target.value }))} placeholder="Todas" />
         </label>
-        <label className="field" style={{ width: 90 }}>
-          <span>UF Origem</span>
-          <select value={filtros.ufOrigem} onChange={(e) => setFiltros((f) => ({ ...f, ufOrigem: e.target.value }))}>
-            <option value="">Todas</option>
-            {UFS_BRASIL.map((uf) => <option key={uf}>{uf}</option>)}
-          </select>
+        <label className="field" style={{ flex: '1 1 160px' }}>
+          <span>Cidade Origem</span>
+          <input value={filtros.cidadeOrigem} onChange={(e) => setFiltros((f) => ({ ...f, cidadeOrigem: e.target.value }))} placeholder="Todas (ex: Itajaí)" />
         </label>
-        <label className="field" style={{ width: 90 }}>
-          <span>UF Destino</span>
-          <select value={filtros.ufDestino} onChange={(e) => setFiltros((f) => ({ ...f, ufDestino: e.target.value }))}>
-            <option value="">Todas</option>
-            {UFS_BRASIL.map((uf) => <option key={uf}>{uf}</option>)}
-          </select>
+        <label className="field" style={{ flex: '1 1 160px' }}>
+          <span>Cidade Destino</span>
+          <input value={filtros.cidadeDestino} onChange={(e) => setFiltros((f) => ({ ...f, cidadeDestino: e.target.value }))} placeholder="Todas (ex: São Paulo)" />
         </label>
-        <label className="field" style={{ width: 80 }}>
+        <label className="field" style={{ width: 85 }}>
           <span>Meta OTD %</span>
           <input type="number" min={50} max={100} value={filtros.metaOtd} onChange={(e) => setFiltros((f) => ({ ...f, metaOtd: e.target.value }))} />
         </label>
@@ -200,72 +206,92 @@ function AbaCalibracao() {
 
       {resultados.length > 0 && (
         <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 8 }}>
-          {resultados.length} rota(s) · inclui entregas em trânsito (data de hoje como entrega provisória)
+          {resultados.length} rota(s) calculada(s)
         </p>
       )}
 
-      {/* Tabela de resultados */}
       {resultados.length > 0 && (
         <div style={{ overflowX: 'auto' }}>
           <table className="tracking-prazos-table">
             <thead>
               <tr>
                 <th>Transportadora</th>
+                <th>CD</th>
                 <th>Origem</th>
                 <th>Destino</th>
                 <th style={{ textAlign: 'right' }}>Entregas</th>
-                <th style={{ textAlign: 'right' }}>Prazo recomendado</th>
-                <th style={{ textAlign: 'right' }}>OTD atingido</th>
-                <th></th>
+                <th style={{ textAlign: 'right' }}>Contratado</th>
+                <th style={{ textAlign: 'right' }}>Recomendado</th>
+                <th style={{ textAlign: 'right' }}>OTD</th>
+                <th>Ação</th>
               </tr>
             </thead>
             <tbody>
-              {resultados.map((r, i) => (
-                <tr key={i} style={{ cursor: 'pointer' }} onClick={() => setDetalhe(detalhe?.transportadora === r.transportadora && detalhe?.ufOrigem === r.ufOrigem && detalhe?.ufDestino === r.ufDestino ? null : r)}>
-                  <td>{r.transportadora}</td>
-                  <td>{r.ufOrigem || '—'}</td>
-                  <td>{r.ufDestino || '—'}</td>
-                  <td style={{ textAlign: 'right' }}>{r.totalEntregas.toLocaleString('pt-BR')}</td>
-                  <td style={{ textAlign: 'right', fontWeight: 600 }}>{r.prazoRecomendadoDu} du</td>
-                  <td style={{ textAlign: 'right', color: r.otdComRecomendado >= filtros.metaOtd ? 'var(--color-success)' : 'var(--color-danger)', fontWeight: 600 }}>
-                    {r.otdComRecomendado}%
-                  </td>
-                  <td style={{ fontSize: 12 }}>▸ detalhes</td>
-                </tr>
-              ))}
+              {resultados.map((r, i) => {
+                const acao = acaoLabel(r);
+                return (
+                  <tr key={i} style={{ cursor: 'pointer', background: isDetalheAtivo(r) ? 'var(--color-surface-alt, #f5f7fa)' : undefined }}
+                      onClick={() => setDetalhe(isDetalheAtivo(r) ? null : r)}>
+                    <td style={{ fontSize: 13 }}>{r.transportadora}</td>
+                    <td style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{r.cdOrigem || '—'}</td>
+                    <td>{r.cidadeOrigem || '—'}</td>
+                    <td>{r.cidadeDestino || '—'} <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>{r.ufDestino}</span></td>
+                    <td style={{ textAlign: 'right' }}>{r.totalEntregas.toLocaleString('pt-BR')}</td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-text-muted)' }}>
+                      {r.prazoContratadoDu ? `${r.prazoContratadoDu} du` : '—'}
+                    </td>
+                    <td style={{ textAlign: 'right', fontWeight: 600 }}>
+                      {r.prazoRecomendadoDu ? `${r.prazoRecomendadoDu} du` : '—'}
+                    </td>
+                    <td style={{ textAlign: 'right', color: r.otdComRecomendado >= filtros.metaOtd ? 'var(--color-success)' : 'var(--color-danger)', fontWeight: 600 }}>
+                      {r.otdComRecomendado}%
+                    </td>
+                    <td style={{ fontSize: 12, color: acao.cor, fontWeight: 500 }}>{acao.label}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
 
-      {/* Detalhe: tabela dia a dia */}
       {detalhe && (
         <div style={{ marginTop: 20, padding: 16, background: 'var(--color-surface)', borderRadius: 8, border: '1px solid var(--color-border)' }}>
-          <h4 style={{ margin: '0 0 12px' }}>
-            {detalhe.transportadora} · {detalhe.ufOrigem || 'Todas origens'} → {detalhe.ufDestino || 'Todos destinos'}
+          <h4 style={{ margin: '0 0 4px' }}>
+            {detalhe.transportadora} · {detalhe.cidadeOrigem} → {detalhe.cidadeDestino}
           </h4>
+          {detalhe.prazoContratadoDu && (
+            <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--color-text-muted)' }}>
+              Prazo contratado atual: <strong>{detalhe.prazoContratadoDu} du</strong> · Recomendado: <strong>{detalhe.prazoRecomendadoDu} du</strong> para {detalhe.otdComRecomendado}% OTD
+            </p>
+          )}
           <table className="tracking-prazos-table">
             <thead>
               <tr>
                 <th>Prazo (du)</th>
-                <th style={{ textAlign: 'right' }}>Chegaram nesse dia</th>
-                <th style={{ textAlign: 'right' }}>No prazo (acumulado)</th>
+                <th style={{ textAlign: 'right' }}>Entregas no dia</th>
+                <th style={{ textAlign: 'right' }}>Acumulado</th>
                 <th style={{ textAlign: 'right' }}>OTD</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
               {(detalhe.otdPorPrazo || []).map((linha, i) => {
-                const isAtual = linha.du === detalhe.prazoRecomendadoDu;
+                const isContratado = linha.du === detalhe.prazoContratadoDu;
+                const isRecomendado = linha.du === detalhe.prazoRecomendadoDu;
                 return (
-                  <tr key={i} style={{ background: isAtual ? 'var(--color-success-bg, #e6f4ea)' : undefined, fontWeight: isAtual ? 700 : undefined }}>
+                  <tr key={i} style={{ background: isRecomendado ? 'var(--color-success-bg, #e6f4ea)' : isContratado ? 'var(--color-info-bg, #e8f4fd)' : undefined, fontWeight: (isRecomendado || isContratado) ? 700 : undefined }}>
                     <td>{linha.du} du</td>
                     <td style={{ textAlign: 'right' }}>{linha.qtd?.toLocaleString('pt-BR')}</td>
                     <td style={{ textAlign: 'right' }}>{linha.no_prazo?.toLocaleString('pt-BR')}</td>
-                    <td style={{ textAlign: 'right', color: linha.otd_pct >= filtros.metaOtd ? 'var(--color-success)' : 'var(--color-danger)' }}>
+                    <td style={{ textAlign: 'right', color: linha.otd_pct >= Number(filtros.metaOtd) ? 'var(--color-success)' : 'var(--color-danger)' }}>
                       {linha.otd_pct}%
                     </td>
-                    <td style={{ fontSize: 11 }}>{isAtual ? '← recomendado' : ''}</td>
+                    <td style={{ fontSize: 11 }}>
+                      {isRecomendado && !isContratado && '← recomendado'}
+                      {isContratado && !isRecomendado && '← contratado atual'}
+                      {isRecomendado && isContratado && '← contratado = recomendado'}
+                    </td>
                   </tr>
                 );
               })}

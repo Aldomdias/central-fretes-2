@@ -9,31 +9,33 @@ function db() {
 
 export async function simularCalibracao({
   transportadora = '',
-  ufOrigem = '',
-  ufDestino = '',
-  canal = 'B2C',
+  cidadeOrigem = '',
+  cidadeDestino = '',
   metaOtd = 95,
   janelaDias = 30,
   amostraMinima = 30,
 } = {}) {
   const { data, error } = await db().rpc('rpc_prazo_calibracao_simular', {
-    p_transportadora: transportadora || null,
-    p_uf_origem:      ufOrigem      || null,
-    p_uf_destino:     ufDestino     || null,
-    p_canal:          canal         || 'B2C',
-    p_meta_otd:       Number(metaOtd),
-    p_janela_dias:    Number(janelaDias),
-    p_amostra_minima: Number(amostraMinima),
+    p_transportadora:  transportadora || null,
+    p_cidade_origem:   cidadeOrigem   || null,
+    p_cidade_destino:  cidadeDestino  || null,
+    p_canal:           'B2C',
+    p_meta_otd:        Number(metaOtd),
+    p_janela_dias:     Number(janelaDias),
+    p_amostra_minima:  Number(amostraMinima),
   });
   if (error) throw new Error(error.message);
   return (data || []).map((r) => ({
-    transportadora:      r.transportadora,
-    ufOrigem:            r.uf_origem,
-    ufDestino:           r.uf_destino,
-    totalEntregas:       Number(r.total_entregas),
-    prazoRecomendadoDu:  r.prazo_recomendado_du,
-    otdComRecomendado:   Number(r.otd_com_recomendado),
-    otdPorPrazo:         r.otd_por_prazo || [],
+    transportadora:     r.transportadora,
+    cdOrigem:           r.cd_origem,
+    cidadeOrigem:       r.cidade_origem,
+    cidadeDestino:      r.cidade_destino,
+    ufDestino:          r.uf_destino,
+    totalEntregas:      Number(r.total_entregas),
+    prazoContratadoDu:  r.prazo_contratado_du,
+    prazoRecomendadoDu: r.prazo_recomendado_du,
+    otdComRecomendado:  Number(r.otd_com_recomendado),
+    otdPorPrazo:        r.otd_por_prazo || [],
   }));
 }
 
