@@ -57,9 +57,12 @@ CREATE TABLE IF NOT EXISTS prazo_calibracao_historico (
   enviado_verum           BOOLEAN NOT NULL DEFAULT FALSE,
   enviado_em              TIMESTAMPTZ,
   payload_verum           JSONB,
-  created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (transportadora, COALESCE(uf_origem,''), COALESCE(uf_destino,''), canal, data_referencia)
+  created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- UNIQUE com COALESCE precisa ser índice (não constraint de tabela)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pch_unique
+  ON prazo_calibracao_historico(transportadora, COALESCE(uf_origem,''), COALESCE(uf_destino,''), canal, data_referencia);
 
 CREATE INDEX IF NOT EXISTS idx_pch_data ON prazo_calibracao_historico(data_referencia DESC);
 CREATE INDEX IF NOT EXISTS idx_pch_transp ON prazo_calibracao_historico(transportadora);
