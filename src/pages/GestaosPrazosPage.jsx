@@ -7,6 +7,7 @@ import {
   atualizarStatusSolicitacao, gerarArquivoVerum, listarHistorico,
   listarTransportadorasDisponiveis, listarOrigensPorTransportadora,
 } from '../services/gestaosPrazosService';
+import { simularCalibracao } from '../services/prazoCalibracaoService';
 
 const UFS_BRASIL = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
 
@@ -130,6 +131,148 @@ function FormRegra({ regra = REGRA_VAZIA, onSalvar, onCancelar, salvando, transp
         <button className="btn-primary" type="button" onClick={() => onSalvar(form)} disabled={salvando || !form.transportadora || !form.nome_cd}>{salvando ? 'Salvando...' : 'Salvar regra'}</button>
         <button className="btn-secondary" type="button" onClick={onCancelar}>Cancelar</button>
       </div>
+    </div>
+  );
+}
+
+// ─── Aba Calibração OTD ──────────────────────────────────────────────────────
+function AbaCalibracao() {
+  const [filtros, setFiltros] = useState({ transportadora: '', ufOrigem: '', ufDestino: '', canal: 'B2C', metaOtd: 95, janelaDias: 30, amostraMinima: 30 });
+  const [resultados, setResultados] = useState([]);
+  const [detalhe, setDetalhe] = useState(null); // rota selecionada p/ ver tabela completa
+  const [carregando, setCarregando] = useState(false);
+  const [erro, setErro] = useState('');
+
+  async function rodar() {
+    setCarregando(true); setErro(''); setDetalhe(null);
+    try {
+      const r = await simularCalibracao(filtros);
+      setResultados(r);
+      if (!r.length) setErro('Nenhuma rota com amostra suficiente no período.');
+    } catch (e) { setErro(e.message); }
+    finally { setCarregando(false); }
+  }
+
+  const acao = (r) => {
+    if (!r.prazoRecomendadoDu) return { label: 'Sem dados', cls: 'neutral' };
+    return { label: `${r.prazoRecomendadoDu} du`, cls: 'info' };
+  };
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 16 }}>
+        <label className="field" style={{ flex: '1 1 180px' }}>
+          <span>Transportadora</span>
+          <input value={filtros.transportadora} onChange={(e) => setFiltros((f) => ({ ...f, transportadora: e.target.value }))} placeholder="Todas" />
+        </label>
+        <label className="field" style={{ width: 90 }}>
+          <span>UF Origem</span>
+          <select value={filtros.ufOrigem} onChange={(e) => setFiltros((f) => ({ ...f, ufOrigem: e.target.value }))}>
+            <option value="">Todas</option>
+            {UFS_BRASIL.map((uf) => <option key={uf}>{uf}</option>)}
+          </select>
+        </label>
+        <label className="field" style={{ width: 90 }}>
+          <span>UF Destino</span>
+          <select value={filtros.ufDestino} onChange={(e) => setFiltros((f) => ({ ...f, ufDestino: e.target.value }))}>
+            <option value="">Todas</option>
+            {UFS_BRASIL.map((uf) => <option key={uf}>{uf}</option>)}
+          </select>
+        </label>
+        <label className="field" style={{ width: 80 }}>
+          <span>Meta OTD %</span>
+          <input type="number" min={50} max={100} value={filtros.metaOtd} onChange={(e) => setFiltros((f) => ({ ...f, metaOtd: e.target.value }))} />
+        </label>
+        <label className="field" style={{ width: 90 }}>
+          <span>Janela (dias)</span>
+          <input type="number" min={7} max={180} value={filtros.janelaDias} onChange={(e) => setFiltros((f) => ({ ...f, janelaDias: e.target.value }))} />
+        </label>
+        <label className="field" style={{ width: 100 }}>
+          <span>Amostra mín.</span>
+          <input type="number" min={5} value={filtros.amostraMinima} onChange={(e) => setFiltros((f) => ({ ...f, amostraMinima: e.target.value }))} />
+        </label>
+        <button className="btn-primary" onClick={rodar} disabled={carregando} type="button">
+          {carregando ? 'Calculando...' : 'Calcular'}
+        </button>
+      </div>
+
+      {erro && <p className="msg-error">{erro}</p>}
+
+      {resultados.length > 0 && (
+        <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 8 }}>
+          {resultados.length} rota(s) · inclui entregas em trânsito (data de hoje como entrega provisória)
+        </p>
+      )}
+
+      {/* Tabela de resultados */}
+      {resultados.length > 0 && (
+        <div style={{ overflowX: 'auto' }}>
+          <table className="tracking-prazos-table">
+            <thead>
+              <tr>
+                <th>Transportadora</th>
+                <th>Origem</th>
+                <th>Destino</th>
+                <th style={{ textAlign: 'right' }}>Entregas</th>
+                <th style={{ textAlign: 'right' }}>Prazo recomendado</th>
+                <th style={{ textAlign: 'right' }}>OTD atingido</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {resultados.map((r, i) => (
+                <tr key={i} style={{ cursor: 'pointer' }} onClick={() => setDetalhe(detalhe?.transportadora === r.transportadora && detalhe?.ufOrigem === r.ufOrigem && detalhe?.ufDestino === r.ufDestino ? null : r)}>
+                  <td>{r.transportadora}</td>
+                  <td>{r.ufOrigem || '—'}</td>
+                  <td>{r.ufDestino || '—'}</td>
+                  <td style={{ textAlign: 'right' }}>{r.totalEntregas.toLocaleString('pt-BR')}</td>
+                  <td style={{ textAlign: 'right', fontWeight: 600 }}>{r.prazoRecomendadoDu} du</td>
+                  <td style={{ textAlign: 'right', color: r.otdComRecomendado >= filtros.metaOtd ? 'var(--color-success)' : 'var(--color-danger)', fontWeight: 600 }}>
+                    {r.otdComRecomendado}%
+                  </td>
+                  <td style={{ fontSize: 12 }}>▸ detalhes</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Detalhe: tabela dia a dia */}
+      {detalhe && (
+        <div style={{ marginTop: 20, padding: 16, background: 'var(--color-surface)', borderRadius: 8, border: '1px solid var(--color-border)' }}>
+          <h4 style={{ margin: '0 0 12px' }}>
+            {detalhe.transportadora} · {detalhe.ufOrigem || 'Todas origens'} → {detalhe.ufDestino || 'Todos destinos'}
+          </h4>
+          <table className="tracking-prazos-table">
+            <thead>
+              <tr>
+                <th>Prazo (du)</th>
+                <th style={{ textAlign: 'right' }}>Chegaram nesse dia</th>
+                <th style={{ textAlign: 'right' }}>No prazo (acumulado)</th>
+                <th style={{ textAlign: 'right' }}>OTD</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {(detalhe.otdPorPrazo || []).map((linha, i) => {
+                const isAtual = linha.du === detalhe.prazoRecomendadoDu;
+                return (
+                  <tr key={i} style={{ background: isAtual ? 'var(--color-success-bg, #e6f4ea)' : undefined, fontWeight: isAtual ? 700 : undefined }}>
+                    <td>{linha.du} du</td>
+                    <td style={{ textAlign: 'right' }}>{linha.qtd?.toLocaleString('pt-BR')}</td>
+                    <td style={{ textAlign: 'right' }}>{linha.no_prazo?.toLocaleString('pt-BR')}</td>
+                    <td style={{ textAlign: 'right', color: linha.otd_pct >= filtros.metaOtd ? 'var(--color-success)' : 'var(--color-danger)' }}>
+                      {linha.otd_pct}%
+                    </td>
+                    <td style={{ fontSize: 11 }}>{isAtual ? '← recomendado' : ''}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -305,6 +448,7 @@ export default function GestaosPrazosPage() {
         <button className={aba === 'prazos' ? 'active' : ''} onClick={() => setAba('prazos')} type="button">Prazos Cadastrados</button>
         <button className={aba === 'desempenho' ? 'active' : ''} onClick={() => setAba('desempenho')} type="button">Desempenho Real</button>
         <button className={aba === 'solicitacoes' ? 'active' : ''} onClick={() => setAba('solicitacoes')} type="button">Solicitações</button>
+        <button className={aba === 'calibracao' ? 'active' : ''} onClick={() => setAba('calibracao')} type="button">Calibração OTD</button>
         <button className={aba === 'configuracao' ? 'active' : ''} onClick={() => setAba('configuracao')} type="button">Configuração</button>
       </nav>
 
@@ -455,7 +599,9 @@ export default function GestaosPrazosPage() {
                             <td>{row.cidade_destino || '-'}/{row.uf_destino || '-'}</td>
                             <td>{dataBr(row.data_transporte)}</td>
                             <td><strong>{dataBr(row.data_esperada_propria)}</strong></td>
-                            <td>{dataBr(row.data_entrega)}</td>
+                            <td title={row.fonte_entrega === 'API_TRANSPORTE' ? 'Data de entrega vinda do Transporte (NFs entregues); o tracking esta sem entrega' : undefined}>
+                              {dataBr(row.data_entrega)}{row.fonte_entrega === 'API_TRANSPORTE' && <small> (Transporte)</small>}
+                            </td>
                             <td className={row.desvio_proprio > 0 ? 'delay' : ''}>{row.desvio_proprio == null ? '-' : `${row.desvio_proprio > 0 ? '+' : ''}${row.desvio_proprio} d`}</td>
                             <td>{dataBr(row.previsao_cliente)}</td>
                           </tr>
@@ -600,6 +746,9 @@ export default function GestaosPrazosPage() {
           )}
         </div>
       )}
+
+      {/* ═══ ABA: CALIBRAÇÃO OTD ═══ */}
+      {aba === 'calibracao' && <AbaCalibracao />}
 
       {/* ═══ ABA: CONFIGURAÇÃO ═══ */}
       {aba === 'configuracao' && (
