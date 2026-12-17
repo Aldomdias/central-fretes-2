@@ -101,6 +101,17 @@ export function gerarDadosVerum(transportadora, origem = null, grupoForcado) {
         faixas.forEach((c) => cotacoes.push({ ...c, transportadora: transportadora.nome, origem: origemItem.cidade, canal: c.canal || origemItem.canal, rota: nomeRota }));
       });
     });
+    // Cotações que não casaram com nenhuma rota pelo nome (ex.: nomes de cotação
+    // diferentes dos nomes de rota) entram diretamente para o arquivo de fretes.
+    (origemItem.cotacoes || [])
+      .filter((c) => (c.grupoTabelaAlternativa || null) === grupo)
+      .forEach((c) => {
+        const nomeRota = c.rota || c.nomeRota || c.cotacao || '';
+        const chave = JSON.stringify([grupo, nomeRota]);
+        if (emitidas.has(chave)) return;
+        emitidas.add(chave);
+        cotacoes.push({ ...c, transportadora: transportadora.nome, origem: origemItem.cidade, canal: c.canal || origemItem.canal, rota: nomeRota });
+      });
   });
   return { rotas, cotacoes };
 }
