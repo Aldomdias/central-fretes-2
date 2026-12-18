@@ -41,6 +41,7 @@ function corpoMacro() {
   const s = (id) => `session.findById("${id}")`;
   return [
     'Private Const ROBO = "Robo Reprocessar CT-e"',
+    'Private Const DATA_BUSCA_CHAVES = "01.01.2020"',
     `Private Const TRANSACAO = "${TRANSACAO_SAP}"`,
     `Private Const PASTA = "${PASTA_EXPORTACAO}"`,
     `Private Const ARQ_EXPORT = "${NOME_ARQUIVO_EXPORTACAO}"`,
@@ -57,6 +58,13 @@ function corpoMacro() {
     '    If Not ConectarSap() Then Exit Sub',
     '    PrepararPasta (nChaves = 0)',
     '    arqLog = PASTA & "\\log_reprocessar.txt"',
+    "    ' Com as chaves da Central a selecao e pela chave: o periodo nao pode filtrar (CT-e sem partida tem log",
+    "    ' fora da janela e o SAP devolvia vazio). Abre o periodo para tras e sem data final.",
+    '    If nChaves > 0 Then',
+    '        Registrar "chaves da Central: periodo do SAP aberto (a partir de " & DATA_BUSCA_CHAVES & ", sem data final); a selecao e so pela chave"',
+    '        dataIni = DATA_BUSCA_CHAVES',
+    '        dataFim = ""',
+    '    End If',
     '    Registrar "inicio: periodo " & dataIni & " a " & IIf(dataFim = "", "(sem fim)", dataFim) & ", lotes de " & tamLote',
     '    If nChaves = 0 Then',
     '        Registrar "exportando o relatorio de erros da " & TRANSACAO',

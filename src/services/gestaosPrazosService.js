@@ -227,6 +227,28 @@ async function carregarPrazosView(transportadora) {
   return mapa;
 }
 
+const soDigitos = (v) => String(v || '').replace(/\D/g, '');
+
+// Data de entrega pela API do Transporte (nfs_entregues_transporte, sincronizada pelo cron /api/sync-nfs-entregues).
+// Map(chave_nf -> data_entrega). Falha = mapa vazio (a tela segue so com o tracking).
+async function carregarEntregasTransporte(chavesNfe = []) {
+  const mapa = new Map();
+  const unicas = [...new Set(chavesNfe.map(soDigitos).filter((c) => c.length === 44))];
+  try {
+    for (let i = 0; i < unicas.length; i += 150) {
+      const { data, error } = await db().from('nfs_entregues_transporte')
+        .select('chave_nf,data_entrega')
+        .in('chave_nf', unicas.slice(i, i + 150))
+        .not('data_entrega', 'is', null);
+      if (error) throw error;
+      (data || []).forEach((l) => mapa.set(l.chave_nf, l.data_entrega));
+    }
+  } catch (e) {
+    console.warn('[Gestao de prazos] entregas do Transporte indisponiveis.', e?.message || e);
+  }
+  return mapa;
+}
+
 export async function simularDesempenho({ diasHistorico = 90, transportadora = '', ufOrigem = '' } = {}) {
   const dataLimite = new Date(Date.now() - diasHistorico * 86400000).toISOString().slice(0, 10);
   const [regras, { data: rows, error }, prazosView] = await Promise.all([
@@ -234,7 +256,7 @@ export async function simularDesempenho({ diasHistorico = 90, transportadora = '
     (() => {
       let q = db()
         .from('tracking_rows')
-        .select('id, chave_cte, transportadora, cidade_origem, uf_origem, cidade_destino, uf_destino, data_transporte, data_entrega, previsao_cliente, previsao_transportadora, canal')
+        .select('id, chave_cte, chave_nfe, transportadora, cidade_origem, uf_origem, cidade_destino, uf_destino, data_transporte, data_entrega, previsao_cliente, previsao_transportadora, canal')
         .gte('data_transporte', dataLimite)
         .not('transportadora', 'is', null)
         .not('data_transporte', 'is', null);
@@ -247,8 +269,15 @@ export async function simularDesempenho({ diasHistorico = 90, transportadora = '
 
   if (error) throw new Error(error.message);
 
+  const entregasTransporte = await carregarEntregasTransporte((rows || []).filter((r) => !r.data_entrega).map((r) => r.chave_nfe));
+
   const hoje = new Date().toISOString().slice(0, 10);
-  const linhas = (rows || []).map((row) => {
+  const linhas = (rows || []).map((linhaTracking) => {
+    // Mesma regra da Auditoria: vale a data do tracking; sem ela, a da API do Transporte (NFs entregues).
+    const dataTransporte = !linhaTracking.data_entrega ? entregasTransporte.get(soDigitos(linhaTracking.chave_nfe)) : null;
+    const row = dataTransporte
+      ? { ...linhaTracking, data_entrega: dataTransporte, fonte_entrega: 'API_TRANSPORTE' }
+      : { ...linhaTracking, fonte_entrega: linhaTracking.data_entrega ? 'TRACKING' : null };
     const regra = encontrarRegra(regras, row);
 
     // Fallback: prazo da view (mesma fonte da Auditoria) quando não há regra própria

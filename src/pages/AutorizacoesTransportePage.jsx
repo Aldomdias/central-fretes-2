@@ -19,6 +19,12 @@ import {
 
 const dinheiro = (valor) => Number(valor || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const dataHora = (valor) => (valor ? new Date(valor).toLocaleString('pt-BR') : '-');
+const diasEntreDatas = (inicio, fim) => {
+  const a = new Date(inicio).getTime();
+  const b = new Date(fim).getTime();
+  return Number.isFinite(a) && Number.isFinite(b) && b >= a ? (b - a) / 86400000 : null;
+};
+const diasTexto = (valor) => (valor == null ? '-' : `${valor.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} dia(s)`);
 // Numero e serie da NF extraidos da chave (44 digitos): posicoes 23-25 = serie,
 // 26-34 = numero. Vai numa coluna propria, em negrito vermelho, pra leitura rapida.
 function NfSerieDestaque({ chave }) {
@@ -108,6 +114,48 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
   }, [pendentes, filtroTransp, filtroChamado, filtroBusca]);
   const decididas = useMemo(() => itens.filter((item) => item.status !== 'PENDENTE'), [itens]);
   const totalAutorizado = decididas.filter((item) => item.status === 'AUTORIZADA').reduce((acc, item) => acc + Number(item.valor_autorizado || 0), 0);
+  const laudoHistorico = useMemo(() => {
+    const comPrazo = decididas.map((item) => ({ item, dias: diasEntreDatas(item.enviado_em, item.decidido_em) })).filter((x) => x.dias != null);
+    const aprovadas = comPrazo.filter((x) => x.item.status === 'AUTORIZADA');
+    const media = (lista) => (lista.length ? lista.reduce((s, x) => s + x.dias, 0) / lista.length : null);
+    const ordenados = aprovadas.map((x) => x.dias).sort((a, b) => a - b);
+    const meio = Math.floor(ordenados.length / 2);
+    const mediana = ordenados.length ? (ordenados.length % 2 ? ordenados[meio] : (ordenados[meio - 1] + ordenados[meio]) / 2) : null;
+    return {
+      aprovadas: aprovadas.length,
+      recusadas: decididas.filter((item) => item.status === 'RECUSADA').length,
+      mediaAprovacao: media(aprovadas), medianaAprovacao: mediana,
+      maiorEspera: aprovadas.length ? Math.max(...aprovadas.map((x) => x.dias)) : null,
+      mediaDecisao: media(comPrazo), semPrazo: decididas.length - comPrazo.length,
+    };
+  }, [decididas]);
+
+  const exportarLaudoHistorico = () => {
+    const fonteLabel = { IMPORTADO: 'Importado (planilha atacado)', GESTAO: 'Aprovacao de Gestao', LANCADO: 'Lancado pelo gestor', AUDITORIA: 'Fila da auditoria' };
+    const detalhe = decididas.map((item) => ({
+      Status: item.status, Fonte: fonteLabel[fonteAutorizacao(item)] || fonteAutorizacao(item),
+      'Enviado em': dataHora(item.enviado_em), 'Decidido em': dataHora(item.decidido_em),
+      'Tempo para decisao (dias)': diasEntreDatas(item.enviado_em, item.decidido_em) == null ? '' : Number(diasEntreDatas(item.enviado_em, item.decidido_em).toFixed(2)),
+      Pedido: item.numero_pedido || '', 'Chave CT-e': item.chave_cte || '', 'Chave NF': item.chave_nfe || '',
+      Transportadora: item.transportadora || '', 'Valor autorizado': Number(item.valor_autorizado || 0),
+      Solicitante: item.enviado_por || '', 'Decidido por': item.decidido_por || '', Justificativa: item.observacao_gestor || '',
+    }));
+    const resumo = [
+      { Indicador: 'Aprovacoes com prazo calculavel', Valor: laudoHistorico.aprovadas },
+      { Indicador: 'Tempo medio para aprovar (dias corridos)', Valor: laudoHistorico.mediaAprovacao == null ? '' : Number(laudoHistorico.mediaAprovacao.toFixed(2)) },
+      { Indicador: 'Mediana para aprovar (dias corridos)', Valor: laudoHistorico.medianaAprovacao == null ? '' : Number(laudoHistorico.medianaAprovacao.toFixed(2)) },
+      { Indicador: 'Maior espera para aprovar (dias corridos)', Valor: laudoHistorico.maiorEspera == null ? '' : Number(laudoHistorico.maiorEspera.toFixed(2)) },
+      { Indicador: 'Tempo medio para qualquer decisao (dias corridos)', Valor: laudoHistorico.mediaDecisao == null ? '' : Number(laudoHistorico.mediaDecisao.toFixed(2)) },
+      { Indicador: 'Recusadas', Valor: laudoHistorico.recusadas },
+      { Indicador: 'Registros sem datas suficientes', Valor: laudoHistorico.semPrazo },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumo), 'Resumo do laudo');
+    const ws = XLSX.utils.json_to_sheet(detalhe);
+    ws['!cols'] = [14, 25, 20, 20, 24, 16, 48, 48, 28, 18, 22, 22, 60].map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, ws, 'Historico completo');
+    XLSX.writeFile(wb, `laudo-tempo-aprovacao-${canal.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
 
   const campo = (id, chave, padrao) => edicao[id]?.[chave] ?? padrao;
   const editar = (id, chave, valor) => setEdicao((prev) => ({ ...prev, [id]: { ...prev[id], [chave]: valor } }));
@@ -395,6 +443,12 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
 
       {aba === 'historico' && (
         <div className="table-card">
+          <div className="summary-strip audit-summary-grid" style={{ marginBottom: 8 }}>
+            <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #14733b' }}><span>Tempo medio para aprovar</span><strong>{diasTexto(laudoHistorico.mediaAprovacao)}</strong><small>{laudoHistorico.aprovadas} aprovacao(oes) com datas validas</small></div>
+            <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #2563eb' }}><span>Mediana para aprovar</span><strong>{diasTexto(laudoHistorico.medianaAprovacao)}</strong><small>menos sensivel a casos extremos</small></div>
+            <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #ea580c' }}><span>Maior espera</span><strong>{diasTexto(laudoHistorico.maiorEspera)}</strong><small>entre as aprovacoes</small></div>
+            <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #64748b' }}><span>Tempo medio ate decidir</span><strong>{diasTexto(laudoHistorico.mediaDecisao)}</strong><small>aprovadas e recusadas</small></div>
+          </div>
           <div style={{ padding: '8px 0' }}>
             <select value={filtroFonte} onChange={(e) => setFiltroFonte(e.target.value)}>
               <option value="">Todas as fontes</option>
@@ -402,14 +456,17 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
               <option value="LANCADO">Lancado pelo gestor</option>
               <option value="AUDITORIA">Fila da auditoria</option>
             </select>
+            {' '}<button className="btn-secondary" onClick={exportarLaudoHistorico}>↓ Exportar laudo historico</button>
           </div>
           <div className="sim-analise-tabela-wrap">
           <table className="sim-analise-tabela">
-            <thead><tr><th>Decidido em</th><th>Fonte</th><th>Status</th><th>Pedido</th><th>Chave CT-e</th><th>Chave NF</th><th>NF / Série</th><th>Valor autorizado</th><th>Observacao</th><th>Por</th><th /></tr></thead>
+            <thead><tr><th>Enviado em</th><th>Decidido em</th><th>Tempo</th><th>Fonte</th><th>Status</th><th>Pedido</th><th>Chave CT-e</th><th>Chave NF</th><th>NF / Série</th><th>Valor autorizado</th><th>Observacao</th><th>Por</th><th /></tr></thead>
             <tbody>
               {decididas.filter((item) => !filtroFonte || fonteAutorizacao(item) === filtroFonte).map((item) => (
                 <tr key={item.id}>
+                  <td>{dataHora(item.enviado_em)}</td>
                   <td>{dataHora(item.decidido_em)}</td>
+                  <td><strong>{diasTexto(diasEntreDatas(item.enviado_em, item.decidido_em))}</strong></td>
                   <td>{{ IMPORTADO: 'Importado (planilha atacado)', GESTAO: 'Aprovacao de Gestao', LANCADO: 'Lancado pelo gestor', AUDITORIA: 'Fila da auditoria' }[fonteAutorizacao(item)]}</td>
                   <td>{item.status}</td>
                   <td>{item.numero_pedido || '-'}</td>
@@ -422,7 +479,7 @@ export default function AutorizacoesTransportePage({ canal = 'B2C' }) {
                   <td>{ehGestao && item.status === 'AUTORIZADA' && <button className="btn-secondary" onClick={() => remover(item)}>Remover</button>}</td>
                 </tr>
               ))}
-              {!decididas.length && <tr><td colSpan={11}>Nada decidido ainda.</td></tr>}
+              {!decididas.length && <tr><td colSpan={13}>Nada decidido ainda.</td></tr>}
             </tbody>
           </table>
         </div></div>

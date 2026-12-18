@@ -2,6 +2,7 @@ import { medirProcesso } from '../services/telemetriaService';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { carregarRespostasEntregaFatura, salvarPendenciasEntrega, urlAnexoEntrega, urlPortalEntrega, validarRespostaEntrega } from '../services/entregaPortalService';
+import ValidacaoAutomaticaDevolutivas from '../components/ValidacaoAutomaticaDevolutivas';
 import { carregarDivergenciasFatura, ctesCobrancaAcima, descontoValidoDivergencia, salvarDivergenciasFatura, validarRespostaDivergencia } from '../services/divergenciaPortalService';
 import { buscarPesosTrackingPorChaves } from '../services/realizadoTrackingEnrichment';
 import { buscarChavesNfeTracking, buscarStatusEntregaCtes, chaveEntregaRegistro, ROTULO_ENTREGA, STATUS_ENTREGA } from '../services/auditoriaEntregaCteService';
@@ -2526,7 +2527,12 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
     if (destino === 'TRANSPORTE') {
       if (modalSuprimentos.buscandoNf) { setModalSuprimentos((prev) => ({ ...prev, erro: 'Aguarde: ainda buscando a chave da NF no tracking.' })); return; }
       const semNf = itens.filter((i) => String(i.chave_nfe || '').replace(/\D/g, '').length !== 44);
-      if (semNf.length) { setModalSuprimentos((prev) => ({ ...prev, erro: `A chave da NF (44 digitos) e obrigatoria: faltam ${semNf.length} CT-e(s).` })); return; }
+      if (semNf.length && !complementar) { setModalSuprimentos((prev) => ({ ...prev, erro: `A chave da NF (44 digitos) e obrigatoria: faltam ${semNf.length} CT-e(s).` })); return; }
+      // CT-e complementar pode seguir sem a chave da NF, desde que o usuario justifique.
+      if (semNf.length && complementar && String(modalSuprimentos.justSemNf || '').trim().length < 10) {
+        setModalSuprimentos((prev) => ({ ...prev, erro: `Complementar sem chave da NF em ${semNf.length} CT-e(s): informe o motivo de nao ter a NF (minimo 10 caracteres).` }));
+        return;
+      }
     }
     setModalSuprimentos((prev) => ({ ...prev, enviando: true, erro: '' }));
     try {
@@ -2536,7 +2542,12 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
         const { enviados, protocolo } = await enviarParaSuprimentos(itens, { tipoAjuste, justificativa, usuarioNome, usuarioEmail: sessao?.email || '', anexos });
         setMensagemLiberacao(`✓ ${enviados} CT-e(s) enviado(s) para Suprimentos${protocolo ? ` — chamado AMD ${protocolo} aberto` : ' (chamado AMD nao foi criado, verifique a Central de Solicitacoes)'}.`);
       } else {
-        const { enviados, jaNaFila } = await enviarParaAutorizacao(itens.map((item) => ({ ...item, observacao: `${complementar ? '[CT-e COMPLEMENTAR] ' : ''}${String(justificativa).trim()}`.trim() })), usuarioNome);
+        const justSemNf = String(modalSuprimentos.justSemNf || '').trim();
+        const { enviados, jaNaFila } = await enviarParaAutorizacao(itens.map((item) => {
+          const semNfItem = String(item.chave_nfe || '').replace(/\D/g, '').length !== 44;
+          const prefixoNf = complementar && semNfItem && justSemNf ? `[SEM CHAVE DA NF: ${justSemNf}] ` : '';
+          return { ...item, observacao: `${complementar ? '[CT-e COMPLEMENTAR] ' : ''}${prefixoNf}${String(justificativa).trim()}`.trim() };
+        }), usuarioNome);
         setMensagemLiberacao(`✓ ${enviados} CT-e(s) enviado(s) para autorizacao do transporte${jaNaFila ? ` (${jaNaFila} ja estavam na fila)` : ''}.`);
       }
       setModalSuprimentos(null);
@@ -4447,7 +4458,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                     {pendentes.length > 0 && (
                       <>
                         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
-                          <strong>Chave da NF * — nao localizada no tracking em {pendentes.length} CT-e(s); informe (44 digitos):</strong>
+                          <strong>Chave da NF {modalSuprimentos.complementar === 'SIM' ? '' : '* '}— nao localizada no tracking em {pendentes.length} CT-e(s); informe (44 digitos){modalSuprimentos.complementar === 'SIM' ? ' ou justifique abaixo:' : ':'}</strong>
                           <button
                             className="btn-secondary audit-small-button"
                             onClick={() => {
@@ -4467,7 +4478,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                           >Buscar no tracking</button>
                         </div>
                         {pendentes.map(({ it, idx }) => {
-                          const ok = String(it.chave_nfe || '').replace(/\D/g, '').length === 44;
+                          const ok = String(it.chave_nfe || '').replace(/\D/g, '').length === 44 || modalSuprimentos.complementar === 'SIM';
                           return (
                             <div key={it.chave_cte || idx} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
                               <span style={{ fontSize: 11, minWidth: 120 }}>CT-e {it.numero_cte || `...${String(it.chave_cte || '').slice(25, 34)}`}</span>
@@ -4476,6 +4487,12 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                             </div>
                           );
                         })}
+                        {modalSuprimentos.complementar === 'SIM' && pendentes.some(({ it }) => String(it.chave_nfe || '').replace(/\D/g, '').length !== 44) && (
+                          <label className="field" style={{ marginTop: 8 }}>
+                            <strong>Por que nao tem a chave da NF? * (CT-e complementar sem NF)</strong>
+                            <textarea rows={2} value={modalSuprimentos.justSemNf || ''} placeholder="Ex.: complementar de reentrega/pedagio, sem NF propria; NF original nao localizada" onChange={(e) => setModalSuprimentos((p) => ({ ...p, justSemNf: e.target.value }))} />
+                          </label>
+                        )}
                       </>
                     )}
                   </div>
@@ -8106,6 +8123,13 @@ ${portaisLaudo.length ? `
             </select>
           </label>
         </div>
+        {transportadoraFiltroFatura && (
+          <ValidacaoAutomaticaDevolutivas
+            transportadora={transportadoraFiltroFatura}
+            usuarioNome={sessao?.nome || sessao?.email || ''}
+            rotulo={`Validar devolutivas automaticamente — ${transportadoraFiltroFatura}`}
+          />
+        )}
         <div className="form-grid three">
           <label className="field">Transportadora
             <select value={transportadoraFiltroFatura} onChange={(e) => setTransportadoraFiltroFatura(e.target.value)}>
@@ -9531,6 +9555,15 @@ function RespostasDivergenciaFatura({ faturaId, usuarioNome, aoMudarConfirmacao,
           )
           : 'Laudo com estes CT-es enviado ao fornecedor; nenhuma resposta por CT-e ainda.'}
       </div>
+      {pendentes.some((r) => r.resposta === 'NAO_CONCORDO') && (
+        <div style={{ marginTop: 8 }}>
+          <ValidacaoAutomaticaDevolutivas
+            faturaId={faturaId}
+            usuarioNome={usuarioNome}
+            onConcluido={(retorno) => { carregar(); if (retorno?.faturasAprovadas > 0) aoMudarConfirmacao?.('APROVADO'); }}
+          />
+        </div>
+      )}
       {pendentes.length > 0 && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
           <button type="button" className="btn-primary audit-small-button" disabled={ocupado || !selecionadasPendentes.length} onClick={() => aceitar(selecionadasPendentes)}>Aceitar selecionadas ({selecionadasPendentes.length})</button>

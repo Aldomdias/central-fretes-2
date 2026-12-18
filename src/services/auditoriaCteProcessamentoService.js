@@ -20,6 +20,12 @@ import { obterRaizCnpj } from '../utils/cnpj.js';
 import { carregarMapaEquivalenciasOrigem } from './origemEquivalenciaService';
 import { ibgesOrigemEquivalentes, normalizarTextoOrigemEquiv, origemAceitaPorExcecao } from '../utils/origemEquivalencia';
 import { cederThread, esperarLeve } from '../utils/cederThread';
+import {
+  aplicarCanalMarketplace,
+  ehColetaReversaCantu,
+  icmsMesmoMunicipio,
+  taxaDestinoComTdaDaRota,
+} from '../utils/regrasCorrigidasAuditoria';
 
 
 const PAGE_SIZE = 1000;
@@ -1911,9 +1917,13 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
     }
   }
 
-  const tentativasCte = [cte, inverterOrigemDestinoCte(cte)];
-  for (let tentativaIndex = 0; tentativaIndex < tentativasCte.length && !detalhe; tentativaIndex += 1) {
-    const cteTentativa = tentativasCte[tentativaIndex];
+  // Regra 2: coleta reversa (destino = CD Cantu, origem = outra cidade) busca a rota pela
+  // cidade de coleta (IBGE de origem), tentando primeiro a tabela do CD -> cidade de coleta.
+  const coletaReversa = ehColetaReversaCantu(cte);
+  const tentativasCte = coletaReversa ? [inverterOrigemDestinoCte(cte), cte] : [cte, inverterOrigemDestinoCte(cte)];
+  for (let tentativaPos = 0; tentativaPos < tentativasCte.length && !detalhe; tentativaPos += 1) {
+    const tentativaIndex = coletaReversa ? 1 - tentativaPos : tentativaPos; // 1 = origem/destino invertidos
+    const cteTentativa = tentativasCte[tentativaPos];
     for (const canal of canaisTentativa) {
       const linha = cteParaLinhaSimulador(cteTentativa, transportadoraTabela, canal);
       const resultado = simularRealizadoPorTransportadora({
@@ -2363,7 +2373,28 @@ function localizarOrigemHubCte(cte, transportadoras = [], mapaVinculos = null, t
   return null;
 }
 
-export function processarCte(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = '', opcoes = {}) {
+export function processarCte(cteEntrada, transportadoras = [], mapaVinculos = null, transportadoraAlvo = '', opcoes = {}) {
+  // Regra 1: canal de marketplace/e-commerce (canal_original) => B2C, antes do canal padrao da transportadora.
+  const cte = aplicarCanalMarketplace(cteEntrada);
+  const resultado = processarCteAposRegraDeCanal(cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes);
+  if (!resultado || !cte?.__canalMarketplaceAplicado) return resultado;
+  return {
+    ...resultado,
+    detalhes_calculo: {
+      ...(resultado.detalhes_calculo || {}),
+      regras_corrigidas: {
+        ...(resultado.detalhes_calculo?.regras_corrigidas || {}),
+        canal_marketplace: {
+          canal_original: cte.canal_original ?? cte.canalOriginal ?? '',
+          canal_anterior: cte.__canalAntesDaRegraMarketplace || '',
+          canal_aplicado: 'B2C',
+        },
+      },
+    },
+  };
+}
+
+function processarCteAposRegraDeCanal(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = '', opcoes = {}) {
   if (!opcoes.hubAplicado) {
     const hub = localizarOrigemHubCte(cte, transportadoras, mapaVinculos, transportadoraAlvo);
     if (hub) {
@@ -2451,8 +2482,16 @@ function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = 
   }
 
   const tipoCalculo = getTipoCalculo(origem, cotacao);
-  const taxaDestino = getTaxaDestino(origem, rota.ibgeDestino);
-  const icmsInfo = inferirAliquotaIcmsAuditoria(origem, rota, cteCalculo, transportadora?.nome);
+  // Regra 3: "TDA nn" no nome da rota vale mesmo sem registro em taxas_especiais.
+  const taxaDestino = taxaDestinoComTdaDaRota(getTaxaDestino(origem, rota.ibgeDestino), rota);
+  const icmsInfo = icmsMesmoMunicipio(
+    inferirAliquotaIcmsAuditoria(origem, rota, cteCalculo, transportadora?.nome),
+    {
+      ibgeOrigem: pickDigits(cteCalculo, ['ibge_origem', 'ibgeOrigem', 'ibge_corrigido_origem']) || rota.ibgeOrigem,
+      ibgeDestino: rota.ibgeDestino || pickDigits(cteCalculo, ['ibge_destino', 'ibgeDestino', 'codigo_ibge_destino', 'ibge_corrigido_destino']),
+      generalidades: origem.generalidades,
+    },
+  );
   const documentoDestinatario = pickDigits(cteCalculo, ['documento_destinatario', 'documentoDestinatario', 'cnpj_destinatario'], 14);
   const generalidades = {
     ...(origem.generalidades || {}),

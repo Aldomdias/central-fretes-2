@@ -20,6 +20,7 @@ import {
   detectarDuplicadas,
   etapaFenix,
   etapaPendencia,
+  statusExibicaoFatura,
   ROTULO_ETAPA_PENDENCIA,
   FAIXAS_A_VENCER,
   faixaDaLinha,
@@ -1693,7 +1694,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
                           {dinheiro(valorDaLinha(l))}
                           {l.diferencaLista != null && Math.abs(l.diferencaLista) > 0.05 && <div style={{ fontSize: 11, color: '#c2410c' }}>Lista: {dinheiro(l.valorLista)}</div>}
                         </td>
-                        <td>{f ? nomeStatus(f.status) : '-'}</td>
+                        <td>{f ? statusExibicaoFatura(l) : '-'}</td>
                         <td>{f ? `${Number(f.ctes_auditados || 0)}/${Number(f.ctes_totais || 0)}` : '-'}</td>
                         <td>{(() => {
                           const r = resultadoAuditoria(f);

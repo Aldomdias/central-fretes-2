@@ -648,12 +648,25 @@ export const fornecedorRespondeu = (l) => {
   const p = l?.pend || {};
   return Number(p.respostasPendentes || 0) > 0 || Number(p.semNfPendentes || 0) > 0 || l?.fatura?.confirmacao_transportador_status === 'CONTESTADO';
 };
+// Status mostrado na tabela: fatura "aguardando transportadora" cujo CT-e foi enviado ao Transporte (ex.: dedicados)
+// aguarda o Transporte, nao o fornecedor.
+export function statusExibicaoFatura(l) {
+  const f = l?.fatura;
+  if (!f) return '-';
+  if (f.status === 'AGUARDANDO_TRANSPORTADORA' && etapaPendencia(l) === 'TRANSPORTE') return 'AGUARDANDO TRANSPORTE';
+  return String(f.status || '-').replaceAll('_', ' ');
+}
 export function etapaPendencia(l) {
   const f = l?.fatura;
   if (!f || inativa(f) || faturaBaixada(f) || situacaoPagamento(f) !== 'ABERTA') return '';
   const auditoriaAtual = situacaoAuditoria(f);
   if (auditoriaAtual === 'LIBERADA') return faturaLancada(f) || agrupamentoManual(f) ? 'PAGAMENTO' : 'LANCAMENTO';
   const p = l.pend || {};
+  // Resposta de CT-e ainda sem validacao manda primeiro; a fatura so "contestada" (ja rejeitada e enviada ao Transporte)
+  // passa a aguardar o Transporte.
+  const respostaSemValidar = Number(p.respostasPendentes || 0) > 0 || Number(p.semNfPendentes || 0) > 0;
+  if (respostaSemValidar) return 'RESPOSTA_FORNECEDOR';
+  if (Number(p.transporte || 0) > 0) return 'TRANSPORTE';
   if (fornecedorRespondeu(l)) return 'RESPOSTA_FORNECEDOR';
   if (Number(p.suprimentos || 0) > 0) return 'SUPRIMENTOS';
   if (Number(p.transporte || 0) > 0) return 'TRANSPORTE';

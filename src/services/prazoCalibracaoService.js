@@ -7,24 +7,7 @@ function db() {
 
 // ─── Simulação (sem salvar) ──────────────────────────────────────────────────
 
-export async function simularCalibracao({
-  transportadora = '',
-  cidadeOrigem = '',
-  cidadeDestino = '',
-  metaOtd = 95,
-  janelaDias = 30,
-  amostraMinima = 30,
-} = {}) {
-  const { data, error } = await db().rpc('rpc_prazo_calibracao_simular', {
-    p_transportadora:  transportadora || null,
-    p_cidade_origem:   cidadeOrigem   || null,
-    p_cidade_destino:  cidadeDestino  || null,
-    p_canal:           'B2C',
-    p_meta_otd:        Number(metaOtd),
-    p_janela_dias:     Number(janelaDias),
-    p_amostra_minima:  Number(amostraMinima),
-  });
-  if (error) throw new Error(error.message);
+function mapRows(data) {
   return (data || []).map((r) => ({
     transportadora:     r.transportadora,
     cdOrigem:           r.cd_origem,
@@ -37,6 +20,63 @@ export async function simularCalibracao({
     otdComRecomendado:  Number(r.otd_com_recomendado),
     otdPorPrazo:        r.otd_por_prazo || [],
   }));
+}
+
+async function rpcPorTransportadora(transportadora, params) {
+  const { data, error } = await db().rpc('rpc_prazo_calibracao_simular', {
+    p_transportadora:  transportadora,
+    p_cidade_origem:   params.cidadeOrigem  || null,
+    p_cidade_destino:  params.cidadeDestino || null,
+    p_canal:           'B2C',
+    p_meta_otd:        Number(params.metaOtd),
+    p_janela_dias:     Number(params.janelaDias),
+    p_amostra_minima:  Number(params.amostraMinima),
+  });
+  if (error) throw new Error(error.message);
+  return mapRows(data);
+}
+
+export async function listarTransportadorasComDados({ janelaDias = 30 } = {}) {
+  const dataLimite = new Date(Date.now() - janelaDias * 86400000).toISOString().slice(0, 10);
+  const { data, error } = await db().rpc('rpc_transportadoras_nfs', { p_data_limite: dataLimite });
+  if (error) {
+    // fallback: query direta com limit alto
+    const { data: d2, error: e2 } = await db()
+      .from('nfs_entregues_transporte')
+      .select('transportadora')
+      .gte('data_faturamento', dataLimite)
+      .limit(200000);
+    if (e2) throw new Error(e2.message);
+    return [...new Set((d2 || []).map((r) => r.transportadora))].sort();
+  }
+  return (data || []).map((r) => r.transportadora).sort();
+}
+
+export async function simularCalibracao({
+  transportadora = '',
+  cidadeOrigem = '',
+  cidadeDestino = '',
+  metaOtd = 95,
+  janelaDias = 30,
+  amostraMinima = 30,
+  onProgresso = null,   // callback(atual, total, transportadora) para progresso
+} = {}) {
+  const params = { cidadeOrigem, cidadeDestino, metaOtd, janelaDias, amostraMinima };
+
+  // Com filtro de transportadora: chama direto (rápido)
+  if (transportadora) return rpcPorTransportadora(transportadora, params);
+
+  // Sem filtro: itera por transportadora para evitar timeout do PostgREST
+  const transp = await listarTransportadorasComDados({ janelaDias });
+  const resultados = [];
+  for (let i = 0; i < transp.length; i++) {
+    if (onProgresso) onProgresso(i + 1, transp.length, transp[i]);
+    try {
+      const rows = await rpcPorTransportadora(transp[i], params);
+      resultados.push(...rows);
+    } catch { /* pula transportadora com erro */ }
+  }
+  return resultados;
 }
 
 // ─── Configurações ───────────────────────────────────────────────────────────

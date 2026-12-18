@@ -158,6 +158,7 @@ function AbaCalibracao() {
   const [vigente, setVigente] = useState([]);
   const [salvando, setSalvando] = useState(false);
   const [msgSalvo, setMsgSalvo] = useState('');
+  const [progresso, setProgresso] = useState(null); // { atual, total, nome }
 
   useEffect(() => { carregarVigente(); }, []);
 
@@ -176,13 +177,17 @@ function AbaCalibracao() {
   }
 
   async function rodar() {
-    setCarregando(true); setErro(''); setDetalhe(null);
+    setCarregando(true); setErro(''); setDetalhe(null); setProgresso(null);
     try {
-      const r = await simularCalibracao(filtros);
+      const r = await simularCalibracao({
+        ...filtros,
+        onProgresso: filtros.transportadora ? null
+          : (atual, total, nome) => setProgresso({ atual, total, nome }),
+      });
       setResultados(r);
       if (!r.length) setErro('Nenhuma rota com amostra suficiente no período.');
     } catch (e) { setErro(e.message); }
-    finally { setCarregando(false); }
+    finally { setCarregando(false); setProgresso(null); }
   }
 
   function isDetalheAtivo(r) {
@@ -240,6 +245,11 @@ function AbaCalibracao() {
         )}
       </div>
 
+      {progresso && (
+        <p style={{ fontSize: 13, color: 'var(--color-text-muted)', margin: '8px 0' }}>
+          Calculando {progresso.atual}/{progresso.total} — <strong>{progresso.nome}</strong>
+        </p>
+      )}
       {erro && <p className="msg-error">{erro}</p>}
       {msgSalvo && <p style={{ fontSize: 13, color: msgSalvo.startsWith('Erro') ? 'var(--color-danger)' : 'var(--color-success)', marginBottom: 8 }}>{msgSalvo}</p>}
 

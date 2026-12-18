@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   buscarViagensLotacao,
   decidirExcedenteLegado,
@@ -21,6 +22,21 @@ function nfNumero(chave) {
   return d.length === 44 ? String(Number(d.slice(25, 34))) : '';
 }
 const diasDesde = (v) => (v ? Math.max(0, Math.floor((Date.now() - new Date(v).getTime()) / 86400000)) : 0);
+const hojeIso = () => {
+  const agora = new Date();
+  return new Date(agora.getFullYear(), agora.getMonth(), agora.getDate()).toISOString().slice(0, 10);
+};
+const diasAte = (v) => {
+  const iso = String(v || '').slice(0, 10);
+  if (!iso) return null;
+  const alvo = new Date(`${iso}T12:00:00`);
+  const hoje = new Date(`${hojeIso()}T12:00:00`);
+  return Number.isNaN(alvo.getTime()) ? null : Math.round((alvo - hoje) / 86400000);
+};
+const dataIsoBr = (v) => {
+  const iso = String(v || '').slice(0, 10);
+  return iso ? iso.split('-').reverse().join('/') : '-';
+};
 const numeroDaChave = (chave) => {
   const d = String(chave || '').replace(/\D/g, '');
   return d.length === 44 ? String(Number(d.slice(25, 34))) : '';
@@ -94,6 +110,7 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
   const [marcados, setMarcados] = useState([]);
   const [justificativaMassa, setJustificativaMassa] = useState('');
   const [dadosCte, setDadosCte] = useState(new Map());
+  const [faturas, setFaturas] = useState(new Map());
 
   const campo = (id, k, padrao = '') => form[id]?.[k] ?? padrao;
   const editar = (id, k, v) => setForm((p) => ({ ...p, [id]: { ...p[id], [k]: v } }));
@@ -137,6 +154,52 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
           }
           setDadosCte(mapa);
         }
+        const idsFatura = [...new Set(lista.map((l) => l.bruto?.fatura_id).filter(Boolean))];
+        const numerosFatura = [...new Set(lista.map((l) => String(l.fatura || '').trim()).filter(Boolean))];
+        const chavesCteFila = [...new Set(lista.map((l) => soDigitos(l.chaveCte)).filter(Boolean))];
+        const numerosCteFila = [...new Set(lista.map((l) => String(l.numeroCte || '').replace(/^0+/, '')).filter(Boolean))];
+        const mapaFaturas = new Map();
+        const detalhesFatura = [];
+        const guardarFatura = (f) => {
+          if (f?.id) mapaFaturas.set(`id:${f.id}`, f);
+          if (f?.numero_fatura != null) mapaFaturas.set(`numero:${String(f.numero_fatura).trim()}`, f);
+        };
+        try {
+          // Muitas pendencias antigas nao gravaram fatura_id. A ligacao confiavel
+          // continua existindo em fatura_detalhes, pela chave ou numero do CT-e.
+          for (let i = 0; i < chavesCteFila.length; i += 100) {
+            const { data: rows } = await client.from('fatura_detalhes').select('fatura_id,chave_cte,numero_cte,excluido_da_versao').in('chave_cte', chavesCteFila.slice(i, i + 100));
+            detalhesFatura.push(...(rows || []).filter((r) => r.excluido_da_versao !== true));
+          }
+          for (let i = 0; i < numerosCteFila.length; i += 100) {
+            const { data: rows } = await client.from('fatura_detalhes').select('fatura_id,chave_cte,numero_cte,excluido_da_versao').in('numero_cte', numerosCteFila.slice(i, i + 100));
+            detalhesFatura.push(...(rows || []).filter((r) => r.excluido_da_versao !== true));
+          }
+          detalhesFatura.forEach((r) => { if (r.fatura_id && !idsFatura.includes(r.fatura_id)) idsFatura.push(r.fatura_id); });
+          for (let i = 0; i < idsFatura.length; i += 100) {
+            const { data: rows } = await client.from('faturas').select('id,numero_fatura,data_vencimento,valor_fatura').in('id', idsFatura.slice(i, i + 100));
+            (rows || []).forEach(guardarFatura);
+          }
+          for (let i = 0; i < numerosFatura.length; i += 100) {
+            const { data: rows } = await client.from('faturas').select('id,numero_fatura,data_vencimento,valor_fatura').in('numero_fatura', numerosFatura.slice(i, i + 100));
+            (rows || []).forEach(guardarFatura);
+          }
+          const associarCte = (chave, fatura) => {
+            if (!chave || !fatura) return;
+            const atual = mapaFaturas.get(chave);
+            // Se o CT-e apareceu em mais de uma versao, usa a fatura de vencimento
+            // mais recente; versoes excluidas ja foram descartadas acima.
+            if (!atual || String(fatura.data_vencimento || '') > String(atual.data_vencimento || '')) mapaFaturas.set(chave, fatura);
+          };
+          detalhesFatura.forEach((r) => {
+            const fat = mapaFaturas.get(`id:${r.fatura_id}`);
+            associarCte(`cte-chave:${soDigitos(r.chave_cte)}`, fat);
+            associarCte(`cte-numero:${String(r.numero_cte || '').replace(/^0+/, '')}`, fat);
+          });
+        } catch (e) {
+          console.warn('[FilaOperacaoLotacao] vencimentos das faturas indisponiveis.', e?.message || e);
+        }
+        setFaturas(mapaFaturas);
       }
     } catch (error) {
       setErro(error.message || String(error));
@@ -164,6 +227,42 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
     excedente: linhas.filter((l) => l.tipo === 'EXCEDENTE').length,
     valor: linhas.filter((l) => l.tipo === 'EXCEDENTE').reduce((s, l) => s + l.excedente, 0),
   }), [linhas]);
+  const linhaComPrazo = (l) => {
+    const fat = faturas.get(`id:${l.bruto?.fatura_id}`)
+      || faturas.get(`numero:${String(l.fatura || '').trim()}`)
+      || faturas.get(`cte-chave:${soDigitos(l.chaveCte)}`)
+      || faturas.get(`cte-numero:${String(l.numeroCte || '').replace(/^0+/, '')}`);
+    const vencimento = fat?.data_vencimento || l.bruto?.data_vencimento || l.bruto?.vencimento || '';
+    return { ...l, faturaInfo: fat, vencimento, diasVencimento: diasAte(vencimento) };
+  };
+  const linhasPrazo = useMemo(() => linhas.map(linhaComPrazo), [linhas, faturas]);
+  const prazos = useMemo(() => ({
+    vencidos: linhasPrazo.filter((l) => l.diasVencimento != null && l.diasVencimento < 0).length,
+    ate5: linhasPrazo.filter((l) => l.diasVencimento != null && l.diasVencimento >= 0 && l.diasVencimento <= 5).length,
+    de6a10: linhasPrazo.filter((l) => l.diasVencimento >= 6 && l.diasVencimento <= 10).length,
+    acima10: linhasPrazo.filter((l) => l.diasVencimento > 10).length,
+    semData: linhasPrazo.filter((l) => l.diasVencimento == null).length,
+  }), [linhasPrazo]);
+
+  const exportarVencimentos = () => {
+    const ordem = linhasPrazo.slice().sort((a, b) => (a.diasVencimento ?? 999999) - (b.diasVencimento ?? 999999));
+    const dados = ordem.map((l) => ({
+      Situacao: l.diasVencimento == null ? 'Sem vencimento' : l.diasVencimento < 0 ? 'Vencida' : l.diasVencimento <= 5 ? 'Vence em ate 5 dias' : l.diasVencimento <= 10 ? 'Vence de 6 a 10 dias' : 'Vence depois de 10 dias',
+      Vencimento: l.vencimento ? dataIsoBr(l.vencimento) : '',
+      'Dias para vencer': l.diasVencimento ?? '',
+      Tipo: TIPOS[l.tipo]?.rotulo || l.tipo,
+      'CT-e': l.numeroCte || '', Fatura: l.faturaInfo?.numero_fatura || l.fatura || '',
+      Transportadora: l.transportadora || '', Solicitante: l.abertoPor || '',
+      'Aguardando (dias)': diasDesde(l.abertoEm), 'Aberto em': dataIsoBr(l.abertoEm),
+      Origem: l.origem || '', Destino: l.destino || '', DIST: l.dist || '',
+      'Valor CT-e': l.valorCte || 0, Excedente: l.excedente || 0,
+    }));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(dados);
+    ws['!cols'] = [18, 13, 15, 16, 12, 16, 28, 22, 18, 13, 18, 18, 16, 14, 14].map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, ws, 'Aguardando aprovacao');
+    XLSX.writeFile(wb, `lotacao-aguardando-aprovacao-${hojeIso()}.xlsx`);
+  };
 
   // Em massa so excedentes (pedido de DIST precisa escolher a viagem de cada CT-e).
   const marcaveis = filtradas.filter((l) => l.tipo === 'EXCEDENTE');
@@ -263,6 +362,16 @@ export default function FilaOperacaoLotacao({ usuario, onTotal }) {
       <div className="summary-strip audit-summary-grid" style={{ marginBottom: 8 }}>
         <div className="summary-card audit-kpi" style={{ borderLeft: `4px solid ${TIPOS.DIST.cor}` }}><span>Informar DIST</span><strong>{contagem.dist}</strong><small>Auditoria pede a viagem do CT-e</small></div>
         <div className="summary-card audit-kpi" style={{ borderLeft: `4px solid ${TIPOS.EXCEDENTE.cor}` }}><span>Excedentes</span><strong>{contagem.excedente}</strong><small>{dinheiro(contagem.valor)} acima do saldo da viagem</small></div>
+      </div>
+      <div className="summary-strip audit-summary-grid" style={{ marginBottom: 8 }}>
+        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #b91c1c' }}><span>Vencidas</span><strong>{prazos.vencidos}</strong><small>aguardando aprovacao</small></div>
+        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #ea580c' }}><span>Vencem em ate 5 dias</span><strong>{prazos.ate5}</strong><small>inclui vencimento hoje</small></div>
+        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #ca8a04' }}><span>Vencem de 6 a 10 dias</span><strong>{prazos.de6a10}</strong><small>proxima faixa de atencao</small></div>
+        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #15803d' }}><span>Depois de 10 dias</span><strong>{prazos.acima10}</strong><small>fora da janela critica</small></div>
+        <div className="summary-card audit-kpi" style={{ borderLeft: '4px solid #64748b' }}><span>Sem vencimento</span><strong>{prazos.semData}</strong><small>fatura nao vinculada ou sem data</small></div>
+      </div>
+      <div className="audit-action-bar" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
+        <button className="btn-secondary" onClick={exportarVencimentos}>↓ Exportar relatorio por vencimento</button>
       </div>
       <div className="audit-action-bar" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
         <select value={filtroTipo} onChange={(e) => setFiltroTipo(e.target.value)}>

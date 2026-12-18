@@ -106,7 +106,7 @@ export async function validarRespostaDivergencia({ linha, aprovar, observacao = 
 // Quando todos os CT-es ja foram respondidos e nenhum esta pendente/rejeitado, a
 // confirmacao da fatura sai de "Contestada"/"Aguardando" e passa a "Aprovada"
 // (mesmo efeito do OK simples do portal). Devolve o novo status, ou null.
-async function fecharConfirmacaoSeResolvida(client, faturaId, usuarioNome) {
+export async function fecharConfirmacaoSeResolvida(client, faturaId, usuarioNome) {
   let { data, error: erroLeitura } = await client.from('fatura_cte_divergencias').select('resposta, status_validacao, valor_desconto, desconto_acordado').eq('fatura_id', faturaId);
   // Sem a migration 20261201_002 a coluna nao existe: le sem ela.
   if (erroLeitura) ({ data } = await client.from('fatura_cte_divergencias').select('resposta, status_validacao, valor_desconto').eq('fatura_id', faturaId));

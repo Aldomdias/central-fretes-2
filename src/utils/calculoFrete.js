@@ -1,5 +1,6 @@
 import { calcularFreteFaixaPeso, calcularFretePercentual } from '../services/freteCalcEngine.js';
 import { resolverAliquotaIcmsUfContexto } from './icmsUfMatrix.js';
+import { icmsMesmoMunicipio, taxaDestinoComTdaDaRota } from './regrasCorrigidasAuditoria.js';
 import { cederThread, esperarLeve } from './cederThread';
 
 const UF_POR_CODIGO = {
@@ -561,9 +562,14 @@ export function calcularItem({ transportadora, origem, rota, peso, valorNF, cuba
   const valorNFUtilizado = valorNFManualInformado > 0 ? valorNFManualInformado : toNumber(gradeLinha?.valorNF);
   const valorNFOrigem = valorNFManualInformado > 0 ? 'manual' : 'grade';
 
-  const taxaDestino = getTaxaDestino(origem, rota.ibgeDestino);
+  // Regra 3: "TDA nn" no nome da rota vale mesmo sem registro em taxas_especiais.
+  const taxaDestino = taxaDestinoComTdaDaRota(getTaxaDestino(origem, rota.ibgeDestino), rota);
   const tipoCalculo = resolverTipoCalculo(origem, cotacao);
-  const icmsInfo = inferirAliquotaIcms(origem, rota, cidadePorIbge, transportadora?.nome || transportadora?.transportadora || '', inverterIcms);
+  // Regra 4: origem e destino no mesmo municipio nao usam o ICMS interno de 18%.
+  const icmsInfo = icmsMesmoMunicipio(
+    inferirAliquotaIcms(origem, rota, cidadePorIbge, transportadora?.nome || transportadora?.transportadora || '', inverterIcms),
+    { ibgeOrigem: rota?.ibgeOrigem || origem?.rotas?.[0]?.ibgeOrigem, ibgeDestino: rota?.ibgeDestino, generalidades: origem?.generalidades },
+  );
   const generalidadesCalculadas = {
     ...(origem.generalidades || {}),
     // Bases antigas e adaptadores podem trazer a flag em snake_case ou no
