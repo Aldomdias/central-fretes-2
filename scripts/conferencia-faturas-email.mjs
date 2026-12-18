@@ -14,7 +14,7 @@ import { createClient } from '@supabase/supabase-js';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
-import { gravarConferencia, hojeBrasilia, janelaPendente, lerListaFaturas, reconferirPendentes, STATUS_CONFERENCIA } from '../src/utils/conferenciaFaturasEmail.js';
+import { gravarConferencia, hojeBrasilia, janelaConferencia, lerListaFaturas, reconferirPendentes, STATUS_CONFERENCIA } from '../src/utils/conferenciaFaturasEmail.js';
 
 function lerEnv(nome) {
   if (process.env[nome]) return process.env[nome];
@@ -37,12 +37,12 @@ const TAREFA = 'CONFERENCIA_FATURAS_EMAIL';
 
 async function tarefa() {
   const { data } = await db.from('ia_tarefas_fixas').select('*').eq('id', TAREFA).maybeSingle();
-  return data || { config: { caixas: ['fatura@cantustore.com.br', 'edi@verumoms.com.br'], defasagem_dias: 2 } };
+  return data || { config: { caixas: ['fatura@cantustore.com.br', 'edi@verumoms.com.br'] } };
 }
 
 async function janelaHoje() {
   const t = await tarefa();
-  return { ...(await janelaPendente(db, hojeBrasilia(), t.config?.defasagem_dias || 2)), caixas: t.config?.caixas || [] };
+  return { ...janelaConferencia(hojeBrasilia()), caixas: t.config?.caixas || [] };
 }
 
 async function gravar() {

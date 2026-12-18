@@ -1,5 +1,5 @@
 import { getSupabaseClient } from '../lib/supabaseClient';
-import { gravarConferencia, hojeBrasilia, janelaPendente, lerListaFaturas, reconferirPendentes } from '../utils/conferenciaFaturasEmail';
+import { gravarConferencia, hojeBrasilia, janelaConferencia, lerListaFaturas, reconferirPendentes } from '../utils/conferenciaFaturasEmail';
 
 const MIGRATION = 'Aplicar a migration supabase/migrations/20261202_003_conferencia_faturas_email.sql.';
 export const TAREFA_CONFERENCIA = 'CONFERENCIA_FATURAS_EMAIL';
@@ -60,8 +60,8 @@ export async function reconferirAgora() {
   return reconferirPendentes(cliente());
 }
 
-export async function janelaSugerida(defasagem) {
-  return janelaPendente(cliente(), hojeBrasilia(), defasagem || 2);
+export function janelaSugerida() {
+  return janelaConferencia(hojeBrasilia());
 }
 
 // Upload da lista direto no painel (quando a IA entregou o arquivo por fora).

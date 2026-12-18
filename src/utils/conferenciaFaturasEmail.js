@@ -82,16 +82,13 @@ export function chaveConferencia(l) {
   return `${l.cnpj_raiz || norm(l.transportadora_email).slice(0, 40) || 'SEM'}:${numeroSemZeros(l.numero_fatura)}`;
 }
 
-// Janela de datas a conferir (datas de Brasilia, AAAA-MM-DD): termina "defasagem" dias antes do dia da execucao e
-// comeca no dia seguinte ao fim da ultima janela (segunda-feira cobre o fim de semana). No maximo 10 dias.
-export function janelaConferencia(hojeIso, ultimaFimIso = null, defasagem = 2) {
-  const dia = (iso, d) => new Date(new Date(`${iso}T12:00:00Z`).getTime() + d * 86400000).toISOString().slice(0, 10);
-  const fim = dia(hojeIso, -Number(defasagem || 2));
-  let inicio = ultimaFimIso ? dia(ultimaFimIso, 1) : fim;
-  if (inicio > fim) inicio = fim;
-  const limite = dia(fim, -9);
-  if (inicio < limite) inicio = limite;
-  return { inicio, fim };
+// Janela de datas a conferir (datas de Brasilia, AAAA-MM-DD): so o dia anterior, para a leitura nao ficar pesada.
+// Segunda-feira cobre sexta, sabado e domingo. Dia nao conferido NAO acumula: fica no pedido daquele dia.
+export function janelaConferencia(hojeIso) {
+  const dia = (d) => new Date(new Date(`${hojeIso}T12:00:00Z`).getTime() + d * 86400000);
+  let volta = -1;
+  while ([0, 6].includes(dia(volta).getUTCDay())) volta -= 1;
+  return { inicio: dia(volta).toISOString().slice(0, 10), fim: dia(-1).toISOString().slice(0, 10) };
 }
 
 export const hojeBrasilia = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
@@ -340,15 +337,4 @@ export async function conferenciaGravada(db, pergunta) {
   if (error) throw new Error(error.message);
   const j = janelaDaPergunta(pergunta.pergunta);
   return (data || []).some((r) => r.pergunta_numero === pergunta.numero || (j && r.janela_inicio <= j.inicio && r.janela_fim >= j.fim));
-}
-
-// Janela do dia: comeca depois do ultimo dia gravado. Sem nenhuma gravacao, ancora no fim da ultima tarefa gerada (rolling).
-export async function janelaPendente(db, hoje, defasagem = 2) {
-  const { data: ultima } = await db.from('conferencia_faturas_rodadas').select('janela_fim').order('janela_fim', { ascending: false }).limit(1).maybeSingle();
-  if (ultima?.janela_fim) return janelaConferencia(hoje, ultima.janela_fim, defasagem);
-  const { data: ultima_p } = await db.from('ia_perguntas').select('pergunta').eq('categoria', 'TAREFA_FIXA').eq('origem->>tarefa_id', 'CONFERENCIA_FATURAS_EMAIL')
-    .order('criado_em', { ascending: false }).limit(1).maybeSingle();
-  const j = janelaDaPergunta(ultima_p?.pergunta);
-  if (!j) return janelaConferencia(hoje, null, defasagem);
-  return janelaConferencia(hoje, j.fim, defasagem);
 }

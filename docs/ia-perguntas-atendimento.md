@@ -94,7 +94,7 @@ explícitas.
 
 ### Tarefa fixa: conferência diária "faturas do e-mail x AMD"
 Toda segunda a sexta, a partir das 8h, o agendador (`api/ia-perguntas.js`, tabela `ia_tarefas_fixas`) cria na fila uma
-pergunta "Tarefa fixa" para o Claude. Ela já vem com a **janela de datas** (2 dias antes; segunda-feira cobre o fim de
+pergunta "Tarefa fixa" para o Claude. Ela já vem com a **janela de datas** (o dia anterior; segunda-feira cobre sexta e o fim de
 semana) e as **caixas** (faturas e EDI, editáveis no painel).
 
 1. `pegar <n>`. Depois, nas caixas indicadas, levante **todas** as faturas de frete recebidas na janela: corpo do e-mail,

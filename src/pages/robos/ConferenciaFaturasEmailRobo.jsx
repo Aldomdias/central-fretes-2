@@ -26,9 +26,9 @@ function ImportarLista({ tarefa, onImportado }) {
   const [janela, setJanela] = useState({ inicio: '', fim: '' });
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState('');
-  const abrir = async () => {
+  const abrir = () => {
     setAberto(true);
-    try { setJanela(await janelaSugerida(tarefa.config?.defasagem_dias)); } catch (e) { setErro(e.message); }
+    setJanela(janelaSugerida());
   };
   const importar = async () => {
     setOcupado(true); setErro('');
@@ -77,7 +77,7 @@ function CardTarefa({ tarefa, rodadas, onSalvar, onImportado }) {
       </div>
       <div>
         Entra sozinha na fila de <b>Perguntas para a IA</b> ({tarefa.atendente === 'CLAUDE' ? 'Claude' : tarefa.atendente}) às <b>{tarefa.hora}h</b> ({(tarefa.dias_semana || []).map((d) => DIAS[d]).join(', ')}).
-        Confere os e-mails de {tarefa.config?.defasagem_dias || 2} dias antes (segunda-feira cobre o fim de semana) contra a AMD.
+        Confere os e-mails do dia anterior (segunda-feira cobre sexta e o fim de semana) contra a AMD.
         {tarefa.ultima_geracao_em && <> Última geração: {dataHora(tarefa.ultima_geracao_em)}{tarefa.ultima_pergunta_numero ? ` (pergunta #${tarefa.ultima_pergunta_numero})` : ''}.</>}
       </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -91,7 +91,7 @@ function CardTarefa({ tarefa, rodadas, onSalvar, onImportado }) {
           {' '}{ultima.total} fatura(s) no e-mail: {ultima.integradas} integradas, <b style={{ color: '#c53030' }}>{ultima.nao_integradas} não integradas</b>, {ultima.divergentes} com valor diferente
           {ultima.pergunta_numero ? ` · resposta na pergunta #${ultima.pergunta_numero}` : ''}
         </div>
-      ) : <div style={{ color: '#c05621', fontWeight: 600 }}>Nenhuma conferência gravada ainda. Os dias pendentes entram no próximo pedido (até 10 dias).</div>}
+      ) : <div style={{ color: '#c05621', fontWeight: 600 }}>Nenhuma conferência gravada ainda. Cada dia tem o seu pedido na fila.</div>}
       <ImportarLista tarefa={tarefa} onImportado={onImportado} />
     </div>
   );
