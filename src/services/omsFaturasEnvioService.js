@@ -92,7 +92,7 @@ async function transmitir(envio, nomeAuditor) {
  * semVerificacaoPartidas: quando true, nao bloqueia o envio por CT-es sem partida nem compensados.
  * Use apenas para AUDITORIA_FUTURA, onde a gestao autorizou pagar antes da auditoria estar completa.
  */
-export async function liberarFaturaNoOms({ fatura, nomeAuditor, semVerificacaoPartidas = false }) {
+export async function liberarFaturaNoOms({ fatura, nomeAuditor, semVerificacaoPartidas = false, forcarReenvio = false }) {
   if (!omsInvoiceIdValido(fatura?.oms_invoice_id)) {
     return { resultado: 'sem_id', mensagem: 'Fatura sem Id do OMS: reimporte a planilha de faturas da Verum (coluna "Id") para enviar ao SAP.' };
   }
@@ -118,7 +118,9 @@ export async function liberarFaturaNoOms({ fatura, nomeAuditor, semVerificacaoPa
   // Situacao antes de liberar (5.3). Falha na consulta nao impede o envio: o lote tem as mesmas travas.
   try {
     const s = await consultarFatura(omsInvoiceId);
-    if (s.state === 'queuedForErp' || s.state === 'sentToErp') return { resultado: 'ja_liberada', mensagem: s.state === 'sentToErp' ? 'OMS: fatura já enviada ao SAP.' : 'OMS: fatura já está na fila do SAP.' };
+    // forcarReenvio: fatura presa na fila recebe um pedido novo. Ja enviada ao SAP nunca reenvia (duplicaria).
+    if (s.state === 'sentToErp') return { resultado: 'ja_liberada', mensagem: 'OMS: fatura já enviada ao SAP.' };
+    if (s.state === 'queuedForErp' && !forcarReenvio) return { resultado: 'ja_liberada', mensagem: 'OMS: fatura já está na fila do SAP.' };
     if (s.state === 'blocked') {
       const codes = (s.blockingChecks || []).map((c) => c.code).join(', ');
       const explicacoes = explicarTravasOms(s.blockingChecks || []);
@@ -126,7 +128,10 @@ export async function liberarFaturaNoOms({ fatura, nomeAuditor, semVerificacaoPa
       return { resultado: 'bloqueada', explicacoes, duplicadas, mensagem: `OMS: liberação bloqueada (${codes || 'trava dura'}). Resolva no OMS e envie de novo.` };
     }
     if (s.state === 'processing') return { resultado: 'pendente', mensagem: 'OMS: fatura ainda em processamento em outro lote. Tente de novo em 1 minuto.' };
-  } catch { /* segue */ }
+  } catch (e) {
+    // Envio comum segue (o lote tem as mesmas travas); o forcado exige saber que o SAP ainda nao recebeu.
+    if (forcarReenvio) return { resultado: 'erro', mensagem: `Reenvio não feito: não foi possível consultar a fatura no OMS (${e.message}).` };
+  }
 
   const requestId = (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`);
   // performedBy gravado no corpo: reenvio (inclusive pelo cron) tem de ser identico, senao o OMS responde REQUEST_ID_REUSED.

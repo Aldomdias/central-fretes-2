@@ -64,6 +64,17 @@ export function proximaAcao(envio, agora = Date.now()) {
 }
 
 /**
+ * Fatura aceita na fila do SAP ha mais de 72 h sem sentToErp: libera o "Forcar reenvio" na tela.
+ * Olha o resultado, nao o status: "Atualizar status" troca o erro SAP_SEM_LEITURA_72H de volta para "enviado".
+ */
+export function paradaNaFilaSap(envio, agora = Date.now()) {
+  if (!envio || envio.sent_to_erp) return false;
+  if (!['queuedForErp', 'alreadyReleased'].includes(envio.outcome)) return false;
+  const desde = ts(envio.queued_for_erp_at) || ts(envio.created_at);
+  return desde > 0 && minutos(desde, agora) > LIMITE_SAP_HORAS * 60;
+}
+
+/**
  * Quando o OMS confirma que a fatura entrou na fila do SAP, o envio ao ERP fica registrado na propria fatura
  * (data_envio_erp, enviado_por, valor_enviado), sem depender de reimportar a planilha. null = ainda nao.
  */

@@ -48,6 +48,7 @@ import OmsCtesFaltantesPanel from '../components/OmsCtesFaltantesPanel';
 import { guardarXmlsOriginais, montarRegistroXml } from '../services/cteXmlOriginalService';
 import { importarIdsOmsDaPlanilha, resumirImportacaoIds } from '../services/omsIdFaturasService';
 import { ROTULO_ENVIO_OMS, STATUS_LIBERADOS_AMD, atualizarEnvioOms, estadoEnvioOms, faturasComMesmoCte, listarEnviosOms, liberarFaturaNoOms, liberarNoOmsAposAprovacao } from '../services/omsFaturasEnvioService';
+import { paradaNaFilaSap } from '../utils/omsEnvioPuro';
 import AlertaBloqueioOms from '../components/AlertaBloqueioOms';
 import { explicarTravasOms } from '../utils/omsEnvioPuro';
 import { getSupabaseClient as getSupabaseOms } from '../lib/supabaseClient';
@@ -4643,6 +4644,23 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
                   setEnviosOms((prev) => prev.map((e) => (e.id === novo.id ? novo : e)));
                 } catch (error) { setMensagemLiberacao(`OMS: ${error.message}`); } finally { setAtualizandoOms(false); }
               }}>{envio.status === 'enviando' ? 'Reenviar ao OMS' : 'Atualizar status'}</button>
+            )}
+            {paradaNaFilaSap(envio) && (
+              <button className="btn-secondary" disabled={atualizandoOms} onClick={async () => {
+                if (!window.confirm(`Fatura ${fatura.numero_fatura} parada na fila do SAP há mais de 72 h.\n\nConfira no SAP que ela não entrou. Enviar um novo pedido de liberação ao OMS?`)) return;
+                setAtualizandoOms(true);
+                try {
+                  const r = await liberarFaturaNoOms({ fatura, nomeAuditor: sessao?.nome || sessao?.email || 'Auditor', forcarReenvio: true });
+                  let novo = r.envio;
+                  setMensagemLiberacao(`OMS/SAP: ${r.mensagem}`);
+                  if (novo) setEnviosOms((prev) => [novo, ...prev.filter((e) => e.id !== novo.id)]);
+                  if (r.resultado === 'enviado') {
+                    novo = await atualizarEnvioOms(novo, sessao?.nome || sessao?.email || 'Auditor');
+                    setEnviosOms((prev) => [novo, ...prev.filter((e) => e.id !== novo.id)]);
+                    setMensagemLiberacao(`OMS/SAP: novo pedido enviado. Resposta do OMS: ${novo.outcome || novo.oms_status || 'em processamento'}.`);
+                  }
+                } catch (error) { setMensagemLiberacao(`OMS/SAP: ${error.message}`); } finally { setAtualizandoOms(false); }
+              }}>Forçar reenvio</button>
             )}
           </div>
         );
