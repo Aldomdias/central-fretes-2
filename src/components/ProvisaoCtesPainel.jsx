@@ -795,6 +795,30 @@ export default function ProvisaoCtesPainel() {
     }
   };
 
+  // Exporta exatamente o recorte da tabela (filtro de situacao, transportadora, canal), com chave e CNPJ.
+  const exportarLista = async () => {
+    if (!lista.length) return;
+    setProgresso('Gerando Excel da lista...');
+    try {
+      const filtros = [SITUACOES_PROVISAO[filtro] || filtro, transportadora, filtroCanal].filter(Boolean).join(' · ');
+      await exportarExcelMultiAbas({
+        nomeArquivo: `PROVISAO_CTES_LISTA_${calculadaPara}_${String(transportadora || filtro || 'todos').replace(/[^A-Za-z0-9]+/g, '_').slice(0, 40)}.xlsx`,
+        abas: [{
+          nome: 'CT-es da lista',
+          titulo: `CT-es da provisão — competência ${competenciaBr(calculadaPara)}`,
+          informacoes: [`Recorte da tela: ${filtros || 'todos'}`, `Gerado em ${new Date().toLocaleString('pt-BR')}`],
+          colunas: COLS_CTE,
+          linhas: linhasCte(lista, centrosAtivos),
+          totais: linhaTotal(COLS_CTE, { 2: `${num(lista.length)} CT-es`, 7: valorLista }),
+        }],
+      });
+    } catch (e) {
+      setErro(e.message || String(e));
+    } finally {
+      setProgresso('');
+    }
+  };
+
   const dadosLaudo = () => ({
     competencia: calculadaPara,
     geradoEm: new Date().toLocaleString('pt-BR'),
@@ -1316,8 +1340,9 @@ export default function ProvisaoCtesPainel() {
                 </>
               )}
 
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>
-                {num(lista.length)} CT-e(s) · {dinheiro(valorLista)}{transportadora ? ` · ${transportadora}` : ''}{filtroCanal ? ` · ${filtroCanal}` : ''}
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span>{num(lista.length)} CT-e(s) · {dinheiro(valorLista)}{transportadora ? ` · ${transportadora}` : ''}{filtroCanal ? ` · ${filtroCanal}` : ''}</span>
+                <button type="button" className="btn-secondary" style={{ padding: '2px 10px' }} disabled={!lista.length || Boolean(progresso)} onClick={exportarLista}>Baixar esta lista (Excel)</button>
               </div>
               <div className="sim-analise-tabela-wrap" style={{ maxHeight: 420, overflow: 'auto' }}>
                 <table className="sim-analise-tabela">
