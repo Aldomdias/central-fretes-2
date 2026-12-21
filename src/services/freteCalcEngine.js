@@ -1,4 +1,5 @@
 import { normalizarDocumentoTde, normalizarRegrasTde } from '../utils/tde.js';
+import { calcularFreteReforma } from '../utils/reformaTributaria.js';
 
 function toNumber(value) {
   if (value === null || value === undefined || value === '') return 0;
@@ -314,6 +315,23 @@ function resolverRegraExcedente({ cotacao = {}, pesoMin = 0, pesoLimite = 0, fai
   };
 }
 
+// Camada da Reforma Tributaria: unico ponto em que ela entra no calculo (todas as telas passam aqui).
+// `subtotal` continua sendo o frete pela tabela; com a regra ativa, `total` vira o bruto com CBS/IBS.
+function aplicarReforma(resultado, generalidades) {
+  const reforma = generalidades.reforma;
+  if (!reforma) return resultado;
+  const memoria = calcularFreteReforma({
+    freteTabela: resultado.subtotal,
+    config: reforma.config,
+    contexto: reforma.contexto,
+    dataReferencia: reforma.dataReferencia,
+    aliquotaIcms: deveAplicarIcms(generalidades) ? generalidades.aliquotaIcms : 0,
+  });
+  memoria.total_sem_reforma = resultado.total;
+  if (!memoria.regra_aplicada) return { ...resultado, reforma: memoria };
+  return { ...resultado, icms: memoria.icms, total: memoria.frete_bruto, reforma: memoria };
+}
+
 export function calcularFretePercentual({ rota = {}, cotacao = {}, generalidades = {}, taxaDestino = {}, pesoKg = 0, valorNf = 0, documentoDestinatario = '' }) {
   const peso = toNumber(pesoKg);
   const nf = toNumber(valorNf);
@@ -336,7 +354,7 @@ export function calcularFretePercentual({ rota = {}, cotacao = {}, generalidades
   const subtotal = subtotalSemEmergencial + valorEmergencial;
   const icms = deveAplicarIcms(generalidades) ? calcularIcmsPorDentro(subtotal, generalidades.aliquotaIcms) : 0;
 
-  return {
+  return aplicarReforma({
     tipoCalculo: 'PERCENTUAL',
     valorBase,
     subtotal,
@@ -359,7 +377,7 @@ export function calcularFretePercentual({ rota = {}, cotacao = {}, generalidades
       minimoAplicavel,
     },
     taxas,
-  };
+  }, generalidades);
 }
 
 export function calcularFreteFaixaPeso({ rota = {}, cotacao = {}, generalidades = {}, taxaDestino = {}, pesoKg = 0, valorNf = 0, documentoDestinatario = '' }) {
@@ -405,7 +423,7 @@ export function calcularFreteFaixaPeso({ rota = {}, cotacao = {}, generalidades 
   const subtotal = subtotalSemEmergencial + valorEmergencial;
   const icms = deveAplicarIcms(generalidades) ? calcularIcmsPorDentro(subtotal, generalidades.aliquotaIcms) : 0;
 
-  return {
+  return aplicarReforma({
     tipoCalculo: 'FAIXA_DE_PESO',
     valorBase,
     subtotal,
@@ -435,5 +453,5 @@ export function calcularFreteFaixaPeso({ rota = {}, cotacao = {}, generalidades 
       origemRegraExcedente,
     },
     taxas,
-  };
+  }, generalidades);
 }

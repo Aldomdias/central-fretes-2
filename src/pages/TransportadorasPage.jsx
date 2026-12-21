@@ -1,3 +1,5 @@
+import ReformaTransportadoraSection, { GeneralidadeCbsIbs } from '../components/reforma/ReformaTransportadoraSection';
+import { ehGrupoReforma } from '../utils/reformaTributaria.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { opcoesTaxasVerum, VERUM_VERSAO_SEM_TAXA_PADRAO, excessoVerum, resolverGrupoVerum } from '../utils/verumTaxas';
@@ -1329,6 +1331,7 @@ function GeneralidadesTab({ transportadoraId, origem, store, grupoTabelaAlternat
         </div>
         <div className="field full-span"><label>Observações</label><input value={form.observacoes} onChange={(e) => update('observacoes', e.target.value)} /></div>
       </div>
+      <GeneralidadeCbsIbs />
       <div className="actions-right top-space" style={{ alignItems: 'center', gap: 12 }}>
         {feedback === 'ok' ? <span style={{ color: '#166534', fontWeight: 600, fontSize: 13 }}>✓ Generalidades desta origem salvas diretamente no Supabase.</span> : null}
         {feedback.startsWith('erro:') ? <span style={{ color: '#b91c1c', fontWeight: 600, fontSize: 13 }}>{feedback.slice(5)}</span> : null}
@@ -2862,6 +2865,7 @@ function OrigensList({ transportadora, onBack, onOpenOrigin, store, sessao }) {
       <CanalInvertidoSection transportadora={transportadora} store={store} />
       <OperaLotacaoSection transportadora={transportadora} store={store} />
       <AntecipacaoSection transportadora={transportadora} store={store} />
+      <ReformaTransportadoraSection transportadora={transportadora} podeEditar={podeEditar} usuario={sessao?.email || sessao?.nome || ''} />
       <CnpjsAdicionaisTransportadoraSection transportadora={transportadora} podeEditar={podeEditar} />
       <LotacaoTransportadoraSection
         transportadora={transportadora}
@@ -3640,11 +3644,11 @@ function VigenciaTabelaAlternativa({ vigencia, onSalvar }) {
 function gruposAlternativosDaOrigem(origem) {
   const grupos = new Set();
   [...(origem?.rotas || []), ...(origem?.cotacoes || [])].forEach((item) => {
-    if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
+    if (item?.grupoTabelaAlternativa && !ehGrupoReforma(item.grupoTabelaAlternativa)) grupos.add(String(item.grupoTabelaAlternativa));
   });
-  (origem?.gruposAlternativos || []).forEach((grupo) => grupos.add(String(grupo)));
+  (origem?.gruposAlternativos || []).filter((grupo) => !ehGrupoReforma(grupo)).forEach((grupo) => grupos.add(String(grupo)));
   (origem?.generalidadesAlternativas || []).forEach((item) => {
-    if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
+    if (item?.grupoTabelaAlternativa && !ehGrupoReforma(item.grupoTabelaAlternativa)) grupos.add(String(item.grupoTabelaAlternativa));
   });
   return Array.from(grupos).sort((a, b) => a.localeCompare(b));
 }
@@ -3657,12 +3661,12 @@ function gruposAlternativosDaOrigem(origem) {
 function contarTabelasAlternativasOrigem(origem) {
   const grupos = new Set();
   [...(origem?.rotas || []), ...(origem?.cotacoes || []), ...(origem?.taxasEspeciais || [])].forEach((item) => {
-    if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
+    if (item?.grupoTabelaAlternativa && !ehGrupoReforma(item.grupoTabelaAlternativa)) grupos.add(String(item.grupoTabelaAlternativa));
   });
   (origem?.generalidadesAlternativas || []).forEach((item) => {
-    if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
+    if (item?.grupoTabelaAlternativa && !ehGrupoReforma(item.grupoTabelaAlternativa)) grupos.add(String(item.grupoTabelaAlternativa));
   });
-  (origem?.gruposAlternativos || []).forEach((grupo) => grupos.add(String(grupo)));
+  (origem?.gruposAlternativos || []).filter((grupo) => !ehGrupoReforma(grupo)).forEach((grupo) => grupos.add(String(grupo)));
   return grupos.size;
 }
 
@@ -3680,7 +3684,7 @@ function BadgeTabelaAlternativa({ origem, style }) {
   if (!origemTemTabelaAlternativa(origem)) return null;
   const qtd = contarTabelasAlternativasOrigem(origem);
   // Reajuste com vigência: mostra "desde dd/mm/aaaa" (a vigência mais recente).
-  const inicios = Object.values(origem?.vigenciasAlternativas || {}).map((v) => v?.inicio).filter(Boolean).sort();
+  const inicios = Object.entries(origem?.vigenciasAlternativas || {}).filter(([grupo]) => !ehGrupoReforma(grupo)).map(([, v]) => v?.inicio).filter(Boolean).sort();
   if (inicios.length) {
     const maisRecente = inicios[inicios.length - 1];
     return (

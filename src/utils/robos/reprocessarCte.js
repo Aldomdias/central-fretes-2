@@ -184,7 +184,7 @@ export function gerarScriptExportacaoVbs({ dataInicial, dataFinal = '', pasta = 
     ...abrirTransacaoVbs(),
     `session.findById("wnd[0]/usr/ctxtS_DATA-LOW").Text = ${vbsStr(dataInicial)}`,
     'session.findById("wnd[0]/usr/chkP_ERRO").Selected = False',
-    'session.findById("wnd[0]/usr/chkP_TODE").Selected = True',
+    'session.findById("wnd[0]/usr/chkP_TODE").Selected = False',
     ...(dataFinal
       ? [`session.findById("wnd[0]/usr/ctxtS_DATA-HIGH").Text = ${vbsStr(dataFinal)}`]
       : [
@@ -281,7 +281,7 @@ export function gerarScriptReprocessarVbs({ chaves = [], dataInicial, dataFinal 
     '',
     "    ' marca opcoes e executa",
     '    session.findById("wnd[0]/usr/chkP_ERRO").Selected = False',
-    '    session.findById("wnd[0]/usr/chkP_TODE").Selected = True',
+    '    session.findById("wnd[0]/usr/chkP_TODE").Selected = False',
     '    session.findById("wnd[0]/tbar[1]/btn[8]").press',
     '',
     "    ' reprocessa tudo o que apareceu na grade",

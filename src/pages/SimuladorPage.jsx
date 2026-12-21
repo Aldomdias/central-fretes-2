@@ -1,3 +1,4 @@
+import SeloReforma, { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import { criarGerencialReajuste, acumularGerencialReajuste, consolidarGerenciaisReajuste } from '../utils/laudoGerencialReajuste';
 import { LaudoGerencialReajuste } from '../components/laudos/LaudoGerencialReajuste';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -1067,6 +1068,7 @@ function ResultadoCard({ item }) {
         <div>
           <span>Frete final</span>
           <strong>{formatMoney(item.total)}</strong>
+          <SeloReforma reforma={item.reforma} />
         </div>
         <div>
           <span>% sobre NF</span>
@@ -4026,6 +4028,7 @@ async function processarLinhasSimulacaoRealizado(estado, { rows = [], baseOnline
       todosResultados: resultado.slice(0, 8).map((r) => ({
         transportadora: r.transportadora,
         total: r.total,
+        reforma: r.reforma || null,
         ranking: r.ranking,
         origem: r.origem,
         detalhes: r.detalhes || null,
@@ -8943,6 +8946,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
         <h1>Simulador de fretes</h1>
         <p>Simulação com base nas tabelas reais importadas por transportadora, origem, rota, cotação e taxas especiais.</p>
         <BaseCtesStatus />
+        <DataReferenciaReforma />
       </div>
 
       <div className="sim-tabs sim-tabs-polished">
@@ -11905,7 +11909,7 @@ export default function SimuladorPage({ transportadoras = [] }) {
                                                     <tr key={ri} style={{ background: ri === 0 ? '#f0fdf4' : undefined }}>
                                                       <td style={{ padding: '2px 4px', color: ri === 0 ? '#15803d' : '#64748b', fontWeight: ri === 0 ? 700 : undefined }}>{ri + 1}º</td>
                                                       <td style={{ padding: '2px 4px', fontWeight: ri === 0 ? 700 : undefined }}>{r.transportadora}</td>
-                                                      <td style={{ textAlign: 'right', padding: '2px 4px' }}>{formatMoney(r.total)}</td>
+                                                      <td style={{ textAlign: 'right', padding: '2px 4px' }}>{formatMoney(r.total)}<SeloReforma reforma={r.reforma} /></td>
                                                       <td style={{ textAlign: 'right', padding: '2px 4px', color: item.valorNF > 0 && (r.total / item.valorNF) * 100 < 1 ? '#dc2626' : undefined }}>{item.valorNF > 0 ? formatPercent((r.total / item.valorNF) * 100) : '—'}</td>
                                                     </tr>
                                                   ))}

@@ -1,4 +1,5 @@
 import { calcularFreteFaixaPeso, calcularFretePercentual } from '../services/freteCalcEngine.js';
+import { getDataSimulacao, prepararReforma, transportadorasNaData, valorComparacao } from './reformaTributaria.js';
 import { toNumberRealizado, normalizeTextRealizado } from './realizadoCtes.js';
 import { encontrarLinhaGradePorPeso, normalizarCanalGrade, normalizarGradeFrete } from './gradeFreteConfig.js';
 import { CANAL_A_DEFINIR } from './canalTransportadora.js';
@@ -60,7 +61,7 @@ export function ordenarCalculadosPorCriterio(calculados = [], canal = '', config
   const lista = (calculados || []).filter(Boolean);
   const cfg = normalizarConfigScoreB2c(config);
   const canalNormalizado = categoriaCanalRealizado(canal);
-  const ordenarPreco = (a, b) => toNumber(a.total) - toNumber(b.total) || toNumber(a.prazo) - toNumber(b.prazo) || String(a.transportadora || '').localeCompare(String(b.transportadora || ''), 'pt-BR');
+  const ordenarPreco = (a, b) => valorComparacao(a) - valorComparacao(b) || toNumber(a.prazo) - toNumber(b.prazo) || String(a.transportadora || '').localeCompare(String(b.transportadora || ''), 'pt-BR');
 
   if (!cfg.usarPonderadoB2c || canalNormalizado !== 'B2C') {
     return [...lista].sort(ordenarPreco).map((item) => ({
@@ -72,7 +73,7 @@ export function ordenarCalculadosPorCriterio(calculados = [], canal = '', config
     }));
   }
 
-  const menorPreco = Math.min(...lista.map((item) => toNumber(item.total)).filter((n) => n > 0));
+  const menorPreco = Math.min(...lista.map((item) => valorComparacao(item)).filter((n) => n > 0));
   const menorPrazo = Math.min(...lista.map((item) => toNumber(item.prazo)).filter((n) => n > 0));
   if (!Number.isFinite(menorPreco) || !Number.isFinite(menorPrazo) || menorPreco <= 0 || menorPrazo <= 0) {
     return [...lista].sort(ordenarPreco);
@@ -84,7 +85,7 @@ export function ordenarCalculadosPorCriterio(calculados = [], canal = '', config
 
   return lista
     .map((item) => {
-      const precoRelativo = toNumber(item.total) > 0 ? toNumber(item.total) / menorPreco : Infinity;
+      const precoRelativo = valorComparacao(item) > 0 ? valorComparacao(item) / menorPreco : Infinity;
       const prazoRelativo = toNumber(item.prazo) > 0 ? toNumber(item.prazo) / menorPrazo : Infinity;
       const scorePonderado = (pesoPrecoNorm * precoRelativo) + (pesoPrazoNorm * prazoRelativo);
       return {
@@ -769,6 +770,7 @@ export function calcularItemTabela({ transportadora, origem, rota, cte, gradeCan
     aliquotaIcms: icmsInfo.aliquota,
     tde: transportadora?.tde ?? 0,
     tdeCnpjs: Array.isArray(transportadora?.tdeCnpjs) ? transportadora.tdeCnpjs : [],
+    reforma: prepararReforma({ transportadora, origem }),
   };
   if (typeof window !== 'undefined' && (cte.numeroCte === '1600282' || cte.chaveCte === '1600282')) {
     console.log('[DEBUG TDE] calcularItemTabela 1600282', {
@@ -808,6 +810,7 @@ export function calcularItemTabela({ transportadora, origem, rota, cte, gradeCan
     pesoMaxFaixa: toNumber(cotacao.pesoMax ?? cotacao.pesoLimite),
     tipoCalculo,
     total: calculo.total,
+    reforma: calculo.reforma || null,
     percentualSobreNF: valorNF > 0 ? (calculo.total / valorNF) * 100 : 0,
     detalhes: {
       frete: {
@@ -873,7 +876,8 @@ function statusOrigemAtivoRealizado(status) {
   return normalizado === 'ATIVA' || normalizado === 'ATIVO';
 }
 
-export function construirIndiceFretesPorRota(transportadoras = [], municipios = []) {
+export function construirIndiceFretesPorRota(transportadorasBase = [], municipios = []) {
+  const transportadoras = transportadorasNaData(transportadorasBase, getDataSimulacao());
   const mapasIbge = montarMapasIbge(municipios);
   const index = new Map();
   const stats = { transportadoras: 0, origens: 0, rotas: 0, rotasComIbge: 0, rotasSemIbge: 0, rotasCepSemIbge: 0, chavesRota: 0 };
@@ -1016,6 +1020,7 @@ export function construirEscopoTransportadoraSimulada({ transportadoras = [], no
 function montarDetalhe({ cte, escolhido, lider, substituta, ranking, rankingCalculado }) {
   const valorRealizado = toNumber(cte.valorCte);
   const valorSimulado = toNumber(escolhido.total);
+  const reforma = escolhido.reforma || null;
   const valorNF = toNumber(cte.valorNF);
   const impacto = valorRealizado - valorSimulado;
   const economizaria = impacto > 0.009;
@@ -1092,6 +1097,7 @@ function montarDetalhe({ cte, escolhido, lider, substituta, ranking, rankingCalc
     freteSubstituta: rankingCalculado ? (substituta?.total || 0) : 0,
     percentualRealizado: valorNF > 0 ? (valorRealizado / valorNF) * 100 : 0,
     percentualSimulado: valorNF > 0 ? (valorSimulado / valorNF) * 100 : 0,
+    reforma,
     origemValidada: Boolean(escolhido.origemValidada),
     detalhes: escolhido.detalhes,
   };

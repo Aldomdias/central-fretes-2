@@ -1,3 +1,4 @@
+import SeloReforma, { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buscarBaseSimulacaoDb,
@@ -1110,6 +1111,7 @@ export default function RealizadoPage({ transportadoras = [] }) {
     <div className="page-shell realizado-page">
       <div className="page-top between">
         <div className="page-header">
+          <DataReferenciaReforma />
           <div className="amd-mini-brand">AMD Log • Base realizada</div>
           <h1>Realizado CT-e</h1>
           <p>
@@ -1379,7 +1381,7 @@ export default function RealizadoPage({ transportadoras = [] }) {
                         <td>{item.ganharia}</td>
                         <td>{formatPercent(item.aderencia)}</td>
                         <td>{formatCurrency(item.valorRealizado)}</td>
-                        <td>{formatCurrency(item.valorSimulado)}</td>
+                        <td>{formatCurrency(item.valorSimulado)}<SeloReforma reforma={item.reforma} /></td>
                         <td>{formatCurrency(item.economia)}</td>
                       </tr>
                     ))}
@@ -1437,7 +1439,7 @@ export default function RealizadoPage({ transportadoras = [] }) {
                       <td>{item.transportadoraRealizada}</td>
                       <td>{item.origem} → {item.cidadeDestino}/{item.ufDestino}</td>
                       <td>{formatCurrency(item.valorRealizado)}</td>
-                      <td>{formatCurrency(item.valorSimulado)}</td>
+                      <td>{formatCurrency(item.valorSimulado)}<SeloReforma reforma={item.reforma} /></td>
                       <td className={item.impacto >= 0 ? 'positivo' : 'negativo'}>{formatCurrency(item.impacto)}</td>
                       <td>{item.ranking}º {item.ganharia ? '• ganharia' : ''}</td>
                       <td><button className="link-btn" onClick={() => setDetalheAberto(detalheAberto === item.id ? null : item.id)}>Detalhe</button></td>

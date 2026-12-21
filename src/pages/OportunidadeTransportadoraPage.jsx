@@ -1,9 +1,11 @@
+import { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import BaseCtesStatus from '../components/BaseCtesStatus';
 import { buscarBaseSimulacaoPorRotasDb, carregarMunicipiosIbgeDb } from '../services/freteDatabaseService';
 import { normalizarTransportadoras, processarCte } from '../services/auditoriaCteProcessamentoService';
+import { getDataSimulacao } from '../utils/reformaTributaria.js';
 import { categoriaCanalRealizado, montarMapasIbge, resolverIbgeLocal } from '../utils/realizadoLocalEngine';
 import { filtrarCpComercialCte } from '../services/cteBasePolicy';
 import { carregarReajustesSupabase } from '../services/reajustesSupabaseService';
@@ -343,7 +345,7 @@ function simularTodas(cte, candidatas, ibgeOrigemReal, ibgeDestino, cidadeOrigem
     const transpRecorte = limitarTransportadoraParaCte(transp, ibgeOrigemReal, ibgeDestino, cidadeOrigemReal);
     const teste = { ...cteBase, transportadora: transpRecorte.nome, nome_transportadora: transpRecorte.nome };
     let r;
-    try { r = processarCte(teste, [transpRecorte]); } catch { statusCounts.OUTRO += 1; continue; }
+    try { r = processarCte(teste, [transpRecorte], null, '', { dataReferencia: getDataSimulacao() }); } catch { statusCounts.OUTRO += 1; continue; }
     const st = r.status_calculo || 'OUTRO';
     statusCounts[st in statusCounts ? st : 'OUTRO'] += 1;
     if (st !== 'CALCULADO') continue;
@@ -1211,6 +1213,7 @@ export default function OportunidadeTransportadoraPage() {
         <h1>Oportunidade por Transportadora</h1>
         <p>Custo realizado vs. melhor cenário simulado, por transportadora e origem — mesma origem, trocando quem opera. Alvo de redução para a negociação puxada pela baixa do diesel.</p>
         <BaseCtesStatus />
+        <DataReferenciaReforma />
       </div>
 
       {erro && <div className="sim-alert error">{erro}</div>}

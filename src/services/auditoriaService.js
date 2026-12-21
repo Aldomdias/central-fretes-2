@@ -1,3 +1,4 @@
+import { colunasReforma } from '../utils/reformaColunas.js';
 /**
  * auditoriaService.js
  *
@@ -1192,6 +1193,7 @@ export function exportarCtesDetalhadoExcel(registros = [], competencia = '') {
       Subtotal: det.subtotal !== undefined ? Number(toNumber(det.subtotal)).toFixed(2) : '',
       ICMS: det.icms !== undefined ? Number(toNumber(det.icms)).toFixed(2) : '',
       Taxas: det.taxas !== undefined ? Number(toNumber(det.taxas)).toFixed(2) : '',
+      ...colunasReforma(r),
     };
   });
 

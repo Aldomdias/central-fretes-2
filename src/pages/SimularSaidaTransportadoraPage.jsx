@@ -1,8 +1,10 @@
+import { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import BaseCtesStatus from '../components/BaseCtesStatus';
 import { buscarBaseSimulacaoPorRotasDb, carregarCadastroCnpjTransportadorasDb, carregarMunicipiosIbgeDb } from '../services/freteDatabaseService';
 import { normalizarTransportadoras, processarCte } from '../services/auditoriaCteProcessamentoService';
+import { getDataSimulacao } from '../utils/reformaTributaria.js';
 import { categoriaCanalRealizado, montarMapasIbge, resolverIbgeLocal } from '../utils/realizadoLocalEngine';
 import { aplicarPoliticaBaseCte, isCpsLogCte, isEbazarCte } from '../services/cteBasePolicy';
 import { intervaloEmissao, janelasEmissao, localPadronizado, montarMunicipioPorIbge, pesoComoSimuladorRealizado, rotuloLocal } from '../utils/saidaTransportadoraRecorte';
@@ -168,7 +170,7 @@ function simularSubstitutas(cte, base, candidatas, ibgeOrigemReal, ibgeDestino, 
     if (nomesExcluir.has(norm(transp.nome))) continue;
     const teste = { ...cteBase, transportadora: transp.nome, nome_transportadora: transp.nome };
     let r;
-    try { r = processarCte(teste, base, null, transp.nome, OPCOES_MOTOR); } catch { continue; }
+    try { r = processarCte(teste, base, null, transp.nome, { ...OPCOES_MOTOR, dataReferencia: getDataSimulacao() }); } catch { continue; }
     if (r.status_calculo !== 'CALCULADO') continue;
     if (!cidadeBate(normCmp(r.detalhes_calculo?.origem_cidade), origemRealCmp)) continue;
     const total = safeNum(r.valor_calculado);
@@ -195,7 +197,7 @@ function calcComTransportadora(cte, base, nome, ibgeOrigemReal, ibgeDestino, cid
     nome_transportadora: nome,
   };
   let r;
-  try { r = processarCte(cteBase, base, null, nome, OPCOES_MOTOR); } catch { return null; }
+  try { r = processarCte(cteBase, base, null, nome, { ...OPCOES_MOTOR, dataReferencia: getDataSimulacao() }); } catch { return null; }
   if (r.status_calculo !== 'CALCULADO') return null;
   if (!cidadeBate(normCmp(r.detalhes_calculo?.origem_cidade), normCmp(cidadeOrigemReal))) return null;
   const total = safeNum(r.valor_calculado);
@@ -1184,6 +1186,7 @@ export default function SimularSaidaTransportadoraPage() {
         <h1>Simular Saída de Transportadora</h1>
         <p>Se esta transportadora saísse hoje, quanto custaria rodar as rotas dela com as melhores substitutas disponíveis — e como isso se compara a aceitar um reajuste.</p>
         <BaseCtesStatus />
+        <DataReferenciaReforma />
       </div>
       {autoAviso && (
         <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: '10px 16px', margin: '0 0 1rem', fontSize: '0.84rem', color: '#1e3a8a' }}>

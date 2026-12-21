@@ -1,3 +1,4 @@
+import { getDataSimulacao, transportadorasNaData } from './reformaTributaria.js';
 function texto(value) {
   return String(value ?? '').trim();
 }
@@ -854,7 +855,9 @@ function taxaDestinoDaBaseOficial(taxa = {}) {
   };
 }
 
-export function converterTransportadoraOficialParaNegociacao(transportadora = {}, opcoes = {}) {
+export function converterTransportadoraOficialParaNegociacao(transportadoraBase = {}, opcoes = {}) {
+  // Tabela efetivada na reforma: copia so a versao que vale na data de referencia.
+  const [transportadora] = transportadorasNaData([transportadoraBase], getDataSimulacao());
   const canalFiltro = normalizarCanal(opcoes.canal || '');
   const origemFiltro = normalizarChave(opcoes.origem || '');
 

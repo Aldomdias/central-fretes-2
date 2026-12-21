@@ -1,8 +1,10 @@
+import { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import BaseCtesStatus from '../components/BaseCtesStatus';
 import { buscarBaseSimulacaoPorRotasDb, carregarBaseFiltradaPorCidadesOrigemDb, carregarMunicipiosIbgeDb, listarTransportadorasPorCidadesOrigemDb } from '../services/freteDatabaseService';
 import { normalizarTransportadoras, processarCte } from '../services/auditoriaCteProcessamentoService';
+import { getDataSimulacao } from '../utils/reformaTributaria.js';
 import { categoriaCanalRealizado, montarMapasIbge, resolverIbgeLocal } from '../utils/realizadoLocalEngine';
 import { filtrarCpComercialCte } from '../services/cteBasePolicy';
 import { resolverPesoCteRealizado } from '../utils/pesoRealizadoSimulador';
@@ -255,7 +257,7 @@ function simularTodas(cte, base, candidatas, ibgeOrigem, ibgeDestino, cidadeOrig
     let r;
     // Passa só a tabela da própria transportadora (array estável, p/ o cache do motor) e sem o comparativo de pesos:
     // aqui só interessa o valor calculado, e varrer a malha inteira a cada CT-e levava segundos por CT-e.
-    try { r = processarCte({ ...cteBase, transportadora: transp.nome, nome_transportadora: transp.nome }, baseUnitaria(transp, base), null, '', { semComparativoPesos: true }); } catch (e) { if (diag) { const m = `erro: ${e?.message || e}`; diag[m] = (diag[m] || 0) + 1; } continue; }
+    try { r = processarCte({ ...cteBase, transportadora: transp.nome, nome_transportadora: transp.nome }, baseUnitaria(transp, base), null, '', { semComparativoPesos: true, dataReferencia: getDataSimulacao() }); } catch (e) { if (diag) { const m = `erro: ${e?.message || e}`; diag[m] = (diag[m] || 0) + 1; } continue; }
     if (r.status_calculo !== 'CALCULADO') {
       if (diag) { const m = `${r.status_calculo || 'sem status'}${r.motivo_calculo || r.observacao ? ` (${String(r.motivo_calculo || r.observacao).slice(0, 80)})` : ''}`; diag[m] = (diag[m] || 0) + 1; }
       continue;
@@ -1014,6 +1016,7 @@ export default function TabelaPadraoB2cPage() {
         <h1>Tabela Padrão B2C</h1>
         <p>Gera a tabela Black B2C all-in para toda a malha nacional. Ranqueia as transportadoras por CD, município IBGE e faixa de peso, calcula o preço ponderado e entrega os arquivos prontos no formato Verum.</p>
         <BaseCtesStatus />
+        <DataReferenciaReforma />
       </div>
 
       {erro && <div className="sim-alert error">{erro}</div>}

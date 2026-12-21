@@ -1,4 +1,5 @@
 import { simularRealizadoLocalRapido } from '../utils/realizadoLocalEngine';
+import { aplicarPayloadReforma } from '../utils/reformaTributaria.js';
 
 function postProgress(payload) {
   self.postMessage({ type: 'progress', ...payload });
@@ -7,6 +8,7 @@ function postProgress(payload) {
 self.onmessage = async (event) => {
   const msg = event.data || {};
   if (msg.type !== 'simular-realizado-local') return;
+  aplicarPayloadReforma(msg);
 
   try {
     const result = await simularRealizadoLocalRapido({

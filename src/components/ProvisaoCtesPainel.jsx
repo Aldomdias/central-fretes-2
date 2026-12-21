@@ -1,3 +1,4 @@
+import { aliquotaNaData, getContextoReforma, paraDataIso } from '../utils/reformaTributaria.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { exportarExcelMultiAbas } from '../utils/exportarExcelFormatado';
 import {
@@ -116,6 +117,16 @@ function linhasNf(lista, centros) {
 const somaCol = (linhas, i) => linhas.reduce((a, l) => a + Number(l[i] || 0), 0);
 const pctDe = (q, t) => (t ? (q / t) * 100 : 0);
 // Linha de total alinhada as colunas: { indiceColuna: valor }, rotulo na 1a.
+// Lista de transportadoras que nao entram na provisao (ex.: CT-e de compra). Casa por palavra inteira,
+// sem acento/caixa: "CLI" tira "CLI TRANSPORTES" mas nao "CLINICA".
+const CHAVE_EXCLUSOES = 'provisao_transportadoras_excluidas';
+const normalizarNome = (v) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+const carregarExclusoes = () => { try { const l = JSON.parse(window.localStorage.getItem(CHAVE_EXCLUSOES) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
+const termoExcluido = (nome, termos) => {
+  const n = ` ${normalizarNome(nome)} `;
+  return termos.find((t) => { const x = normalizarNome(t); return x && n.includes(` ${x} `); }) || '';
+};
+
 const linhaTotal = (colunas, valores) => colunas.map((_, i) => (i === 0 ? 'Total' : valores[i] ?? ''));
 
 export default function ProvisaoCtesPainel() {
@@ -158,7 +169,17 @@ export default function ProvisaoCtesPainel() {
   const [ctesAntInfo, setCtesAntInfo] = useState(null); // { qtd, valor } dos meses anteriores incluídos
 
   // Provisao salva e' um retrato: as flags de CP / CPS LOG so valem no calculo ao vivo.
-  const itens = useMemo(() => (snapshot || !itensTodos ? itensTodos : itensTodos.filter((c) => !c.grupo_cp || flagsCp[c.grupo_cp])), [itensTodos, snapshot, flagsCp]);
+  const [exclusoes, setExclusoes] = useState(carregarExclusoes);
+  const [novaExclusao, setNovaExclusao] = useState('');
+  const [mostrarExclusoes, setMostrarExclusoes] = useState(false);
+  const salvarExclusoes = (lista) => { setExclusoes(lista); try { window.localStorage.setItem(CHAVE_EXCLUSOES, JSON.stringify(lista)); } catch {} setTransportadora(''); setVisiveis(PAGINA); setVisiveisNf(PAGINA); };
+  const adicionarExclusao = () => {
+    const t = novaExclusao.trim();
+    if (!t || exclusoes.some((x) => normalizarNome(x) === normalizarNome(t))) { setNovaExclusao(''); return; }
+    salvarExclusoes([...exclusoes, t]); setNovaExclusao('');
+  };
+  const exclusoesAtivas = snapshot ? [] : exclusoes;
+  const itens = useMemo(() => (snapshot || !itensTodos ? itensTodos : itensTodos.filter((c) => (!c.grupo_cp || flagsCp[c.grupo_cp]) && !termoExcluido(c.transportadora, exclusoesAtivas))), [itensTodos, snapshot, flagsCp, exclusoes]);
   // Sem impostos: deduz ICMS + PIS + COFINS (modo matriz) ou percentual fixo de cada CT-e.
   const itensAjustados = useMemo(() => {
     if (!itens || !semImpostos) return itens;
@@ -171,12 +192,16 @@ export default function ProvisaoCtesPainel() {
     const cofins = Number(cofinsPct || 0) / 100;
     return itens.map((c) => {
       const aliq = (resolverAliquotaIcmsUfContexto({ ufOrigem: c.uf_origem, ufDestino: c.uf_destino }) || 0) / 100;
-      const fator = (1 - aliq) * (1 - pis) * (1 - cofins);
+      const reforma = getContextoReforma();
+      const emissao = paraDataIso(c.data_emissao);
+      const fator = reforma?.ativo && emissao >= reforma.dataInicio
+        ? (1 - aliq) / (1 + aliquotaNaData(reforma, emissao).total / 100)
+        : (1 - aliq) * (1 - pis) * (1 - cofins);
       if (fator >= 1) return c;
       return { ...c, valor_cte: Number(c.valor_cte || 0) * fator };
     });
   }, [itens, semImpostos, modoImpostos, pisPct, cofinsPct, deducaoFixaPct]);
-  const nfs = useMemo(() => (snapshot || !nfsTodas ? nfsTodas : nfsTodas.filter((n) => !n.grupo_cp || flagsCp[n.grupo_cp])), [nfsTodas, snapshot, flagsCp]);
+  const nfs = useMemo(() => (snapshot || !nfsTodas ? nfsTodas : nfsTodas.filter((n) => (!n.grupo_cp || flagsCp[n.grupo_cp]) && !termoExcluido(n.transportadora, exclusoesAtivas))), [nfsTodas, snapshot, flagsCp, exclusoes]);
   // Quanto cada grupo pesa na provisao e no "a provisionar" do tracking.
   const resumoCp = useMemo(() => {
     if (snapshot || !itensTodos) return null;
@@ -198,12 +223,23 @@ export default function ProvisaoCtesPainel() {
     if (!foraPolitica || !resumoCp) return foraPolitica;
     const extras = Object.entries(GRUPOS_CP).filter(([k]) => !flagsCp[k] && resumoCp[k].emitidos)
       .map(([k, g]) => ({ nome: `${g.rotulo} (excluído)`, qtd: resumoCp[k].emitidos, valor: resumoCp[k].valorEmitido }));
+    if (exclusoesAtivas.length && itensTodos) {
+      const porTermo = {};
+      itensTodos.forEach((c) => {
+        if (c.grupo_cp && !flagsCp[c.grupo_cp]) return; // ja contado no grupo CP
+        const t = termoExcluido(c.transportadora, exclusoesAtivas);
+        if (!t) return;
+        const o = porTermo[t] || (porTermo[t] = { nome: `${t} (lista de exclusão)`, qtd: 0, valor: 0 });
+        o.qtd += 1; o.valor += Number(c.valor_cte || 0);
+      });
+      extras.push(...Object.values(porTermo));
+    }
     return {
       qtd: foraPolitica.qtd + extras.reduce((a, x) => a + x.qtd, 0),
       valor: foraPolitica.valor + extras.reduce((a, x) => a + x.valor, 0),
       porTomador: [...foraPolitica.porTomador, ...extras].sort((a, b) => b.valor - a.valor),
     };
-  }, [foraPolitica, resumoCp, flagsCp]);
+  }, [foraPolitica, resumoCp, flagsCp, exclusoes, itensTodos]);
 
   const atualizarHistorico = async () => {
     try {
@@ -1013,6 +1049,36 @@ export default function ProvisaoCtesPainel() {
                   </label>
                 );
               })}
+              <button type="button" className="btn-secondary" onClick={() => setMostrarExclusoes((v) => !v)}>
+                Transportadoras fora do relatório{exclusoes.length ? ` (${exclusoes.length})` : ''}
+              </button>
+            </div>
+          )}
+
+          {!snapshot && mostrarExclusoes && (
+            <div className="hint-box compact" style={{ marginBottom: 10 }}>
+              <div style={{ fontWeight: 700, marginBottom: 6 }}>Transportadoras que não entram na provisão (ex.: CT-e de compra)</div>
+              <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+                Digite o nome (ou parte dele, palavra inteira): "CLI" tira tudo que tem CLI no nome. Vale para CT-es e NFs do tracking; fica salvo neste navegador. Provisões já salvas no histórico não mudam.
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+                <input
+                  value={novaExclusao} placeholder="Ex.: CLI"
+                  onChange={(e) => setNovaExclusao(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') adicionarExclusao(); }}
+                  style={{ width: 240 }}
+                />
+                <button type="button" className="btn-primary" onClick={adicionarExclusao}>Adicionar</button>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {!exclusoes.length && <span style={{ color: '#64748b', fontSize: 13 }}>Nenhuma transportadora excluída.</span>}
+                {exclusoes.map((t) => (
+                  <span key={t} style={{ background: '#fee2e2', borderRadius: 12, padding: '2px 10px', fontSize: 13 }}>
+                    {t}{' '}
+                    <button type="button" title="Remover" onClick={() => salvarExclusoes(exclusoes.filter((x) => x !== t))} style={{ border: 0, background: 'transparent', cursor: 'pointer', fontWeight: 700 }}>×</button>
+                  </span>
+                ))}
+              </div>
             </div>
           )}
 

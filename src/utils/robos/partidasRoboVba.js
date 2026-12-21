@@ -18,7 +18,7 @@ export function declaracoesPartidasVba() {
 }
 
 // origem: "ESCRITURACAO" ou "CORRECAO_SALDO" (vai em arquivo_origem = "ROBO:<origem>").
-export function rotinasPartidasVba() {
+export function rotinasPartidasVba({ semFlags = false } = {}) {
   const s = (id) => `session.findById("${id}")`;
   return [
     "' Consulta de novo o log so das chaves trabalhadas e grava a partida de quem ganhou documento de MIRO.",
@@ -248,7 +248,7 @@ export function rotinasPartidasVba() {
     `    ${s('wnd[1]/tbar[0]/btn[8]')}.press`,
     '    FecharCopia',
     `    ${s('wnd[0]/usr/chkP_ERRO')}.Selected = False`,
-    `    ${s('wnd[0]/usr/chkP_TODE')}.Selected = True`,
+    `    ${s('wnd[0]/usr/chkP_TODE')}.Selected = ${semFlags ? 'False' : 'True'}`,
     '    passoS = "executar"',
     `    ${s('wnd[0]/tbar[1]/btn[8]')}.press`,
     '    passoS = "exportar"',

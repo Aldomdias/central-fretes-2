@@ -12,6 +12,7 @@ import {
   categoriaCanalRealizado,
   ordenarCalculadosPorCriterio,
 } from '../utils/realizadoLocalEngine';
+import { aplicarPayloadReforma, valorComparacao } from '../utils/reformaTributaria.js';
 import {
   criarMapaVinculosTransportadoras,
   aplicarVinculoTransportadora,
@@ -126,6 +127,7 @@ function matchTransportadoraCalculada(calculados, nomeTransportadora, mapaVincul
 self.onmessage = async (event) => {
   const msg = event.data || {};
   if (msg.type !== 'analisar-perda') return;
+  aplicarPayloadReforma(msg);
 
   try {
     const { realizados = [], transportadoras = [], municipios = [], vinculos = [], criterioB2c = {} } = msg;
@@ -181,7 +183,7 @@ self.onmessage = async (event) => {
       const ganhadoraAtiva = calculadosAtivos[0] || null;
       const menorInativa = calculadosInativos[0] || null;
 
-      if (menorInativa && (!ganhadoraAtiva || menorInativa.total < ganhadoraAtiva.total - 0.01)) {
+      if (menorInativa && (!ganhadoraAtiva || valorComparacao(menorInativa) < valorComparacao(ganhadoraAtiva) - 0.01)) {
         const valorPago = Number(cte.valorCte || 0);
         inativasDetalhes.push({
           chaveCte: cte.chaveCte || '',

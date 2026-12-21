@@ -1,3 +1,4 @@
+import ReformaAuditoriaPainel from '../components/reforma/ReformaAuditoriaPainel';
 import { medirProcesso } from '../services/telemetriaService';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
@@ -998,6 +999,7 @@ function montarResultadoComTabelaAuditoria(resultado, alternativa) {
       peso_considerado: alternativa.peso_considerado ?? detAtual.peso_considerado,
       valor_base: alternativa.valor_base ?? detAtual.valor_base,
       subtotal: alternativa.subtotal ?? detAtual.subtotal,
+      reforma: alternativa.reforma ?? detAtual.reforma ?? null,
       icms: alternativa.icms ?? detAtual.icms,
       aliquota_icms: alternativa.aliquota_icms ?? detAtual.aliquota_icms,
       origem_aliquota_icms: alternativa.origem_aliquota_icms ?? detAtual.origem_aliquota_icms,
@@ -3805,6 +3807,16 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
           </select>
         </label>
       </div>
+      <ReformaAuditoriaPainel registros={lista.map((item) => {
+        const base = referenciaCtes.get(normalizarChaveCte(item.chave_cte)) || {};
+        return {
+          ...base,
+          chave_cte: item.chave_cte || base.chave_cte,
+          numero_cte: item.numero_cte || base.numero_cte,
+          valor_cte: base.valor_cte ?? item.valor_cte ?? item.valor_frete,
+          detalhes_calculo: base.detalhes_calculo || item.detalhes_calculo,
+        };
+      })} />
       <table className="sim-analise-tabela">
         <thead><tr>
           <th>

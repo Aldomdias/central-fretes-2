@@ -1,3 +1,4 @@
+import SeloReforma, { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { buscarBaseSimulacaoDb, buscarBaseSimulacaoPorRotasDb, carregarBaseCompletaDb, carregarTransportadoraCompletaDb } from '../services/freteDatabaseService';
@@ -35,6 +36,7 @@ import {
   prepararRegistrosRealizadoLocal,
   simularRealizadoLocalRapido,
 } from '../utils/realizadoLocalEngine';
+import { payloadReforma } from '../utils/reformaTributaria.js';
 import { modelosFaixaPadrao } from '../utils/formatacaoTabela';
 import { carregarGradeFrete } from '../utils/gradeFreteConfig';
 import {
@@ -641,7 +643,7 @@ function simularRealizadoLocalWorker(payload, onProgress) {
       reject(new Error(event?.message || 'Erro no processamento em segundo plano da simulação local.'));
     };
 
-    worker.postMessage({ type: 'simular-realizado-local', ...payload });
+    worker.postMessage({ type: 'simular-realizado-local', ...payload, ...payloadReforma() });
   });
 }
 
@@ -1904,6 +1906,7 @@ export default function RealizadoLocalPage({ transportadoras = [] }) {
           <p>
             Carregue CT-e(s) da sua máquina, gere base enxuta local com IBGE e simule sem gravar o realizado no Supabase.
           </p>
+          <DataReferenciaReforma />
         </div>
         <div className="actions-right wrap">
           <button className="btn-secondary" onClick={() => pesquisar(filtros)} disabled={carregando || importando || simulando}>
@@ -2350,7 +2353,7 @@ export default function RealizadoLocalPage({ transportadoras = [] }) {
                       <td>{item.origem} → {item.cidadeDestino}/{item.ufDestino}</td>
                       <td>{item.faixaPeso || '—'}</td>
                       <td>{formatCurrency(item.valorRealizado)}</td>
-                      <td>{formatCurrency(item.valorSimulado)}</td>
+                      <td>{formatCurrency(item.valorSimulado)}<SeloReforma reforma={item.reforma} /></td>
                       <td className={item.ganharia ? 'positivo' : ''}>{formatCurrency(item.savingPotencial || 0)}</td>
                       <td title={item.motivoAlocacao || ''}>{rankingLabel(item, rankingCalculado)}</td>
                       <td><button className="link-btn" onClick={() => setDetalheAberto(detalheAberto === item.id ? null : item.id)}>Detalhe</button></td>

@@ -1,3 +1,4 @@
+import ReformaAuditoriaPainel from '../components/reforma/ReformaAuditoriaPainel';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buscarStatusEntregaCtes, chaveEntregaRegistro, resumirEntregaPorFatura, ROTULO_ENTREGA, STATUS_ENTREGA } from '../services/auditoriaEntregaCteService';
 import * as XLSX from 'xlsx';
@@ -1439,6 +1440,7 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
         taxas: alternativa.taxas || row.detalhes_calculo?.taxas,
         componentes_base: alternativa.componentes_base || row.detalhes_calculo?.componentes_base,
         componente_base: alternativa.componente_base || row.detalhes_calculo?.componente_base,
+        reforma: alternativa.reforma ?? row.detalhes_calculo?.reforma ?? null,
         ajuste_peso_aplicado: alternativa.nome,
       },
     };
@@ -1499,6 +1501,7 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
         taxas: alternativa.taxas ?? row.detalhes_calculo?.taxas,
         componentes_base: alternativa.componentes_base ?? row.detalhes_calculo?.componentes_base,
         componente_base: alternativa.componente_base ?? row.detalhes_calculo?.componente_base,
+        reforma: alternativa.reforma ?? row.detalhes_calculo?.reforma ?? null,
         melhor_comparativo_tabela: alternativa.variante,
         tabela_alternativa_aplicada: alternativa.variante,
         tabela_id_aplicada: alternativa.tabela_id || null,
@@ -4477,6 +4480,8 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
           ) : null}
         </section>
       ) : null}
+
+      <ReformaAuditoriaPainel registros={registrosFiltro} />
 
       {/* Resumo mensal aparece sempre que carregado (o componente já some se vazio),
           inclusive quando se usa só "Carregar resumo mensal" sem carregar CT-es. */}

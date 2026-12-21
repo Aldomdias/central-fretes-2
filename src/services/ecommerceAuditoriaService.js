@@ -3,6 +3,7 @@ import { carregarBaseCompletaDb, carregarBaseFiltradaPorCidadesOrigemDb, carrega
 import { montarMapasIbge, resolverIbgeLocal, categoriaCanalRealizado } from '../utils/realizadoLocalEngine.js';
 import { aplicarVinculoTransportadora, carregarVinculosTransportadoras, criarMapaVinculosTransportadoras } from './vinculosTransportadorasService.js';
 import { construirIndiceResimulacaoEcommerce, calcularCandidatosOrigemEcommerce, calcularResultadoFinalEcommerce } from '../utils/ecommerceResimulacaoEngine.js';
+import { payloadReforma } from '../utils/reformaTributaria.js';
 import { calcularImpactoCampanhaNaEscolha, deduplicarCandidatosEcommerce, isTransportadoraEbazarEcommerce, normalizarNomeCidade } from '../utils/ecommerceAuditoriaPuro.js';
 
 export { deduplicarCandidatosEcommerce, isTransportadoraEbazarEcommerce, normalizarNomeCidade } from '../utils/ecommerceAuditoriaPuro.js';
@@ -843,7 +844,7 @@ export async function resimularEcommerceEmLotes({ criterioB2c, pesoBase = 'cotad
   });
 
   try {
-    worker.postMessage({ type: 'init-malha-ecommerce', transportadoras, municipios, vinculosTransportadoras });
+    worker.postMessage({ type: 'init-malha-ecommerce', transportadoras, municipios, vinculosTransportadoras, ...payloadReforma() });
     await aguardarMensagem('malha-pronta');
 
     let totalProcessado = 0;
@@ -943,7 +944,7 @@ export async function resimularEcommercePorIds({ ids = [], criterioB2c, pesoBase
   });
 
   try {
-    worker.postMessage({ type: 'init-malha-ecommerce', transportadoras, municipios, vinculosTransportadoras });
+    worker.postMessage({ type: 'init-malha-ecommerce', transportadoras, municipios, vinculosTransportadoras, ...payloadReforma() });
     await aguardarMensagem('malha-pronta');
 
     let totalProcessado = 0;

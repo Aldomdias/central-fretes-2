@@ -1,3 +1,4 @@
+import SeloReforma, { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import { useEffect, useMemo, useState } from 'react';
 import { buscarBaseSimulacaoDb, carregarOpcoesSimuladorDb, resolverDestinoIbgeDb } from '../services/freteDatabaseService';
 import { pesquisarTrackingPorPedidoAmpliado, pesquisarTrackingSupabase } from '../services/trackingSupabaseService';
@@ -332,6 +333,7 @@ export default function SimuladorReversaPage() {
           Quanto custa trazer a mercadoria de volta. As tabelas estão cadastradas no sentido da entrega
           (CD → cliente); aqui a rota é lida ao contrário — a cidade do cliente vira a coleta e o CD vira o destino.
         </p>
+        <DataReferenciaReforma />
       </div>
 
       {erro && <div className="sim-alert error">{erro}</div>}
@@ -570,7 +572,7 @@ export default function SimuladorReversaPage() {
                         <td>{fmt(item.valorBase)}</td>
                         <td>{fmt(item.detalhes?.taxas?.totalTaxas)}</td>
                         <td>{fmtNum(item.detalhes?.frete?.aliquotaIcms, 0)}% ({item.detalhes?.frete?.ufOrigem || '?'}→{item.detalhes?.frete?.ufDestino || '?'})</td>
-                        <td style={{ fontWeight: 700 }}>{fmt(item.total)}</td>
+                        <td style={{ fontWeight: 700 }}>{fmt(item.total)}<SeloReforma reforma={item.reforma} /></td>
                         <td>{fmtNum(item.percentualSobreNF)}%</td>
                         <td>{idx === 0 ? '—' : `+${fmt(item.total - melhor.total)}`}</td>
                       </tr>

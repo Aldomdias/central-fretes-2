@@ -3,6 +3,7 @@ import Sidebar from './components/Sidebar';
 import DashboardPage from './pages/DashboardPage';
 import SimuladorPage from './pages/SimuladorPage';
 import TransportadorasPage from './pages/TransportadorasPage';
+import { carregarContextoReforma } from './services/reformaTributariaService';
 import ImportacaoPage from './pages/ImportacaoPage';
 import FormatacaoPage from './pages/FormatacaoPage';
 import ImportarTemplatePage from './pages/ImportarTemplatePage';
@@ -124,6 +125,8 @@ export default function App() {
   // Perfil/modulos vivem no Supabase; a sessao le do cache local, que so atualizava no
   // login. Ao abrir o app, rebusca e atualiza a sessao (sem precisar sair e entrar).
   const sessaoId = sessao?.id;
+  // Configuracao da Reforma Tributaria usada pelo motor de calculo (cache de 1 min no servico).
+  useEffect(() => { if (sessaoId) carregarContextoReforma(); }, [sessaoId, paginaAtual]);
   useEffect(() => {
     if (!sessaoId) return undefined;
     let ativo = true;

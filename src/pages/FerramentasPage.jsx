@@ -1,3 +1,4 @@
+import ReformaConfigPainel from '../components/reforma/ReformaConfigPainel';
 import { useEffect, useMemo, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import { ImportarFluxoCard } from './LotacaoOperacaoPage';
@@ -1632,6 +1633,23 @@ export default function FerramentasPage({ transportadoras = [] }) {
           {abaAberta === 'sla' && (
             <div style={{padding:'0 0 4px'}}>
               <SlaAuditoriaConfig canal="LOTACAO" />
+            </div>
+          )}
+        </div>
+      )}
+
+      {sessao?.perfil === 'GESTAO' && (
+        <div className="panel-card" style={{padding:0,overflow:'hidden'}}>
+          <button type="button" onClick={() => toggleAba('reforma-tributaria')} style={{width:'100%',display:'flex',justifyContent:'space-between',alignItems:'center',padding:'14px 20px',border:'none',background:'none',textAlign:'left',cursor:'pointer',borderBottom:abaAberta==='reforma-tributaria'?'1px solid var(--border-soft)':'none'}}>
+            <div>
+              <div className="panel-title" style={{margin:0}}>🧾 Reforma Tributária (CBS/IBS)</div>
+              <div style={{fontSize:12,color:'var(--muted)',marginTop:2}}>Data de início, alíquotas por vigência, regimes, carga em massa e histórico</div>
+            </div>
+            <span style={{fontSize:18,color:'var(--muted)'}}>{abaAberta==='reforma-tributaria'?'△':'▽'}</span>
+          </button>
+          {abaAberta === 'reforma-tributaria' && (
+            <div style={{padding:'0 20px 16px'}}>
+              <ReformaConfigPainel usuario={sessao?.email || sessao?.nome || ''} />
             </div>
           )}
         </div>

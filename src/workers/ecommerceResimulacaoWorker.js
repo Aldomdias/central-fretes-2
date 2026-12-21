@@ -1,4 +1,5 @@
 import { construirIndiceResimulacaoEcommerce, resimularLotePedidosEcommerce } from '../utils/ecommerceResimulacaoEngine';
+import { aplicarPayloadReforma } from '../utils/reformaTributaria.js';
 
 let indiceCache = null;
 
@@ -7,6 +8,7 @@ self.onmessage = (event) => {
 
   if (msg.type === 'init-malha-ecommerce') {
     try {
+      aplicarPayloadReforma(msg);
       indiceCache = construirIndiceResimulacaoEcommerce(msg.transportadoras || [], msg.municipios || []);
       indiceCache.mapaVinculos = new Map(msg.vinculosTransportadoras || []);
       self.postMessage({ type: 'malha-pronta' });

@@ -1,8 +1,10 @@
+import { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import React, { useMemo, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
 import BaseCtesStatus from '../components/BaseCtesStatus';
 import { carregarBaseCompletaDb, carregarMunicipiosIbgeDb } from '../services/freteDatabaseService';
 import { normalizarTransportadoras, processarCte } from '../services/auditoriaCteProcessamentoService';
+import { getDataSimulacao } from '../utils/reformaTributaria.js';
 import { montarMapasIbge, resolverIbgeLocal } from '../utils/realizadoLocalEngine';
 import { filtrarCpComercialCte } from '../services/cteBasePolicy';
 
@@ -52,7 +54,7 @@ function prazoRealizadoDoCte(cte, transportadoras, ibgeOrigemReal, ibgeDestino) 
     ibge_corrigido_destino: ibgeDestino,
   };
   try {
-    const r = processarCte(cteReal, transportadoras);
+    const r = processarCte(cteReal, transportadoras, null, '', { dataReferencia: getDataSimulacao() });
     if (r.status_calculo === 'CALCULADO') return safeNum(r.detalhes_calculo?.rota_prazo);
   } catch { /* ignora */ }
   return 0;
@@ -115,7 +117,7 @@ function simularDeOrigem(cte, transportadoras, origemAlt, ibgeDestino) {
     const cteTestando = { ...cteAlt, transportadora: transp.nome, nome_transportadora: transp.nome };
     let resultado;
     try {
-      resultado = processarCte(cteTestando, transportadoras);
+      resultado = processarCte(cteTestando, transportadoras, null, '', { dataReferencia: getDataSimulacao() });
     } catch {
       statusCounts.OUTRO += 1;
       continue;
@@ -420,6 +422,7 @@ export default function OportunidadeOrigemPage() {
         <h1>Oportunidade de Origem</h1>
         <p>Simula quanto custaria despachar cada CT-e a partir de um CD alternativo — mostra a economia potencial por falta de estoque no local mais próximo do destino.</p>
         <BaseCtesStatus />
+        <DataReferenciaReforma />
       </div>
 
       {erro && <div className="sim-alert error">{erro}</div>}

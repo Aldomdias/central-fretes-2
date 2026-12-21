@@ -4,6 +4,8 @@ import { carregarAguardandoNovaFatura } from './baixaEntregaService';
 import { carregarRaizesAdicionaisPorId } from './transportadoraCnpjsService';
 import { buscarBaseSimulacaoPorRotasDb, carregarBaseCompletaDb, carregarBaseTransportadorasDb, carregarOrigensHubDb, invalidarCacheBaseCompletaDb } from './freteDatabaseService';
 import { calcularFreteFaixaPeso, calcularFretePercentual } from './freteCalcEngine';
+import { ehGrupoReforma, grupoBaseReforma, prepararReforma, transportadorasNaData, hojeIso, getContextoReforma } from '../utils/reformaTributaria.js';
+import { carregarContextoReforma } from './reformaTributariaService.js';
 import { filtrarCpComercialCte } from './cteBasePolicy';
 import {
   aplicarVinculoTransportadora,
@@ -598,8 +600,9 @@ export function normalizarTransportadoras(transportadoras = []) {
 // as rotas/cotações SEM grupo (tabela principal) — sem alternativas
 // cadastradas, o resultado é idêntico ao array de entrada.
 function filtrarOrigemPorGrupoAlternativo(origem = {}, grupo) {
+  // Versao efetivada da reforma anda junto da tabela de origem dela (a data decide qual vale).
   const pertenceAoGrupo = (item) => {
-    const valor = item?.grupoTabelaAlternativa || null;
+    const valor = grupoBaseReforma(item?.grupoTabelaAlternativa) || null;
     return grupo === null ? !valor : valor === grupo;
   };
 
@@ -614,13 +617,14 @@ function filtrarOrigemPorGrupoAlternativo(origem = {}, grupo) {
   // rotas/cotações. Uma tabela alternativa herda as taxas da principal e
   // só sobrescreve os destinos em que ela mesma tiver uma taxa cadastrada —
   // não precisa recadastrar tudo pra mudar só um destino.
-  const taxasPrincipais = (origem.taxasEspeciais || []).filter((item) => !item?.grupoTabelaAlternativa);
+  const taxasPrincipais = (origem.taxasEspeciais || []).filter((item) => !grupoBaseReforma(item?.grupoTabelaAlternativa));
   const taxasEspeciaisFiltradas = (() => {
     if (grupo === null) return taxasPrincipais;
     const taxasGrupo = (origem.taxasEspeciais || []).filter(pertenceAoGrupo);
     if (!taxasGrupo.length) return taxasPrincipais;
-    const porDestino = new Map(taxasPrincipais.map((item) => [item.ibgeDestino, item]));
-    taxasGrupo.forEach((item) => porDestino.set(item.ibgeDestino, item));
+    const chaveTaxa = (item) => `${ehGrupoReforma(item.grupoTabelaAlternativa) ? 'R' : ''}${item.ibgeDestino}`;
+    const porDestino = new Map(taxasPrincipais.map((item) => [chaveTaxa(item), item]));
+    taxasGrupo.forEach((item) => porDestino.set(chaveTaxa(item), item));
     return Array.from(porDestino.values());
   })();
 
@@ -637,7 +641,8 @@ function coletarGruposAlternativosTransportadora(transportadora = {}) {
   const grupos = new Set();
   (transportadora.origens || []).forEach((origem) => {
     [...(origem.rotas || []), ...(origem.cotacoes || [])].forEach((item) => {
-      if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
+      const grupo = grupoBaseReforma(item?.grupoTabelaAlternativa);
+      if (grupo) grupos.add(grupo);
     });
   });
   return Array.from(grupos);
@@ -1770,6 +1775,7 @@ function calcularValorParaTabelaEspecifica(cte, tabelaEntry, canaisTentativa, ci
           percentualContingenciaPeso: opcoes.percentualContingenciaPeso,
           // Custo de transferência da Tabela HUB não é cobrado no CT-e.
           ignorarCustoTransferencia: true,
+          dataReferencia: opcoes.dataReferencia,
         },
         cidadePorIbge,
       });
@@ -1936,6 +1942,7 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
           percentualContingenciaPeso: opcoes.percentualContingenciaPeso,
           // Custo de transferência da Tabela HUB não é cobrado no CT-e.
           ignorarCustoTransferencia: true,
+          dataReferencia: opcoes.dataReferencia,
         },
         cidadePorIbge,
       });
@@ -1973,6 +1980,7 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
       origem_validada: Boolean(detalhe.origemValidada),
       origem_id: detalhe.origemId || null,
       motor: 'simulador_realizado',
+      reforma: detalhe.reforma || null,
       calculo_devolucao_invertida: calculoInvertido,
       observacao_devolucao: calculoInvertido ? 'CT-e de devolucao calculado pela rota de ida equivalente.' : '',
     },
@@ -2044,6 +2052,7 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
     taxas: c.detalhe?.detalhes?.taxas,
     componentes_base: c.detalhe?.detalhes?.frete,
     componente_base: c.detalhe?.detalhes?.frete?.componenteBase,
+    reforma: c.detalhe?.reforma || null,
   }));
 
   const diferencaAtual = diferencaAbs;
@@ -2086,6 +2095,7 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
       aliquota_icms: detalheMelhor.detalhes?.frete?.aliquotaIcms,
       taxas: detalheMelhor.detalhes?.taxas,
       componentes_base: detalheMelhor.detalhes?.frete,
+      reforma: detalheMelhor.reforma || null,
       componente_base: detalheMelhor.detalhes?.frete?.componenteBase,
       tabela_id_aplicada: melhor.tabelaId || detalheMelhor.tabelaId || null,
       tabela_nome_aplicada: melhor.variante || detalheMelhor.tabelaNome || 'Principal',
@@ -2373,10 +2383,14 @@ function localizarOrigemHubCte(cte, transportadoras = [], mapaVinculos = null, t
   return null;
 }
 
-export function processarCte(cteEntrada, transportadoras = [], mapaVinculos = null, transportadoraAlvo = '', opcoes = {}) {
+// Reforma tributaria: auditoria usa a emissao do CT-e; telas de simulacao mandam opcoes.dataReferencia.
+export function processarCte(cteEntrada, transportadorasBase = [], mapaVinculos = null, transportadoraAlvo = '', opcoesEntrada = {}) {
+  const dataReferencia = opcoesEntrada.dataReferencia || dataEmissaoIsoCte(cteEntrada) || hojeIso();
+  const opcoes = { ...opcoesEntrada, dataReferencia };
+  const transportadoras = transportadorasNaData(transportadorasBase, dataReferencia);
   // Regra 1: canal de marketplace/e-commerce (canal_original) => B2C, antes do canal padrao da transportadora.
   const cte = aplicarCanalMarketplace(cteEntrada);
-  const resultado = processarCteAposRegraDeCanal(cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes);
+  const resultado = aplicarCriterioReforma(processarCteAposRegraDeCanal(cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes));
   if (!resultado || !cte?.__canalMarketplaceAplicado) return resultado;
   return {
     ...resultado,
@@ -2391,6 +2405,22 @@ export function processarCte(cteEntrada, transportadoras = [], mapaVinculos = nu
         },
       },
     },
+  };
+}
+
+// Por padrao o "calculado" e o bruto DEPOIS da reforma; a tarifa anterior fica em reforma.total_sem_reforma.
+// Desligando auditoriaUsaBrutoReforma (Ferramentas), o calculado volta a ser a conta anterior.
+function aplicarCriterioReforma(resultado) {
+  const reforma = resultado?.detalhes_calculo?.reforma;
+  if (!reforma?.regra_aplicada || getContextoReforma()?.auditoriaUsaBrutoReforma !== false) return resultado;
+  const valorCalculado = toNumber(reforma.total_sem_reforma);
+  const diferenca = resultado.valor_cte - valorCalculado;
+  return {
+    ...resultado,
+    valor_calculado: valorCalculado,
+    diferenca,
+    diferenca_abs: Math.abs(diferenca),
+    percentual_diferenca: valorCalculado > 0 ? (diferenca / valorCalculado) * 100 : 0,
   };
 }
 
@@ -2499,6 +2529,7 @@ function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = 
     aliquotaIcms: icmsInfo.aliquota,
     tde: transportadora?.tde ?? 0,
     tdeCnpjs: Array.isArray(transportadora?.tdeCnpjs) ? transportadora.tdeCnpjs : [],
+    reforma: prepararReforma({ transportadora, origem, dataReferencia: opcoes.dataReferencia }),
   };
 
   try {
@@ -2531,6 +2562,7 @@ function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = 
         rota_prazo: rota.prazoEntregaDias ?? rota.prazo_entrega_dias ?? null,
         cotacao_id: cotacao.id || null,
         peso_considerado: peso,
+        reforma: calculo.reforma || null,
         valor_base: calculo.valorBase,
         subtotal: calculo.subtotal,
         icms: calculo.icms,
@@ -2630,6 +2662,7 @@ function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = 
         taxas: detalhesTabela.taxas,
         componentes_base: detalhesTabela.componentes_base,
         componente_base: detalhesTabela.componente_base,
+        reforma: detalhesTabela.reforma || null,
         resultado: calculadoTabela,
       };
     }).filter(Boolean);
@@ -2806,6 +2839,7 @@ export async function resimularRegistros({ registros, transportadorasAlvo, onPro
     : await enriquecerCtesComTrackingAoVivo(registros, onProgress);
   await onCheckpoint?.({ etapa: 'cruzado', registros: registrosParaCalcular });
 
+  await carregarContextoReforma();
   const mapaVinculos = await carregarMapaVinculosAuditoria();
   const contextoLotacao = await carregarContextoLotacaoAuditoria(ensureSupabase(), mapaVinculos);
   await precarregarEquivalenciasOrigemAuditoria();
@@ -3163,6 +3197,7 @@ export async function processarESalvarAuditoriaMes({ competencia, dataInicio, da
   }
 
   const supabase = ensureSupabase();
+  await carregarContextoReforma();
   const mapaVinculos = await carregarMapaVinculosAuditoria();
   const contextoLotacao = await carregarContextoLotacaoAuditoria(supabase, mapaVinculos);
   await precarregarEquivalenciasOrigemAuditoria();
@@ -3303,6 +3338,7 @@ export async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}
   // Sincroniza antes do calculo para nao usar uma copia antiga do localStorage
   // e deixar de aplicar excecoes cadastradas no Supabase.
   await carregarMatrizIcmsUfCentralizada();
+  await carregarContextoReforma();
   verificarCancelamento();
   const mapaVinculos = await carregarMapaVinculosAuditoria();
   const contextoLotacao = await carregarContextoLotacaoAuditoria(supabase, mapaVinculos);
