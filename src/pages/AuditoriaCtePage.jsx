@@ -1,3 +1,4 @@
+import { linhasCbsIbs } from '../utils/reformaColunas.js';
 import ReformaAuditoriaPainel from '../components/reforma/ReformaAuditoriaPainel';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buscarStatusEntregaCtes, chaveEntregaRegistro, resumirEntregaPorFatura, ROTULO_ENTREGA, STATUS_ENTREGA } from '../services/auditoriaEntregaCteService';
@@ -4315,6 +4316,7 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
                                 </span>
                                 <span><strong>Valor base:</strong> {fmt(det.valor_base)}</span>
                                 <span><strong>Subtotal:</strong> {fmt(det.subtotal)}</span>
+                                {linhasCbsIbs(det.reforma).map(([rotulo, valor]) => <span key={rotulo}><strong>{rotulo}:</strong> {valor}</span>)}
                                 <span><strong>ICMS:</strong> {fmt(det.icms)}</span>
                                 <span><strong>Taxas:</strong> {fmtMaybe(somaTaxasCalculo(det.taxas || {}))}</span>
                               </div>
@@ -4424,6 +4426,7 @@ export default function AuditoriaCtePage({ onMudarPagina, onAbrirTransportadoras
                                     {linhaDetalhe('Aliquota ICMS', fmtPctDetalhe(det.aliquota_icms ?? frete.aliquotaIcms))}
                                     {linhaDetalhe('Origem aliquota', det.origem_aliquota_icms || frete.origemAliquotaIcms || '-')}
                                     {linhaDetalhe('UF origem/destino', `${det.uf_origem_icms || frete.ufOrigem || '-'} -> ${det.uf_destino_icms || frete.ufDestino || '-'}`)}
+                                    {linhasCbsIbs(det.reforma).map(([rotulo, valor]) => <React.Fragment key={rotulo}>{linhaDetalhe(rotulo, valor, true)}</React.Fragment>)}
                                     {linhaDetalhe('ICMS', fmtMaybe(det.icms ?? frete.icms), true)}
                                     {linhaDetalhe('Total calculado', fmtMaybe(r.valor_calculado), true)}
                                     {linhaDetalhe('Diferenca vs pago', fmtMaybe(r.diferenca), true)}

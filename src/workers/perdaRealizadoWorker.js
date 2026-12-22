@@ -95,6 +95,7 @@ function detalheCalculo(item) {
     icms: fmt2(f.icms || 0),
     aliquotaIcms: fmt2(f.aliquotaIcms || 0),
     incideIcms: Boolean(f.incideIcms),
+    reforma: item?.reforma || null,
     taxasTotal: taxas.total,
     taxas: taxas.itens,
     valorExcedente: fmt2(f.valorExcedente || 0),

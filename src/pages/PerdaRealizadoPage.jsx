@@ -1,3 +1,4 @@
+import { linhasCbsIbs } from '../utils/reformaColunas.js';
 import { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
@@ -424,6 +425,7 @@ function CalculoBox({ titulo, calc, cor = '#9153F0' }) {
       <Info label="Valor fixo/faixa" value={fmt(calc.valorFixoAplicado || calc.valorBase)} />
       <Info label="Frete mínimo" value={fmt(calc.freteMinimoCotacao || calc.minimoAplicavel || calc.minimoRota)} />
       <Info label="Subtotal" value={fmt(calc.subtotal)} />
+      {linhasCbsIbs(calc.reforma).map(([rotulo, valor]) => <Info key={rotulo} label={rotulo} value={valor} />)}
       <Info label="ICMS" value={`${fmt(calc.icms)}${calc.aliquotaIcms ? ` (${num(calc.aliquotaIcms)}%)` : ''}`} />
       <Info label="Taxas" value={fmt(calc.taxasTotal)} />
       <Info label="Excedente" value={fmt(calc.valorExcedente)} />

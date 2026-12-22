@@ -1,3 +1,4 @@
+import { linhasCbsIbs } from '../../utils/reformaColunas.js';
 import React from 'react';
 import { getContextoReforma, getDataSimulacao, setDataSimulacao } from '../../utils/reformaTributaria.js';
 
@@ -24,6 +25,7 @@ export default function SeloReforma({ reforma, semCusto = false }) {
   return (
     <span title={memoriaReforma(reforma)} style={{ display: 'block', fontSize: '0.72rem', color: '#475569', fontWeight: 500, cursor: 'help', whiteSpace: 'nowrap' }}>
       {!semCusto && <>Custo líq. {brl(reforma.custo_liquido_cantu)} </>}
+      {linhasCbsIbs(reforma).slice(1).map(([rotulo, valor]) => <span key={rotulo} style={{ marginRight: 6 }}>{rotulo} {valor}</span>)}
       {reforma.regra_aplicada && (
         <span style={{ background: '#ede9fe', color: '#5b21b6', borderRadius: 4, padding: '0 5px', fontWeight: 700 }}>
           Reforma{reforma.reducao_aplicada ? ` × ${Number(reforma.fator).toFixed(4)}` : ' · sem redução'}

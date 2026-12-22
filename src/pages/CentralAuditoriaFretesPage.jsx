@@ -1,3 +1,4 @@
+import { linhasCbsIbs } from '../utils/reformaColunas.js';
 import ReformaAuditoriaPainel from '../components/reforma/ReformaAuditoriaPainel';
 import { medirProcesso } from '../services/telemetriaService';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
@@ -450,6 +451,7 @@ function detalhesCalculoHtmlFatura(item = {}, opts = {}) {
       ${detalheLinhaHtmlAuditoria('Aliquota ICMS', pctFmt(det.aliquota_icms ?? frete.aliquotaIcms))}
       ${detalheLinhaHtmlAuditoria('Origem aliquota', det.origem_aliquota_icms || frete.origemAliquotaIcms || '-')}
       ${detalheLinhaHtmlAuditoria('UF origem/destino', `${item.uf_origem || det.uf_origem_icms || '-'} -> ${item.uf_destino || det.uf_destino_icms || '-'}`)}
+      ${linhasCbsIbs(det.reforma).map(([rotulo, valor]) => detalheLinhaHtmlAuditoria(rotulo, valor)).join('')}
       ${detalheLinhaHtmlAuditoria('ICMS', formatarDinheiroHtmlAuditoria(det.icms))}
       ${detalheLinhaHtmlAuditoria('Total calculado', formatarDinheiroHtmlAuditoria(calculadoFinal))}
     </div>
@@ -1186,6 +1188,7 @@ function PainelDetalheCalculo({ resultado, onMudarPagina, onAbrirTransportadoras
           {linhaDetalhe('Aliquota ICMS', pctFmt(det.aliquota_icms ?? frete.aliquotaIcms))}
           {linhaDetalhe('Origem aliquota', det.origem_aliquota_icms || frete.origemAliquotaIcms || '-')}
           {linhaDetalhe('UF origem/destino', `${det.uf_origem_icms || frete.ufOrigem || '-'} -> ${det.uf_destino_icms || frete.ufDestino || '-'}`)}
+          {linhasCbsIbs(det.reforma).map(([rotulo, valor]) => <Fragment key={rotulo}>{linhaDetalhe(rotulo, valor, true)}</Fragment>)}
           {linhaDetalhe('ICMS', dinheiroMaybe(det.icms ?? frete.icms), true)}
           {linhaDetalhe('Total calculado', dinheiroMaybe(resultado.valor_calculado), true)}
           {linhaDetalhe('Diferenca vs pago', dinheiroMaybe(resultado.diferenca), true)}
@@ -6332,6 +6335,7 @@ function Faturas({ state, onState, modo = 'faturas', onMudarPagina, onAbrirTrans
               detalheLinha('Alíquota ICMS', percentualPublico(det.aliquota_icms)),
               detalheLinha('Origem alíquota', esc(linhaOkTransportador ? '-' : (det.origem_aliquota_icms || '-'))),
               detalheLinha('UF origem/destino', esc(`${row.uf_origem || '-'} -> ${row.uf_destino || '-'}`)),
+              ...linhasCbsIbs(det.reforma).map(([rotulo, valor]) => detalheLinha(rotulo, valor)),
               detalheLinha('ICMS', dinheiroPublico(det.icms)),
               detalheLinha('Total calculado', dinheiroLaudo(valorCalculadoPublico)),
             ])}

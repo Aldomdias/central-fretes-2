@@ -1,3 +1,4 @@
+import { linhasCbsIbs } from '../utils/reformaColunas.js';
 import SeloReforma, { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import { criarGerencialReajuste, acumularGerencialReajuste, consolidarGerenciaisReajuste } from '../utils/laudoGerencialReajuste';
 import { LaudoGerencialReajuste } from '../components/laudos/LaudoGerencialReajuste';
@@ -1119,6 +1120,7 @@ function ResultadoCard({ item }) {
               <div>Mínimo da rota: <strong>{formatMoney(item.detalhes?.frete?.minimoRota)}</strong></div>
               <div>Valor base: <strong>{formatMoney(item.detalhes?.frete?.valorBase)}</strong></div>
               <div>Subtotal antes do ICMS: <strong>{formatMoney(item.detalhes?.frete?.subtotal)}</strong></div>
+              {linhasCbsIbs(item.reforma).map(([rotulo, valor]) => <div key={rotulo}>{rotulo}: <strong>{valor}</strong></div>)}
               <div>ICMS ({formatPercent(item.detalhes?.frete?.aliquotaIcms)}): <strong>{formatMoney(item.detalhes?.frete?.icms)}</strong> <span style={{ color: '#64748b' }}>({item.detalhes?.frete?.origemAliquotaIcms})</span></div>
             </div>
           </div>

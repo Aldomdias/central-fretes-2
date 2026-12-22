@@ -45,3 +45,15 @@ export function colunasReforma(registro, destacado) {
     'Divergência reforma (%)': m.frete_bruto > 0 ? n2((diferenca / m.frete_bruto) * 100) : '',
   };
 }
+
+// CBS e IBS destacados na descricao do calculo. Pares [rotulo, valor]; vazio se a reforma nao foi aplicada.
+export function linhasCbsIbs(m) {
+  if (!m?.regra_aplicada) return [];
+  const brl = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const pct = (v) => `${Number(v || 0).toLocaleString('pt-BR')}%`;
+  return [
+    [m.reducao_aplicada ? 'Frete sem PIS/Cofins' : 'Frete sem impostos', brl(m.frete_liquido)],
+    [`CBS (${pct(m.cbs_pct)})`, brl(m.frete_liquido * (Number(m.cbs_pct || 0) / 100))],
+    [`IBS (${pct(m.ibs_pct)})`, brl(m.frete_liquido * (Number(m.ibs_pct || 0) / 100))],
+  ];
+}

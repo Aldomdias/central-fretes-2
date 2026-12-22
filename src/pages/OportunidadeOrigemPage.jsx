@@ -1,3 +1,4 @@
+import { linhasCbsIbs } from '../utils/reformaColunas.js';
 import { DataReferenciaReforma } from '../components/reforma/SeloReforma';
 import React, { useMemo, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabaseClient';
@@ -621,6 +622,7 @@ export default function OportunidadeOrigemPage() {
                                     <div><div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>Peso considerado</div><strong>{safeNum(d.peso_considerado).toLocaleString('pt-BR')} kg</strong></div>
                                     <div><div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>Valor base</div><strong>{fmt(d.valor_base)}</strong></div>
                                     <div><div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>Subtotal</div><strong>{fmt(d.subtotal)}</strong></div>
+                                    {linhasCbsIbs(d.reforma).map(([rotulo, valor]) => <div key={rotulo}><div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>{rotulo}</div><strong>{valor}</strong></div>)}
                                     <div><div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>ICMS</div><strong>{fmt(d.icms)}</strong></div>
                                     <div><div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>Taxas</div><strong>{fmt(d.taxas)}</strong></div>
                                     <div><div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>Prazo entrega</div><strong>{d.rota_prazo != null ? `${d.rota_prazo} dias` : '—'}</strong></div>
