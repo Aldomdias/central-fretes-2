@@ -620,6 +620,7 @@ render();
 
 function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos }) {
   const [limiarEdit, setLimiarEdit] = useState(String(config?.limiar_percentual ?? 10));
+  const [minimoEdit, setMinimoEdit] = useState(String(config?.valor_minimo_nf ?? 0));
   const [configEdit, setConfigEdit] = useState(config || { canal, limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' });
   const [alertas, setAlertas] = useState([]);
   const [filtros, setFiltros] = useState({ status: '', bandaMinima: '0', busca: '', email: '', transportadora: '', dataInicio: '', dataFim: '' });
@@ -655,7 +656,7 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
     } catch (e) { setMsgExcl(e.message); }
   }
 
-  useEffect(() => { setConfigEdit(config || { canal, limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' }); setLimiarEdit(String(config?.limiar_percentual ?? 10)); }, [config, canal]);
+  useEffect(() => { setConfigEdit(config || { canal, limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' }); setLimiarEdit(String(config?.limiar_percentual ?? 10)); setMinimoEdit(String(config?.valor_minimo_nf ?? 0)); }, [config, canal]);
 
   const setFiltro = (k, v) => setFiltros((f) => ({ ...f, [k]: v }));
 
@@ -665,6 +666,7 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
       canal,
       status: filtros.status,
       limiarMinimo: Number(filtros.bandaMinima) || 0,
+      valorMinimo: Number(config?.valor_minimo_nf) || 0,
       busca: filtros.busca,
       email: filtros.email,
       transportadora: filtros.transportadora,
@@ -680,7 +682,7 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
       setResumoBanco(resumo);
       setSelecionados((atual) => new Set(lista.filter((a) => atual.has(a.id)).map((a) => a.id)));
     } catch (e) { setMsg(e.message); } finally { setCarregando(false); }
-  }, [canal, filtros]);
+  }, [canal, filtros, config?.valor_minimo_nf]);
 
   useEffect(() => { carregar(); }, [carregar]);
 
@@ -694,7 +696,7 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
   async function salvarConfig() {
     setOcupado(true);
     try {
-      await salvarConfigCanal({ ...configEdit, canal, limiar_percentual: limiarEdit }, usuario);
+      await salvarConfigCanal({ ...configEdit, canal, limiar_percentual: limiarEdit, valor_minimo_nf: minimoEdit }, usuario);
       setMsg(`Configuração do canal ${canal} salva.`);
       onConfigSalva();
     } catch (e) { setMsg(e.message); } finally { setOcupado(false); }
@@ -704,7 +706,7 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
     setOcupado(true);
     setMsg('Varrendo a base...');
     try {
-      const n = await varrerBaseAlertasPercentuais({ canal, limiar_percentual: Number(limiarEdit), dataInicio: varredura.inicio, dataFim: varredura.fim });
+      const n = await varrerBaseAlertasPercentuais({ canal, limiar_percentual: Number(limiarEdit), valor_minimo_nf: Number(minimoEdit) || 0, dataInicio: varredura.inicio, dataFim: varredura.fim });
       setMsg(`Varredura concluída: ${n.toLocaleString('pt-BR')} CT-e(s) com frete ≥ ${limiarEdit}% da NF registrados.`);
       await carregar();
     } catch (e) { setMsg(e.message); } finally { setOcupado(false); }
@@ -762,6 +764,13 @@ function AbaCanal({ canal, config, onConfigSalva, onExcluido, usuario, excluidos
           </label>
           {LIMIARES_RAPIDOS.map((v) => (
             <button key={v} type="button" className={Number(limiarEdit) === v ? 'btn-primary' : 'btn-secondary'} onClick={() => setLimiarEdit(String(v))}>{v}%</button>
+          ))}
+          <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+            Só considerar NF (venda) ≥ (R$)
+            <input type="number" min="0" step="100" value={minimoEdit} onChange={(e) => setMinimoEdit(e.target.value)} style={{ width: 130 }} />
+          </label>
+          {[0, 3000].map((v) => (
+            <button key={v} type="button" className={Number(minimoEdit) === v ? 'btn-primary' : 'btn-secondary'} onClick={() => setMinimoEdit(String(v))}>{v ? moeda(v).replace(',00', '') : 'Sem mínimo'}</button>
           ))}
         </div>
         <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>

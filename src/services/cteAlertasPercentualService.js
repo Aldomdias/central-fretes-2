@@ -4,7 +4,7 @@ import { TOMADORES_CTE_PADRAO } from './cteBasePolicy';
 const TABELA = 'cte_alertas_percentual';
 const TABELA_CONFIG = 'cte_alerta_percentual_config';
 const TABELA_EXCLUIDOS = 'cte_alerta_percentual_excluidos';
-const CONFIG_PADRAO_CANAL = { limiar_percentual: 10, ativo: true, enviar_email: true, emails: '' };
+const CONFIG_PADRAO_CANAL = { limiar_percentual: 10, valor_minimo_nf: 0, ativo: true, enviar_email: true, emails: '' };
 
 function client() {
   const supabase = getSupabaseClient();
@@ -19,7 +19,7 @@ export async function carregarConfigsCanais() {
   try {
     const { data, error } = await client().from(TABELA_CONFIG).select('*').order('canal');
     if (error) throw error;
-    return (data || []).map((r) => ({ ...CONFIG_PADRAO_CANAL, ...r, limiar_percentual: Number(r.limiar_percentual) }));
+    return (data || []).map((r) => ({ ...CONFIG_PADRAO_CANAL, ...r, limiar_percentual: Number(r.limiar_percentual), valor_minimo_nf: Number(r.valor_minimo_nf || 0) }));
   } catch {
     return [];
   }
@@ -30,11 +30,12 @@ export function configDeCanal(configs, canal) {
   return configs.find((c) => c.canal === canal) || { ...CONFIG_PADRAO_CANAL, canal, id: null };
 }
 
-export async function salvarConfigCanal({ canal, limiar_percentual, ativo, enviar_email, emails }, usuario = '') {
+export async function salvarConfigCanal({ canal, limiar_percentual, valor_minimo_nf, ativo, enviar_email, emails }, usuario = '') {
   if (!canal) throw new Error('Canal obrigatório.');
   const valor = Number(limiar_percentual);
   if (!Number.isFinite(valor) || valor <= 0) throw new Error('Informe um limiar maior que zero.');
-  const { error } = await client().from(TABELA_CONFIG).upsert({
+  const minimo = Number(String(valor_minimo_nf ?? 0).replace(',', '.')) || 0;
+  const linha = {
     canal,
     limiar_percentual: valor,
     ativo: Boolean(ativo),
@@ -42,7 +43,12 @@ export async function salvarConfigCanal({ canal, limiar_percentual, ativo, envia
     emails: String(emails || '').trim(),
     atualizado_em: new Date().toISOString(),
     atualizado_por: usuario || null,
-  }, { onConflict: 'canal' });
+  };
+  let { error } = await client().from(TABELA_CONFIG).upsert({ ...linha, valor_minimo_nf: minimo }, { onConflict: 'canal' });
+  if (error && /valor_minimo_nf/i.test(error.message || '')) {
+    if (minimo > 0) throw new Error('A coluna valor_minimo_nf ainda não existe no banco. Rode a migration 20261222_001_alerta_pct_valor_minimo.sql no Supabase.');
+    ({ error } = await client().from(TABELA_CONFIG).upsert(linha, { onConflict: 'canal' }));
+  }
   if (error) throw new Error(`Não foi possível salvar a configuração. Detalhe: ${error.message}`);
 }
 
@@ -153,6 +159,7 @@ export async function registrarAlertasPercentuaisCte(rows = [], configs = [], ex
       if (!cfg) return false; // canal sem config (ex.: "A DEFINIR")
       if (estaExcluido(excluidos, row.transportadora, canal)) return false;
       const pct = calcPct(row.valor_cte, row.valor_nf);
+      if (Number(row.valor_nf || 0) < Number(cfg.valor_minimo_nf || 0)) return false; // NF abaixo do mínimo: venda pequena, frete mínimo
       return pct != null && pct >= cfg.limiar_percentual;
     });
     if (!candidatos.length) return 0;
@@ -226,9 +233,10 @@ export async function limparEnvioAlertasPercentuais(ids = []) {
 
 export const LIMITE_LISTA_ALERTAS_PCT = 2000;
 
-function aplicarFiltrosQuery(query, { canal, status, email, transportadora, dataInicio, dataFim, limiarMinimo, tomadores, criadoDesde } = {}) {
+function aplicarFiltrosQuery(query, { canal, status, email, transportadora, dataInicio, dataFim, limiarMinimo, tomadores, criadoDesde, valorMinimo } = {}) {
   if (canal) query = query.eq('canal', canal);
   if (status) query = query.eq('status', status);
+  if (Number(valorMinimo) > 0) query = query.gte('valor_nf', Number(valorMinimo));
   if (Number(limiarMinimo) > 0) query = query.gte('percentual_frete', Number(limiarMinimo));
   if (email === 'enviado') query = query.not('email_enviado_em', 'is', null);
   if (email === 'pendente') query = query.is('email_enviado_em', null);
@@ -244,11 +252,11 @@ function aplicarFiltrosQuery(query, { canal, status, email, transportadora, data
 export async function listarAlertasPercentuais({
   canal = '', status = '', limiarMinimo = 0, busca = '', email = '',
   transportadora = '', dataInicio = '', dataFim = '', criadoDesde = '',
-  tomadores = [], limite = LIMITE_LISTA_ALERTAS_PCT,
+  tomadores = [], valorMinimo = 0, limite = LIMITE_LISTA_ALERTAS_PCT,
 } = {}) {
   const query = aplicarFiltrosQuery(
     client().from(TABELA).select('*').order('percentual_frete', { ascending: false }).limit(limite),
-    { canal, status, limiarMinimo, email, transportadora, dataInicio, dataFim, criadoDesde, tomadores },
+    { canal, status, limiarMinimo, email, transportadora, dataInicio, dataFim, criadoDesde, tomadores, valorMinimo },
   );
   const { data, error } = await query;
   if (error) throw new Error(`Não foi possível carregar os alertas. Detalhe: ${error.message}`);
@@ -351,9 +359,9 @@ export async function buscarTransportadorasSugestoes(termo = '') {
   }
 }
 
-export async function varrerBaseAlertasPercentuais({ canal, limiar_percentual, dataInicio, dataFim }) {
+export async function varrerBaseAlertasPercentuais({ canal, limiar_percentual, valor_minimo_nf = 0, dataInicio, dataFim }) {
   const configs = canal
-    ? [{ canal, limiar_percentual: Number(limiar_percentual), ativo: true }]
+    ? [{ canal, limiar_percentual: Number(limiar_percentual), valor_minimo_nf: Number(valor_minimo_nf) || 0, ativo: true }]
     : await carregarConfigsCanais();
   const excluidos = await carregarExcluidos();
   const supabase = client();

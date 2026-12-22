@@ -363,13 +363,16 @@ export default async function handler(req, res) {
       if (Array.isArray(idsBody) && idsBody.length) {
         const ids = [...new Set(idsBody.map(Number).filter(Number.isInteger))].slice(0, 2000);
         for (let i = 0; i < ids.length; i += 200) {
-          const { data } = await supabase.from('cte_alertas_percentual').select('*').in('id', ids.slice(i, i + 200)).eq('canal', cfg.canal);
+          let q = supabase.from('cte_alertas_percentual').select('*').in('id', ids.slice(i, i + 200)).eq('canal', cfg.canal);
+          if (Number(cfg.valor_minimo_nf) > 0) q = q.gte('valor_nf', Number(cfg.valor_minimo_nf));
+          const { data } = await q;
           alertas.push(...(data || []));
         }
       } else {
-        const { data } = await supabase.from('cte_alertas_percentual').select('*')
-          .eq('canal', cfg.canal).is('email_enviado_em', null)
-          .order('percentual_frete', { ascending: false }).limit(2000);
+        let q = supabase.from('cte_alertas_percentual').select('*')
+          .eq('canal', cfg.canal).is('email_enviado_em', null);
+        if (Number(cfg.valor_minimo_nf) > 0) q = q.gte('valor_nf', Number(cfg.valor_minimo_nf));
+        const { data } = await q.order('percentual_frete', { ascending: false }).limit(2000);
         alertas = data || [];
       }
       if (!alertas.length) continue;
