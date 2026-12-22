@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { carregarPlataformaAuditoria, reauditarFatura, vincularChavesDetalhesPorNumero } from '../services/auditoriaFretesService';
 import { carregarDetalhesFaturaSupabase } from '../services/lotacaoSupabaseService';
 import { carregarEnviosOmsPorFatura, liberarFaturaNoOms } from '../services/omsFaturasEnvioService';
+import { paradaNaFilaSap } from '../utils/omsEnvioPuro';
 import AlertaBloqueioOms from './AlertaBloqueioOms';
 import { carregarPendenciasExternas, carregarResumoCtesFaturas, carregarXmlViaPortal, carregarUltimaImportacaoSap, marcarAgrupamentoManual, limparCacheGruposCnpj, marcarAjusteFenix, marcarBaixadas, marcarCanceladas, marcarEncaminhamentoFinanceiro, marcarEnviadaAntecipacao, marcarPrevisaoPagamento, TIPOS_ENCAMINHAMENTO, marcarSubstituidasDuplicadas } from '../services/diagnosticoFaturasService';
 import { carregarCadastroPorRaiz } from '../services/transportadoraCnpjsService';
@@ -787,6 +788,33 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
     setAviso(`OMS/SAP: ${res.enviadas} de ${alvo.length} enviada(s).${res.pendentes.length ? ` Não enviadas: ${res.pendentes.slice(0, 5).join(' | ')}${res.pendentes.length > 5 ? ` (+${res.pendentes.length - 5})` : ''}` : ''}`);
     setRecarga((v) => v + 1);
   };
+  // Mesmo "Forçar reenvio" da fatura, em massa: só as selecionadas paradas na fila do SAP (queuedForErp sem sentToErp há mais de 2 h).
+  const paradasSelecionadas = () => linhas.filter((l) => l.fatura && selecionadas.has(l.fatura.id) && paradaNaFilaSap(l.oms));
+  const forcarReenvioOmsLote = async () => {
+    const alvo = paradasSelecionadas();
+    if (!alvo.length) { setAviso('Nenhuma selecionada está parada na fila do SAP há mais de 2 h (enfileirada no ERP e sem leitura do SAP).'); return; }
+    if (!window.confirm(`Forçar novo pedido de liberação ao OMS para ${alvo.length} fatura(s) paradas na fila do SAP há mais de 2 h?\n\nConfira no SAP que elas não entraram. Cada uma é conferida antes (Id e partidas dos CT-es).`)) return;
+    const nome = carregarSessao()?.nome || carregarSessao()?.email || 'Auditor';
+    const res = { enviadas: 0, pendentes: [], bloqueios: [] };
+    setAlertaOms([]);
+    for (let i = 0; i < alvo.length; i += 1) {
+      const f = alvo[i].fatura;
+      setProcessandoLote(`Forçando reenvio ao OMS ${i + 1}/${alvo.length}: ${f.numero_fatura}`);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const r = await liberarFaturaNoOms({ fatura: f, nomeAuditor: nome, forcarReenvio: true });
+        if (['enviado', 'ja_liberada'].includes(r.resultado)) res.enviadas += 1;
+        else {
+          res.pendentes.push(`${f.numero_fatura}: ${r.mensagem}`);
+          if (r.resultado === 'bloqueada' && r.explicacoes?.length) res.bloqueios.push({ numero: f.numero_fatura, explicacoes: r.explicacoes, duplicadas: r.duplicadas || [] });
+        }
+      } catch (e) { res.pendentes.push(`${f.numero_fatura}: ${e.message || e}`); }
+    }
+    setProcessandoLote('');
+    setAlertaOms(res.bloqueios);
+    setAviso(`OMS/SAP (reenvio forçado): ${res.enviadas} de ${alvo.length} reenviada(s).${res.pendentes.length ? ` Não reenviadas: ${res.pendentes.slice(0, 5).join(' | ')}${res.pendentes.length > 5 ? ` (+${res.pendentes.length - 5})` : ''}` : ''}`);
+    setRecarga((v) => v + 1);
+  };
   const todasSelecionadas = idsRecorte.length > 0 && selecaoValida.length === idsRecorte.length;
   const alternarSelecao = (id) => setSelecionadas((atual) => { const n = new Set(atual); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const alternarTodas = () => setSelecionadas(todasSelecionadas ? new Set() : new Set(idsRecorte));
@@ -1552,6 +1580,7 @@ export default function DiagnosticoFaturasPainel({ state, onState, onAbrirFatura
               <button type="button" className="btn-primary" disabled={!selecaoValida.length || marcando || Boolean(processandoLote) || !liberarEmLote} onClick={abrirLiberacaoLote}>Liberar para pagamento</button>
               <button type="button" className="btn-secondary" disabled={!onImportarSap} onClick={() => onImportarSap()} title="Mesmo importador do Financeiro (exportação SAP/HANA de contas a pagar: compensação, partida de fatura e de CT-e). Abre aqui por cima; ao fechar, o Diagnóstico reconfere as partidas.">Importar SAP (faturas e CT-es)</button>
               <button type="button" className="btn-secondary" disabled={!selecaoValida.length || marcando || Boolean(processandoLote)} onClick={enviarOmsLote} title="Envia ao OMS/SAP as selecionadas já liberadas que ainda não foram (Apta, Bloqueada por partida ou com Erro). Cada uma é conferida antes.">Enviar ao OMS</button>
+              <button type="button" className="btn-secondary" disabled={!selecaoValida.length || marcando || Boolean(processandoLote)} onClick={forcarReenvioOmsLote} title="Manda um novo pedido de liberação ao OMS para as selecionadas enfileiradas no ERP e paradas há mais de 2 h sem o SAP ler. Confira no SAP antes.">Forçar reenvio ({inteiro(paradasSelecionadas().length)} parada(s))</button>
               {processandoLote && <span className="compact" style={{ color: '#475569' }}>{processandoLote}</span>}
             </div>
             {liberacaoLote && (
