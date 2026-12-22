@@ -22124,6 +22124,7 @@ var init_authLocal = __esm({
       { chave: "importar-template", label: "Importar Template", grupo: "Suprimentos" },
       { chave: "importacao-ia-tabelas", label: "Importa\xE7\xE3o IA de Tabelas", grupo: "Suprimentos" },
       { chave: "fracionado-portal", label: "Portal de Tabelas Fracionado", grupo: "Suprimentos" },
+      { chave: "tabelas-originais", label: "Tabelas Originais das Transportadoras", grupo: "Suprimentos" },
       { chave: "lotacao", label: "Gest\xE3o de Tabelas Lota\xE7\xE3o (vigentes)", grupo: "Lota\xE7\xE3o" },
       { chave: "lotacao-cotacao", label: "Gest\xE3o de Tabelas Lota\xE7\xE3o (cota\xE7\xE3o)", grupo: "Lota\xE7\xE3o" },
       { chave: "lotacao-operacao", label: "Lota\xE7\xE3o Opera\xE7\xE3o", grupo: "Lota\xE7\xE3o" },
@@ -22134,7 +22135,9 @@ var init_authLocal = __esm({
       { chave: "faturas", label: "Central Auditoria de Fretes", grupo: "Auditoria" },
       { chave: "gestao-auditoria-fretes", label: "Gestao da Auditoria", grupo: "Auditoria" },
       { chave: "financeiro-auditoria", label: "Central Financeira", grupo: "Financeiro" },
+      { chave: "provisao", label: "Provis\xE3o de Fretes", grupo: "Financeiro" },
       { chave: "prazo-pagamento", label: "Prazo de Pagamento", grupo: "Financeiro" },
+      { chave: "metas", label: "Metas operacionais", grupo: "Metas" },
       { chave: "tratativas", label: "Tratativas", grupo: "Auditoria" },
       { chave: "importar-descontos-obtidos", label: "Importar Descontos Obtidos", grupo: "Financeiro" },
       { chave: "painel-descontos-obtidos", label: "Central de Controle (produtividade e descontos)", grupo: "Financeiro" },
@@ -22155,6 +22158,7 @@ var init_authLocal = __esm({
       { chave: "gestao-contratos", label: "Gest\xE3o de Contratos", grupo: "Transportadoras" },
       { chave: "gestao-base-cte", label: "Gest\xE3o da Base CT-e", grupo: "Auditoria" },
       { chave: "alertas-cte-valor", label: "Alerta CT-e valor alto", grupo: "Auditoria" },
+      { chave: "alertas-frete-pct", label: "Frete fracionado \u2014 % da NF", grupo: "Auditoria" },
       { chave: "consulta-tracking", label: "Consulta Tracking", grupo: "Opera\xE7\xE3o" },
       { chave: "painel-black", label: "Painel Black", grupo: "Opera\xE7\xE3o" },
       { chave: "robos", label: "Automa\xE7\xE3o (Rob\xF4s)", grupo: "Automa\xE7\xE3o" },
@@ -22750,8 +22754,8 @@ function serieDaChave(chave) {
   const d = digitos(chave);
   return d.length === 44 ? String(Number(d.slice(22, 25))) : "";
 }
-function chaveCasamentoCte({ cnpj, numero: numero4, serie }) {
-  return `${cnpj14(cnpj)}|${semZeros(numero4)}|${semZeros(serie)}`;
+function chaveCasamentoCte({ cnpj, numero: numero5, serie }) {
+  return `${cnpj14(cnpj)}|${semZeros(numero5)}|${semZeros(serie)}`;
 }
 function ehPartidaDoRobo(linha = {}) {
   return String(linha.arquivo_origem || "").startsWith(PREFIXO_ORIGEM_ROBO);
@@ -23095,6 +23099,9 @@ function etapaPendencia(l) {
   const auditoriaAtual = situacaoAuditoria(f);
   if (auditoriaAtual === "LIBERADA") return faturaLancada(f) || agrupamentoManual(f) ? "PAGAMENTO" : "LANCAMENTO";
   const p = l.pend || {};
+  const respostaSemValidar = Number(p.respostasPendentes || 0) > 0 || Number(p.semNfPendentes || 0) > 0;
+  if (respostaSemValidar) return "RESPOSTA_FORNECEDOR";
+  if (Number(p.transporte || 0) > 0) return "TRANSPORTE";
   if (fornecedorRespondeu(l)) return "RESPOSTA_FORNECEDOR";
   if (Number(p.suprimentos || 0) > 0) return "SUPRIMENTOS";
   if (Number(p.transporte || 0) > 0) return "TRANSPORTE";
@@ -23524,7 +23531,7 @@ async function safeUpsert(table, payload) {
     const mensagem = mensagemOriginal.toLowerCase();
     const matchColuna = mensagemOriginal.match(/'([^']+)'\s+column/i);
     const campoInexistente = matchColuna?.[1];
-    const campoOpcionalFatura = table === "faturas" ? CAMPOS_OPCIONAIS_FATURA.find((campo2) => mensagem.includes(campo2)) : "";
+    const campoOpcionalFatura = table === "faturas" ? CAMPOS_OPCIONAIS_FATURA.find((campo3) => mensagem.includes(campo3)) : "";
     const campoParaRemover = campoInexistente || campoOpcionalFatura;
     if (String(campoParaRemover || "").startsWith("confirmacao_transportador")) break;
     if (String(campoParaRemover || "") === "auditoria_considerar_menor") break;
@@ -23532,7 +23539,7 @@ async function safeUpsert(table, payload) {
       const limpar = (row) => {
         const next = { ...row || {} };
         delete next[campoParaRemover];
-        if (table === "faturas") CAMPOS_OPCIONAIS_FATURA.forEach((campo2) => delete next[campo2]);
+        if (table === "faturas") CAMPOS_OPCIONAIS_FATURA.forEach((campo3) => delete next[campo3]);
         return next;
       };
       const payloadCompat = Array.isArray(payload) ? payload.map(limpar) : limpar(payload);
@@ -23582,8 +23589,8 @@ async function buscarReferenciaCtes(chaves = [], { comDetalhes = false, lancarEr
       const row = linha.origem_dist || linha.canal === "INTERCOMPANY" ? { ...linha, canal: "LOTACAO" } : linha;
       const chave = normalizarChaveCte(row.chave_cte);
       if (chave) referencia.set(chave, maisRecente(referencia.get(chave), row));
-      const numero4 = normalizarChaveCte(row.numero_cte);
-      if (numero4) referencia.set(numero4, maisRecente(referencia.get(numero4), row));
+      const numero5 = normalizarChaveCte(row.numero_cte);
+      if (numero5) referencia.set(numero5, maisRecente(referencia.get(numero5), row));
     }
   }
   const faltando = normalizadas.filter((chave) => chave.length >= 40 && !referencia.has(chave));
@@ -23775,12 +23782,12 @@ function chaveNfeDoRegistro(r = {}) {
 function chaveEntregaRegistro(r = {}) {
   return soDigitos2(r.chave_cte) || String(r.numero_cte || "");
 }
-async function consultar(campo2, valores) {
+async function consultar(campo3, valores) {
   const supabase2 = getSupabaseClient();
   const saida = [];
   for (let i = 0; i < valores.length; i += LOTE2) {
     const parte = valores.slice(i, i + LOTE2);
-    const { data, error } = await supabase2.from("tracking_rows").select("chave_cte,chave_nfe,data_entrega").in(campo2, parte).limit(2e3);
+    const { data, error } = await supabase2.from("tracking_rows").select("chave_cte,chave_nfe,data_entrega").in(campo3, parte).limit(2e3);
     if (error) throw new Error(error.message);
     saida.push(...data || []);
   }
@@ -23850,15 +23857,15 @@ async function buscarStatusEntregaCtes(registros = []) {
     const porNumero = /* @__PURE__ */ new Map();
     registros.forEach((r) => {
       const id = chaveEntregaRegistro(r);
-      const numero4 = String(r.numero_cte || "").trim();
-      if (id && numero4 && numero4 !== id && r.fatura_id && resultado.get(id)?.status !== STATUS_ENTREGA.ENTREGUE) {
-        porNumero.set(numero4, [...porNumero.get(numero4) || [], { id, faturaId: String(r.fatura_id) }]);
+      const numero5 = String(r.numero_cte || "").trim();
+      if (id && numero5 && numero5 !== id && r.fatura_id && resultado.get(id)?.status !== STATUS_ENTREGA.ENTREGUE) {
+        porNumero.set(numero5, [...porNumero.get(numero5) || [], { id, faturaId: String(r.fatura_id) }]);
       }
     });
     if (porNumero.size) {
       const baixasNumero = await carregarBaixasAprovadas([...porNumero.keys()]);
-      baixasNumero.forEach((linha, numero4) => {
-        (porNumero.get(numero4) || []).filter((alvo) => alvo.faturaId === String(linha.fatura_id || "")).forEach(({ id }) => {
+      baixasNumero.forEach((linha, numero5) => {
+        (porNumero.get(numero5) || []).filter((alvo) => alvo.faturaId === String(linha.fatura_id || "")).forEach(({ id }) => {
           resultado.set(id, { status: STATUS_ENTREGA.ENTREGUE, dataEntrega: linha.data_entrega || linha.decidido_em || null, origem: ORIGEM_BAIXA_MANUAL });
         });
       });
@@ -24549,6 +24556,9 @@ function transportadorasFromDbRows({ transportadoras = [], origens = [], general
     aceitaCanalInvertido: transportadora.aceita_canal_invertido === true,
     operaLotacao: transportadora.opera_lotacao === true,
     fazAntecipacao: transportadora.faz_antecipacao === true,
+    nome_grupo: transportadora.nome_grupo || null,
+    prazo_pagamento_negociado: transportadora.prazo_pagamento_negociado ?? null,
+    email_contato: transportadora.email_contato || null,
     detalheCarregado: true,
     origens: origensByTransportadora.get(String(transportadora.id)) || []
   })).filter((item) => item.origens.length);
@@ -24662,7 +24672,7 @@ function origemCompativelDb(cidadeBase = "", origemFiltro = "") {
 }
 async function buscarOrigensFiltradasDb({ supabase: supabase2, origem = "", canal: canal2 = "", transportadoraIds = [], incluirInativas = false } = {}) {
   const PAGE = 1e3;
-  let todas = [];
+  let todas2 = [];
   let pagina = 0;
   let continuar = true;
   const origemRaw = cidadeSemUfDb(origem).trim();
@@ -24677,12 +24687,12 @@ async function buscarOrigensFiltradasDb({ supabase: supabase2, origem = "", cana
     }
     const { data, error } = await query;
     if (error) throw error;
-    todas = todas.concat(data || []);
+    todas2 = todas2.concat(data || []);
     continuar = (data || []).length === PAGE;
     pagina++;
     if (pagina > 20) break;
   }
-  return todas.filter((item) => incluirInativas || statusOrigemAtivoDb(item.status)).filter((item) => canalCompativelDb(item.canal, canal2)).filter((item) => origemCompativelDb(item.cidade, origem));
+  return todas2.filter((item) => incluirInativas || statusOrigemAtivoDb(item.status)).filter((item) => canalCompativelDb(item.canal, canal2)).filter((item) => origemCompativelDb(item.cidade, origem));
 }
 function statusOrigemAtivoDb(status) {
   const normalizado = String(status || "ATIVA").trim().toUpperCase();
@@ -24727,8 +24737,8 @@ function normalizeMunicipioIbgeRow(row = {}) {
     const chave = String(key || "").toLowerCase();
     const texto = String(value ?? "").trim();
     if (!ibge && /ibge|cod|codigo/.test(chave)) {
-      const digitos4 = texto.replace(/\D/g, "");
-      if (digitos4.length >= 7) ibge = digitos4.slice(0, 7);
+      const digitos5 = texto.replace(/\D/g, "");
+      if (digitos5.length >= 7) ibge = digitos5.slice(0, 7);
     }
     if (!cidade && /cidade|municip|munic|nome/.test(chave) && texto && !/^\d+$/.test(texto)) {
       cidade = texto;
@@ -24740,13 +24750,13 @@ function normalizeMunicipioIbgeRow(row = {}) {
   if (!ibge || !cidade) return null;
   return { ibge, cidade, uf, mesorregiao };
 }
-async function resolverIbgePorCepDbComCache(cep, cache2) {
+async function resolverIbgePorCepDbComCache(cep, cache3) {
   const cepLimpo = normalizarCepDb(cep);
   if (!cepLimpo) return "";
-  if (cache2.has(cepLimpo)) return cache2.get(cepLimpo);
+  if (cache3.has(cepLimpo)) return cache3.get(cepLimpo);
   const municipio = await resolverCepEmFaixasDb(cepLimpo).catch(() => null);
   const ibge = onlyDigitsDb(municipio?.ibge || municipio?.codigo_ibge || municipio?.codigo || "").slice(0, 7);
-  cache2.set(cepLimpo, ibge || "");
+  cache3.set(cepLimpo, ibge || "");
   return ibge || "";
 }
 async function enriquecerRotasComIbgeDestinoPorCepDb(rotas = []) {
@@ -24768,7 +24778,7 @@ async function enriquecerRotasComIbgeDestinoPorCepDb(rotas = []) {
   return resultado ?? lista;
 }
 async function _enriquecerRotas(lista) {
-  const cache2 = /* @__PURE__ */ new Map();
+  const cache3 = /* @__PURE__ */ new Map();
   const resultado = [];
   for (const rota of lista) {
     const ibgeAtual = onlyDigitsDb(pickFirstDb(rota.ibge_destino, rota.ibgeDestino, rota.codigo_ibge_destino, rota.codigoMunicipioDestino)).slice(0, 7);
@@ -24779,8 +24789,8 @@ async function _enriquecerRotas(lista) {
     const cepInicial = normalizarCepDb(pickFirstDb(rota.cep_inicial, rota.cepInicial, rota.cep_inicio, rota.cepInicio));
     const cepFinal = normalizarCepDb(pickFirstDb(rota.cep_final, rota.cepFinal, rota.cep_fim, rota.cepFim));
     let ibgeResolvido = "";
-    if (cepInicial) ibgeResolvido = await resolverIbgePorCepDbComCache(cepInicial, cache2);
-    if (!ibgeResolvido && cepFinal) ibgeResolvido = await resolverIbgePorCepDbComCache(cepFinal, cache2);
+    if (cepInicial) ibgeResolvido = await resolverIbgePorCepDbComCache(cepInicial, cache3);
+    if (!ibgeResolvido && cepFinal) ibgeResolvido = await resolverIbgePorCepDbComCache(cepFinal, cache3);
     if (ibgeResolvido) {
       resultado.push({
         ...rota,
@@ -24959,6 +24969,266 @@ var init_freteDatabaseService = __esm({
       "created_at",
       "updated_at"
     ].join(",");
+  }
+});
+
+// src/utils/reformaTributaria.js
+function criarContextoReforma({ global: global2 = {}, aliquotas, transportadoras = [], tabelas = [] } = {}) {
+  const regimes = { ...PADRAO_REFORMA.regimes, ...global2.regimes || {} };
+  const porId = {};
+  const porNome = {};
+  transportadoras.forEach((item) => {
+    if (item.transportadoraId) porId[String(item.transportadoraId)] = item;
+    if (item.nome) porNome[normalizarNomeReforma(item.nome)] = item;
+  });
+  const porTabela = {};
+  tabelas.forEach((item) => {
+    porTabela[item.chave] = item;
+  });
+  return {
+    ativo: true,
+    dataInicio: global2.dataInicio || PADRAO_REFORMA.dataInicio,
+    auditoriaUsaBrutoReforma: global2.auditoriaUsaBrutoReforma ?? true,
+    regimes,
+    aliquotas: aliquotas?.length ? aliquotas : PADRAO_REFORMA.aliquotas,
+    porId,
+    porNome,
+    porTabela
+  };
+}
+function setContextoReforma(contexto) {
+  contextoAtual = contexto || null;
+}
+function getContextoReforma() {
+  return contextoAtual;
+}
+function hojeIso() {
+  const agora = /* @__PURE__ */ new Date();
+  return `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}-${String(agora.getDate()).padStart(2, "0")}`;
+}
+function getDataSimulacao() {
+  if (dataSimulacaoManual) return dataSimulacaoManual;
+  try {
+    const salva = globalThis.sessionStorage?.getItem(CHAVE_DATA_SIMULACAO);
+    if (salva) return salva;
+  } catch {
+  }
+  return hojeIso();
+}
+function normalizarNomeReforma(nome) {
+  return String(nome || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+}
+function paraDataIso(valor) {
+  const texto = String(valor || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(texto)) return texto.slice(0, 10);
+  const br = texto.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  return br ? `${br[3]}-${br[2]}-${br[1]}` : "";
+}
+function aliquotaNaData(contexto, data) {
+  const vigentes = (contexto?.aliquotas || []).filter((a) => (!a.inicio || data >= a.inicio) && (!a.fim || data <= a.fim)).sort((a, b) => String(b.inicio || "").localeCompare(String(a.inicio || "")));
+  const linha = vigentes[0];
+  const cbs = Number(linha?.cbs || 0);
+  const ibs = Number(linha?.ibs || 0);
+  return { cbs, ibs, total: cbs + ibs };
+}
+function chaveTabelaReforma({ origemId, grupo = "", negociacaoId } = {}) {
+  return negociacaoId ? `neg:${negociacaoId}` : `org:${origemId}|${grupo || ""}`;
+}
+function configDaTransportadora(contexto, transportadora = {}) {
+  const id = String(transportadora.tabelaAlternativaDe || transportadora.transportadoraId || transportadora.id || "");
+  return contexto?.porId?.[id] || contexto?.porNome?.[normalizarNomeReforma(transportadora.nomeOriginal || transportadora.nome)] || null;
+}
+function resolverConfigReforma(contexto, { transportadora = {}, origem = {} } = {}) {
+  const daTransportadora = configDaTransportadora(contexto, transportadora);
+  const grupo = transportadora.origemNegociacao ? "" : transportadora.varianteTabela || "";
+  const chave = transportadora.origemNegociacao ? chaveTabelaReforma({ negociacaoId: transportadora.negociacaoId }) : chaveTabelaReforma({ origemId: origem.id, grupo });
+  const daTabela = contexto?.porTabela?.[chave] || null;
+  const regime = daTransportadora?.regime || "";
+  const padrao = contexto?.regimes?.[regime] || null;
+  const versaoEfetivada = Boolean(origem.__versaoReforma?.[grupo]);
+  const ajustadaNaTabela = daTabela && [daTabela.aplicarReducao, daTabela.pisCofins, daTabela.desconto].some(informado);
+  const daEntidade = daTransportadora && [daTransportadora.pisCofins, daTransportadora.desconto, daTransportadora.aplicarReducao].some(informado);
+  return {
+    regime,
+    tipoPrecificacao: versaoEfetivada ? "POS" : daTabela?.tipoPrecificacao || "PRE",
+    // Sem regime cadastrado a reducao nao se aplica (CBS/IBS continua sendo calculado).
+    aplicarReducao: Boolean(regime) && Boolean(primeiro(daTabela?.aplicarReducao, daTransportadora?.aplicarReducao, true)),
+    pisCofins: Number(primeiro(daTabela?.pisCofins, daTransportadora?.pisCofins, padrao?.pisCofins, 0)),
+    desconto: Number(primeiro(daTabela?.desconto, daTransportadora?.desconto, padrao?.desconto, 0)),
+    origemConfig: ajustadaNaTabela ? "tabela" : daEntidade ? "transportadora" : "global"
+  };
+}
+function fatorReducao(pisCofins, desconto) {
+  return (1 - Number(pisCofins || 0) / 100) * (1 - Number(desconto || 0) / 100);
+}
+function calcularFreteReforma({ freteTabela = 0, config = {}, contexto = contextoAtual, dataReferencia = "", aliquotaIcms = 0 } = {}) {
+  const tabela = Number(freteTabela) || 0;
+  const data = paraDataIso(dataReferencia) || getDataSimulacao();
+  const icmsBruto = Number(aliquotaIcms) || 0;
+  const aliqIcms = icmsBruto > 1 ? icmsBruto / 100 : icmsBruto;
+  const porDentro = (valor) => aliqIcms > 0 && aliqIcms < 1 ? valor / (1 - aliqIcms) : valor;
+  const regraAplicada = Boolean(contexto?.ativo) && data >= contexto.dataInicio;
+  const tipo = config.tipoPrecificacao === "POS" ? "POS" : "PRE";
+  const comum = {
+    data_referencia: data,
+    frete_tabela: tabela,
+    regra_aplicada: regraAplicada,
+    tipo_tabela: tipo,
+    regime: config.regime || "",
+    pis_cofins_pct: Number(config.pisCofins || 0),
+    desconto_pct: Number(config.desconto || 0),
+    origem_config: config.origemConfig || "global",
+    aliquota_icms: aliqIcms
+  };
+  if (!regraAplicada) {
+    const bruto2 = porDentro(tabela);
+    return {
+      ...comum,
+      reducao_aplicada: false,
+      fator: 1,
+      frete_liquido: tabela,
+      aliquota_cbs_ibs: 0,
+      cbs_pct: 0,
+      ibs_pct: 0,
+      cbs_ibs: 0,
+      base_icms: bruto2,
+      icms: bruto2 - tabela,
+      frete_bruto: bruto2,
+      custo_liquido_cantu: tabela * (1 - PIS_COFINS_REFERENCIA / 100)
+    };
+  }
+  const reducao = tipo === "PRE" && Boolean(config.aplicarReducao);
+  const fator = reducao ? fatorReducao(config.pisCofins, config.desconto) : 1;
+  const liquido = tabela * fator;
+  const aliq = aliquotaNaData(contexto, data);
+  const cbsIbs = liquido * (aliq.total / 100);
+  const bruto = porDentro(liquido + cbsIbs);
+  const icms = bruto - liquido - cbsIbs;
+  return {
+    ...comum,
+    reducao_aplicada: reducao,
+    fator,
+    frete_liquido: liquido,
+    aliquota_cbs_ibs: aliq.total / 100,
+    cbs_pct: aliq.cbs,
+    ibs_pct: aliq.ibs,
+    cbs_ibs: cbsIbs,
+    base_icms: bruto,
+    icms,
+    frete_bruto: bruto,
+    custo_liquido_cantu: bruto - icms - cbsIbs
+  };
+}
+function prepararReforma({ transportadora, origem, dataReferencia = "" }) {
+  if (!contextoAtual?.ativo) return null;
+  return {
+    contexto: contextoAtual,
+    config: resolverConfigReforma(contextoAtual, { transportadora, origem }),
+    dataReferencia: paraDataIso(dataReferencia) || getDataSimulacao()
+  };
+}
+function valorComparacao(item) {
+  const reforma = item?.reforma;
+  return reforma?.regra_aplicada ? reforma.custo_liquido_cantu : Number(item?.total || 0);
+}
+function ehGrupoReforma(grupo) {
+  return String(grupo || "").startsWith(PREFIXO_VERSAO_REFORMA);
+}
+function grupoBaseReforma(grupo) {
+  const texto = String(grupo || "");
+  return ehGrupoReforma(texto) ? texto.slice(PREFIXO_VERSAO_REFORMA.length) : texto;
+}
+function gruposEfetivados(origem) {
+  return Object.entries(origem?.vigenciasAlternativas || {}).filter(([grupo, v]) => ehGrupoReforma(grupo) && v?.inicio).map(([grupo, v]) => ({ base: grupoBaseReforma(grupo), inicio: v.inicio, fim: v.fim || "" }));
+}
+function origemNaData(origem, dataReferencia) {
+  const efetivados = gruposEfetivados(origem);
+  const temLinhasReforma = (origem?.cotacoes || []).some((c) => ehGrupoReforma(c.grupoTabelaAlternativa)) || (origem?.rotas || []).some((r) => ehGrupoReforma(r.grupoTabelaAlternativa));
+  if (!efetivados.length && !temLinhasReforma) return origem;
+  const data = paraDataIso(dataReferencia) || getDataSimulacao();
+  const ativos = new Set(efetivados.filter((e) => data >= e.inicio && (!e.fim || data <= e.fim)).map((e) => e.base));
+  const chave = [...ativos].sort().map((base) => `[${base}]`).join("");
+  const porChave = cacheOrigem.get(origem) || /* @__PURE__ */ new Map();
+  cacheOrigem.set(origem, porChave);
+  if (porChave.has(chave)) return porChave.get(chave);
+  const filtrar = (linhas = []) => linhas.filter((linha) => {
+    const grupo = linha.grupoTabelaAlternativa || "";
+    const base = grupoBaseReforma(grupo);
+    return ativos.has(base) === ehGrupoReforma(grupo);
+  }).map((linha) => ehGrupoReforma(linha.grupoTabelaAlternativa) ? { ...linha, grupoTabelaAlternativa: grupoBaseReforma(linha.grupoTabelaAlternativa) || null } : linha);
+  const taxas = filtrar(origem.taxasEspeciais);
+  let { generalidades } = origem;
+  let generalidadesAlternativas = origem.generalidadesAlternativas || [];
+  const efetivadas = generalidadesAlternativas.filter((g) => ehGrupoReforma(g.grupoTabelaAlternativa) && ativos.has(grupoBaseReforma(g.grupoTabelaAlternativa)));
+  efetivadas.forEach((g) => {
+    const base = grupoBaseReforma(g.grupoTabelaAlternativa);
+    if (!base) generalidades = { ...generalidades, ...g, grupoTabelaAlternativa: void 0 };
+    else {
+      generalidadesAlternativas = [
+        ...generalidadesAlternativas.filter((x) => x.grupoTabelaAlternativa !== base),
+        { ...g, grupoTabelaAlternativa: base }
+      ];
+    }
+  });
+  const resultado = {
+    ...origem,
+    generalidades,
+    generalidadesAlternativas: generalidadesAlternativas.filter((g) => !ehGrupoReforma(g.grupoTabelaAlternativa)),
+    rotas: filtrar(origem.rotas),
+    cotacoes: filtrar(origem.cotacoes),
+    taxasEspeciais: taxas,
+    __versaoReforma: Object.fromEntries([...ativos].map((base) => [base, true]))
+  };
+  porChave.set(chave, resultado);
+  return resultado;
+}
+function transportadorasNaData(transportadoras, dataReferencia) {
+  if (!Array.isArray(transportadoras)) return transportadoras;
+  const data = paraDataIso(dataReferencia) || getDataSimulacao();
+  const porData = cacheTransportadoras.get(transportadoras) || /* @__PURE__ */ new Map();
+  cacheTransportadoras.set(transportadoras, porData);
+  if (porData.has(data)) return porData.get(data);
+  let mudou = false;
+  const lista = transportadoras.map((t) => {
+    let mudouOrigem = false;
+    const origens = (t.origens || []).map((origem) => {
+      const nova = origemNaData(origem, data);
+      if (nova !== origem) mudouOrigem = true;
+      return nova;
+    });
+    if (!mudouOrigem) return t;
+    mudou = true;
+    return { ...t, origens };
+  });
+  const resultado = mudou ? lista : transportadoras;
+  if (porData.size > 60) porData.clear();
+  porData.set(data, resultado);
+  return resultado;
+}
+var PREFIXO_VERSAO_REFORMA, PIS_COFINS_REFERENCIA, PADRAO_REFORMA, CHAVE_DATA_SIMULACAO, contextoAtual, dataSimulacaoManual, informado, primeiro, cacheOrigem, cacheTransportadoras;
+var init_reformaTributaria = __esm({
+  "src/utils/reformaTributaria.js"() {
+    "use strict";
+    init_define_import_meta_env();
+    PREFIXO_VERSAO_REFORMA = "__REFORMA__";
+    PIS_COFINS_REFERENCIA = 9.25;
+    PADRAO_REFORMA = {
+      dataInicio: "2027-01-01",
+      auditoriaUsaBrutoReforma: true,
+      regimes: {
+        REAL: { pisCofins: 9.25, desconto: 0 },
+        PRESUMIDO: { pisCofins: 3.65, desconto: 5.81 },
+        SIMPLES: { pisCofins: 0, desconto: 0 }
+      },
+      aliquotas: [{ inicio: "2027-01-01", fim: "", cbs: 10.4, ibs: 0.1 }]
+    };
+    CHAVE_DATA_SIMULACAO = "central-fretes:reforma-data-simulacao";
+    contextoAtual = null;
+    dataSimulacaoManual = "";
+    informado = (v) => v !== null && v !== void 0 && v !== "";
+    primeiro = (...valores) => valores.find(informado);
+    cacheOrigem = /* @__PURE__ */ new WeakMap();
+    cacheTransportadoras = /* @__PURE__ */ new WeakMap();
   }
 });
 
@@ -25160,6 +25430,20 @@ function resolverRegraExcedente({ cotacao = {}, pesoMin = 0, pesoLimite = 0, fai
     origemRegraExcedente: "sem_excedente"
   };
 }
+function aplicarReforma(resultado, generalidades) {
+  const reforma = generalidades.reforma;
+  if (!reforma) return resultado;
+  const memoria = calcularFreteReforma({
+    freteTabela: resultado.subtotal,
+    config: reforma.config,
+    contexto: reforma.contexto,
+    dataReferencia: reforma.dataReferencia,
+    aliquotaIcms: deveAplicarIcms(generalidades) ? generalidades.aliquotaIcms : 0
+  });
+  memoria.total_sem_reforma = resultado.total;
+  if (!memoria.regra_aplicada) return { ...resultado, reforma: memoria };
+  return { ...resultado, icms: memoria.icms, total: memoria.frete_bruto, reforma: memoria };
+}
 function calcularFretePercentual({ rota = {}, cotacao = {}, generalidades = {}, taxaDestino = {}, pesoKg = 0, valorNf = 0, documentoDestinatario = "" }) {
   const peso = toNumber(pesoKg);
   const nf = toNumber(valorNf);
@@ -25178,7 +25462,7 @@ function calcularFretePercentual({ rota = {}, cotacao = {}, generalidades = {}, 
   const valorEmergencial = subtotalSemEmergencial * taxaEmergencialPct;
   const subtotal = subtotalSemEmergencial + valorEmergencial;
   const icms = deveAplicarIcms(generalidades) ? calcularIcmsPorDentro(subtotal, generalidades.aliquotaIcms) : 0;
-  return {
+  return aplicarReforma({
     tipoCalculo: "PERCENTUAL",
     valorBase,
     subtotal,
@@ -25201,7 +25485,7 @@ function calcularFretePercentual({ rota = {}, cotacao = {}, generalidades = {}, 
       minimoAplicavel
     },
     taxas
-  };
+  }, generalidades);
 }
 function calcularFreteFaixaPeso({ rota = {}, cotacao = {}, generalidades = {}, taxaDestino = {}, pesoKg = 0, valorNf = 0, documentoDestinatario = "" }) {
   const peso = toNumber(pesoKg);
@@ -25228,7 +25512,7 @@ function calcularFreteFaixaPeso({ rota = {}, cotacao = {}, generalidades = {}, t
   const valorEmergencial = subtotalSemEmergencial * taxaEmergencialPct;
   const subtotal = subtotalSemEmergencial + valorEmergencial;
   const icms = deveAplicarIcms(generalidades) ? calcularIcmsPorDentro(subtotal, generalidades.aliquotaIcms) : 0;
-  return {
+  return aplicarReforma({
     tipoCalculo: "FAIXA_DE_PESO",
     valorBase,
     subtotal,
@@ -25258,13 +25542,114 @@ function calcularFreteFaixaPeso({ rota = {}, cotacao = {}, generalidades = {}, t
       origemRegraExcedente
     },
     taxas
-  };
+  }, generalidades);
 }
 var init_freteCalcEngine = __esm({
   "src/services/freteCalcEngine.js"() {
     "use strict";
     init_define_import_meta_env();
     init_tde();
+    init_reformaTributaria();
+  }
+});
+
+// src/services/reformaTributariaService.js
+function cliente() {
+  if (!isSupabaseConfigured()) throw new Error("Supabase n\xE3o configurado.");
+  return getSupabaseClient();
+}
+async function todas(montar) {
+  const linhas = [];
+  for (let inicio = 0; ; inicio += 1e3) {
+    const { data, error } = await montar().range(inicio, inicio + 999);
+    if (error) throw error;
+    linhas.push(...data || []);
+    if (!data || data.length < 1e3) return linhas;
+  }
+}
+function mapTransportadora(row) {
+  return {
+    transportadoraId: row.transportadora_id,
+    nome: row.nome || "",
+    regime: row.regime || "",
+    pisCofins: row.pis_cofins_pct,
+    desconto: row.desconto_pct,
+    aplicarReducao: row.aplicar_reducao
+  };
+}
+function mapTabela(row) {
+  return {
+    chave: row.chave,
+    transportadoraId: row.transportadora_id,
+    origemId: row.origem_id,
+    grupo: row.grupo || "",
+    negociacaoId: row.negociacao_id,
+    tipoPrecificacao: row.tipo_precificacao,
+    aplicarReducao: row.aplicar_reducao,
+    pisCofins: row.pis_cofins_pct,
+    desconto: row.desconto_pct,
+    arquivada: row.arquivada,
+    fatorEfetivacao: row.fator_efetivacao,
+    vigenciaEfetivacao: row.vigencia_efetivacao,
+    efetivadaEm: row.efetivada_em,
+    efetivadaPor: row.efetivada_por
+  };
+}
+async function carregarDadosReforma() {
+  const supabase2 = cliente();
+  const [global2, aliquotas, transportadoras, tabelas] = await Promise.all([
+    supabase2.from("reforma_global").select("*").eq("id", 1).maybeSingle(),
+    supabase2.from("reforma_aliquotas").select("*").order("data_inicio"),
+    todas(() => supabase2.from("reforma_transportadoras").select("*").order("transportadora_id")),
+    todas(() => supabase2.from("reforma_tabelas").select("*").order("chave"))
+  ]);
+  if (global2.error) throw global2.error;
+  if (aliquotas.error) throw aliquotas.error;
+  return {
+    global: {
+      // Chave geral. Desligada (stand-by) ou sem a coluna, o calculo fica como antes da reforma.
+      ativa: global2.data?.ativa === true,
+      dataInicio: global2.data?.data_inicio || PADRAO_REFORMA.dataInicio,
+      auditoriaUsaBrutoReforma: global2.data?.auditoria_usa_bruto_reforma ?? true,
+      regimes: { ...PADRAO_REFORMA.regimes, ...global2.data?.regimes || {} }
+    },
+    aliquotas: (aliquotas.data || []).map((a) => ({
+      id: a.id,
+      inicio: a.data_inicio,
+      fim: a.data_fim || "",
+      cbs: Number(a.cbs_pct),
+      ibs: Number(a.ibs_pct)
+    })),
+    transportadoras: transportadoras.map(mapTransportadora),
+    tabelas: tabelas.map(mapTabela)
+  };
+}
+async function carregarContextoReforma({ forcar = false } = {}) {
+  if (!isSupabaseConfigured()) return null;
+  if (!forcar && cache && Date.now() - cache.ts < TTL_MS) return cache.promessa;
+  const promessa = carregarDadosReforma().then((dados) => {
+    const contexto = { ...criarContextoReforma(dados), ativo: dados.global.ativa };
+    setContextoReforma(contexto.ativo ? contexto : null);
+    return contexto;
+  }).catch((error) => {
+    const semMigration = /reforma_|schema cache|does not exist|42P01|PGRST205/i.test(`${error?.code || ""} ${error?.message || ""}`);
+    if (!semMigration) console.warn("[Reforma Tribut\xE1ria] configura\xE7\xE3o n\xE3o carregada:", error?.message || error);
+    cache = null;
+    if (semMigration) setContextoReforma(null);
+    return null;
+  });
+  cache = { ts: Date.now(), promessa };
+  return promessa;
+}
+var TTL_MS, cache;
+var init_reformaTributariaService = __esm({
+  "src/services/reformaTributariaService.js"() {
+    "use strict";
+    init_define_import_meta_env();
+    init_supabaseClient();
+    init_reformaTributaria();
+    TTL_MS = 6e4;
+    cache = null;
   }
 });
 
@@ -25532,6 +25917,120 @@ var init_icmsUfMatrix = __esm({
       "SE",
       "SP",
       "TO"
+    ];
+  }
+});
+
+// src/utils/regrasCorrigidasAuditoria.js
+function normalizarTextoRegra(valor) {
+  return String(valor ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+}
+function canalOriginalEhMarketplace(canalOriginal) {
+  const texto = normalizarTextoRegra(canalOriginal);
+  if (!texto) return false;
+  return PADROES_MARKETPLACE.some((padrao) => {
+    const p = normalizarTextoRegra(padrao);
+    return p === "B2C" ? texto.split(" ").includes("B2C") : texto.includes(p);
+  });
+}
+function aplicarCanalMarketplace(cte = {}) {
+  if (!cte || cte.__canalMarketplaceAplicado) return cte;
+  const canalOriginal = cte.canal_original ?? cte.canalOriginal;
+  if (!canalOriginalEhMarketplace(canalOriginal)) return cte;
+  const canalAtual = normalizarTextoRegra(cte.canal);
+  if (/INTERCOMPANY|REVERSA|LOTACAO/.test(canalAtual)) return cte;
+  if (canalAtual === "B2C") return cte;
+  return {
+    ...cte,
+    canal: "B2C",
+    __canalMarketplaceAplicado: true,
+    __canalAntesDaRegraMarketplace: cte.canal || ""
+  };
+}
+function ehColetaReversaCantu(cte = {}) {
+  const destino = normalizarTextoRegra(campo2(cte, ["cidade_destino", "cidadeDestino", "destino"]));
+  const origem = normalizarTextoRegra(campo2(cte, ["cidade_origem", "cidadeOrigem", "origem"]));
+  if (!destino || !origem || destino === origem) return false;
+  if (!CDS_CANTU.includes(destino)) return false;
+  return !CDS_CANTU.includes(origem);
+}
+function tdaDoNomeRota(nomeRota) {
+  const match = String(nomeRota ?? "").match(/\bTDA\s*[-:]?\s*(\d+(?:[.,]\d+)?)/i);
+  if (!match) return 0;
+  const valor = Number(match[1].replace(",", "."));
+  return Number.isFinite(valor) && valor > 0 ? valor : 0;
+}
+function taxaDestinoComTdaDaRota(taxaDestino = {}, rota = {}) {
+  const base = taxaDestino || {};
+  if (numero4(base.tda) > 0) return base;
+  const tda = tdaDoNomeRota(rota?.nomeRota ?? rota?.rota ?? rota?.nome_rota ?? "");
+  if (!(tda > 0)) return base;
+  return { ...base, tda, tdaOrigem: "nome_rota" };
+}
+function mesmoMunicipioPorIbge(ibgeA, ibgeB) {
+  const a = digitos4(ibgeA);
+  const b = digitos4(ibgeB);
+  return a.length === 7 && a === b;
+}
+function aliquotaIcmsMesmoMunicipio(generalidades = {}) {
+  for (const chave of CHAVES_ALIQUOTA_GENERALIDADE) {
+    const valor = numero4(generalidades?.[chave]);
+    if (valor > 0 && valor < 100) return valor;
+  }
+  return 12;
+}
+function icmsMesmoMunicipio(icmsInfo = {}, { ibgeOrigem, ibgeDestino, generalidades } = {}) {
+  if (!mesmoMunicipioPorIbge(ibgeOrigem, ibgeDestino)) return icmsInfo;
+  if (icmsInfo?.origem === "manual" || icmsInfo?.origem === "excecao_icms_transportadora") return icmsInfo;
+  return {
+    ...icmsInfo,
+    aliquota: aliquotaIcmsMesmoMunicipio(generalidades),
+    origem: "mesmo_municipio_generalidade"
+  };
+}
+var CDS_CANTU, PADROES_MARKETPLACE, campo2, numero4, digitos4, CHAVES_ALIQUOTA_GENERALIDADE;
+var init_regrasCorrigidasAuditoria = __esm({
+  "src/utils/regrasCorrigidasAuditoria.js"() {
+    "use strict";
+    init_define_import_meta_env();
+    CDS_CANTU = ["ITUPEVA", "ITAJAI", "BARUERI"];
+    PADROES_MARKETPLACE = [
+      "MERCADO LIVRE",
+      "MERCADOLIVRE",
+      "SHOPEE",
+      "MAGAZINE LUIZA",
+      "MAGALU",
+      "CARREFOUR",
+      "AMAZON",
+      "VIA VAREJO",
+      "CASAS BAHIA",
+      "PONTO FRIO",
+      "CANTU PNEUS",
+      "B2C",
+      "MARKETPLACE",
+      "ECOMMERCE",
+      "E-COMMERCE",
+      "E COMMERCE"
+    ];
+    campo2 = (cte = {}, chaves = []) => {
+      for (const chave of chaves) {
+        const valor = cte?.[chave];
+        if (valor !== void 0 && valor !== null && String(valor).trim() !== "") return valor;
+      }
+      return "";
+    };
+    numero4 = (valor) => {
+      const n = Number(valor);
+      return Number.isFinite(n) ? n : 0;
+    };
+    digitos4 = (valor, tamanho = 7) => String(valor ?? "").replace(/\D/g, "").slice(0, tamanho);
+    CHAVES_ALIQUOTA_GENERALIDADE = [
+      "aliquotaIcms",
+      "aliquota_icms",
+      "icmsPercentual",
+      "icms_percentual",
+      "icms",
+      "aliquotaIcmsTabela"
     ];
   }
 });
@@ -25893,7 +26392,7 @@ function buildDetalhes({ origem, rota, cotacao, taxaDestino, peso, valorNF, calc
     }
   };
 }
-function calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem = 0, cidadePorIbge, gradeCanal, ignorarCubagem = false, documentoDestinatario = "", inverterIcms = false, destinoCep = "", incluirCustoTransferencia = true, fatorCubagemPadrao = 0, cubagemSomenteInformada = false }) {
+function calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem = 0, cidadePorIbge, gradeCanal, ignorarCubagem = false, documentoDestinatario = "", inverterIcms = false, destinoCep = "", incluirCustoTransferencia = true, fatorCubagemPadrao = 0, cubagemSomenteInformada = false, dataReferencia = "" }) {
   const gradeLinha = getLinhaGradeMaisProxima(gradeCanal, peso);
   const fatoresCubagem = [
     origem?.generalidades?.cubagem,
@@ -25907,9 +26406,12 @@ function calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem = 0
   const valorNFManualInformado = toNumber3(valorNF);
   const valorNFUtilizado = valorNFManualInformado > 0 ? valorNFManualInformado : toNumber3(gradeLinha?.valorNF);
   const valorNFOrigem = valorNFManualInformado > 0 ? "manual" : "grade";
-  const taxaDestino = getTaxaDestino(origem, rota.ibgeDestino);
+  const taxaDestino = taxaDestinoComTdaDaRota(getTaxaDestino(origem, rota.ibgeDestino), rota);
   const tipoCalculo = resolverTipoCalculo(origem, cotacao);
-  const icmsInfo = inferirAliquotaIcms(origem, rota, cidadePorIbge, transportadora?.nome || transportadora?.transportadora || "", inverterIcms);
+  const icmsInfo = icmsMesmoMunicipio(
+    inferirAliquotaIcms(origem, rota, cidadePorIbge, transportadora?.nome || transportadora?.transportadora || "", inverterIcms),
+    { ibgeOrigem: rota?.ibgeOrigem || origem?.rotas?.[0]?.ibgeOrigem, ibgeDestino: rota?.ibgeDestino, generalidades: origem?.generalidades }
+  );
   const generalidadesCalculadas = {
     ...origem.generalidades || {},
     // Bases antigas e adaptadores podem trazer a flag em snake_case ou no
@@ -25917,13 +26419,25 @@ function calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem = 0
     incideIcms: origemTemIcmsAtivo(origem),
     aliquotaIcms: icmsInfo.aliquota,
     tde: transportadora?.tde ?? 0,
-    tdeCnpjs: Array.isArray(transportadora?.tdeCnpjs) ? transportadora.tdeCnpjs : []
+    tdeCnpjs: Array.isArray(transportadora?.tdeCnpjs) ? transportadora.tdeCnpjs : [],
+    reforma: prepararReforma({ transportadora, origem, dataReferencia })
   };
   const engineInput = { rota, cotacao, generalidades: generalidadesCalculadas, taxaDestino, pesoKg: pesosAplicados.pesoConsiderado, valorNf: valorNFUtilizado, documentoDestinatario };
   const calculoTabela = tipoCalculo === "FAIXA_DE_PESO" ? calcularFreteFaixaPeso(engineInput) : calcularFretePercentual(engineInput);
   const custoTransferenciaPct = incluirCustoTransferencia && origem?.hub ? toNumber3(origem?.hubCustoTransferenciaPct) : 0;
   const custoTransferencia = custoTransferenciaPct > 0 ? valorNFUtilizado * (custoTransferenciaPct / 100) : 0;
-  const calculo = custoTransferencia > 0 ? { ...calculoTabela, total: calculoTabela.total + custoTransferencia, custoTransferencia, custoTransferenciaPct } : calculoTabela;
+  const calculo = custoTransferencia > 0 ? {
+    ...calculoTabela,
+    total: calculoTabela.total + custoTransferencia,
+    custoTransferencia,
+    custoTransferenciaPct,
+    reforma: calculoTabela.reforma && {
+      ...calculoTabela.reforma,
+      custo_transferencia: custoTransferencia,
+      custo_liquido_cantu: calculoTabela.reforma.custo_liquido_cantu + custoTransferencia,
+      total_sem_reforma: calculoTabela.reforma.total_sem_reforma + custoTransferencia
+    }
+  } : calculoTabela;
   const cidadeDestino = getCidadeByIbge(rota.ibgeDestino, cidadePorIbge);
   const ufDestino = getUfByIbge(rota.ibgeDestino);
   return {
@@ -25941,6 +26455,7 @@ function calcularItem({ transportadora, origem, rota, peso, valorNF, cubagem = 0
     ufDestino,
     prazo: toNumber3(rota.prazoEntregaDias),
     total: calculo.total,
+    reforma: calculo.reforma || null,
     percentualSobreNF: valorNFUtilizado > 0 ? calculo.total / valorNFUtilizado * 100 : 0,
     subtotal: calculo.subtotal,
     valorBase: calculo.valorBase,
@@ -25961,7 +26476,7 @@ function rankearPorChave(resultados = []) {
   });
   return [...grupos.values()].flatMap((grupo) => {
     const porTransportadora = /* @__PURE__ */ new Map();
-    [...grupo].sort((a, b) => a.total - b.total || a.prazo - b.prazo || a.transportadora.localeCompare(b.transportadora)).forEach((item) => {
+    [...grupo].sort((a, b) => valorComparacao(a) - valorComparacao(b) || a.prazo - b.prazo || a.transportadora.localeCompare(b.transportadora)).forEach((item) => {
       const chaveTransportadora = normalizeCompare(item.transportadora);
       if (!chaveTransportadora || porTransportadora.has(chaveTransportadora)) return;
       porTransportadora.set(chaveTransportadora, item);
@@ -25969,7 +26484,8 @@ function rankearPorChave(resultados = []) {
     const ordenados = [...porTransportadora.values()];
     const lider = ordenados[0]?.total || 0;
     const segundoItem = ordenados[1] || null;
-    const segundo = segundoItem?.total || lider;
+    const liderComparacao = ordenados[0] ? valorComparacao(ordenados[0]) : 0;
+    const segundoComparacao = segundoItem ? valorComparacao(segundoItem) : liderComparacao;
     return ordenados.map((item, idx) => ({
       ...item,
       ranking: idx + 1,
@@ -25978,9 +26494,9 @@ function rankearPorChave(resultados = []) {
       proximaSeBloquear: idx === 0 ? segundoItem?.transportadora || "" : ordenados[idx - 1]?.transportadora || ordenados[0]?.transportadora || "",
       freteSubstituta: idx === 0 ? segundoItem?.total || 0 : ordenados[idx - 1]?.total || lider,
       liderValor: lider,
-      savingSegundo: idx === 1 ? 0 : idx === 0 ? Math.max(segundo - item.total, 0) : 0,
-      diferencaLider: Math.max(item.total - lider, 0),
-      reducaoNecessariaPct: item.total > lider ? (item.total - lider) / item.total * 100 : 0
+      savingSegundo: idx === 0 ? Math.max(segundoComparacao - valorComparacao(item), 0) : 0,
+      diferencaLider: Math.max(valorComparacao(item) - liderComparacao, 0),
+      reducaoNecessariaPct: valorComparacao(item) > liderComparacao ? (valorComparacao(item) - liderComparacao) / valorComparacao(item) * 100 : 0
     }));
   });
 }
@@ -26281,7 +26797,8 @@ function simularLinhaRealizado({ row, detalhes, foraMalha, transportadoras, alvo
         gradeCanal: [],
         ignorarCubagem: filtros.ignorarCubagem,
         documentoDestinatario: row.documentoDestinatario || "",
-        incluirCustoTransferencia: !filtros.ignorarCustoTransferencia
+        incluirCustoTransferencia: !filtros.ignorarCustoTransferencia,
+        dataReferencia: filtros.dataReferencia
       });
       if (item) {
         cenarios.push(itemComCanalSimulado(item, canalLinha));
@@ -26322,6 +26839,8 @@ function simularLinhaRealizado({ row, detalhes, foraMalha, transportadoras, alvo
     valorNF,
     valorRealizado,
     valorSimulado: candidato.total,
+    reforma: candidato.reforma || null,
+    custoLiquidoCantu: candidato.reforma?.custo_liquido_cantu ?? null,
     percentualRealizado: valorNF > 0 ? valorRealizado / valorNF * 100 : 0,
     percentualSimulado: candidato.percentualSobreNF || (valorNF > 0 ? candidato.total / valorNF * 100 : 0),
     impacto,
@@ -26340,12 +26859,13 @@ function simularLinhaRealizado({ row, detalhes, foraMalha, transportadoras, alvo
   });
 }
 function simularRealizadoPorTransportadora({
-  transportadoras = [],
+  transportadoras: transportadorasBase = [],
   realizados = [],
   nomeTransportadora = "",
   filtros = {},
   cidadePorIbge
 } = {}) {
+  const transportadoras = transportadorasNaData(transportadorasBase, filtros.dataReferencia || getDataSimulacao());
   const alvo = normalizarComparacaoRealizado(nomeTransportadora);
   const selecionados = filtrarRealizadosBase(realizados, filtros);
   const detalhes = [];
@@ -26374,7 +26894,9 @@ var init_calculoFrete = __esm({
     init_define_import_meta_env();
     init_freteCalcEngine();
     init_icmsUfMatrix();
+    init_regrasCorrigidasAuditoria();
     init_cederThread();
+    init_reformaTributaria();
     UF_POR_CODIGO = {
       "11": "RO",
       "12": "AC",
@@ -26673,14 +27195,14 @@ function pickDigits(row = {}, keys = [], maxLength = 7) {
   return "";
 }
 function cnpjDaChaveNfe(chaveNfe) {
-  const digitos4 = onlyDigits(chaveNfe);
-  if (digitos4.length !== 44) return "";
-  return digitos4.slice(6, 20);
+  const digitos5 = onlyDigits(chaveNfe);
+  if (digitos5.length !== 44) return "";
+  return digitos5.slice(6, 20);
 }
 function serieDaChaveCte(chaveCte) {
-  const digitos4 = onlyDigits(chaveCte);
-  if (digitos4.length !== 44) return "";
-  return digitos4.slice(22, 25);
+  const digitos5 = onlyDigits(chaveCte);
+  if (digitos5.length !== 44) return "";
+  return digitos5.slice(22, 25);
 }
 async function carregarMapaVinculosAuditoria() {
   if (_cacheMapaVinculosTransportadoras) return _cacheMapaVinculosTransportadoras;
@@ -26895,17 +27417,18 @@ function normalizarTransportadoras(transportadoras = []) {
 }
 function filtrarOrigemPorGrupoAlternativo(origem = {}, grupo) {
   const pertenceAoGrupo = (item) => {
-    const valor = item?.grupoTabelaAlternativa || null;
+    const valor = grupoBaseReforma(item?.grupoTabelaAlternativa) || null;
     return grupo === null ? !valor : valor === grupo;
   };
   const generalidadeAlternativa = grupo === null ? null : (origem.generalidadesAlternativas || []).find((item) => item.grupoTabelaAlternativa === grupo);
-  const taxasPrincipais = (origem.taxasEspeciais || []).filter((item) => !item?.grupoTabelaAlternativa);
+  const taxasPrincipais = (origem.taxasEspeciais || []).filter((item) => !grupoBaseReforma(item?.grupoTabelaAlternativa));
   const taxasEspeciaisFiltradas = (() => {
     if (grupo === null) return taxasPrincipais;
     const taxasGrupo = (origem.taxasEspeciais || []).filter(pertenceAoGrupo);
     if (!taxasGrupo.length) return taxasPrincipais;
-    const porDestino = new Map(taxasPrincipais.map((item) => [item.ibgeDestino, item]));
-    taxasGrupo.forEach((item) => porDestino.set(item.ibgeDestino, item));
+    const chaveTaxa = (item) => `${ehGrupoReforma(item.grupoTabelaAlternativa) ? "R" : ""}${item.ibgeDestino}`;
+    const porDestino = new Map(taxasPrincipais.map((item) => [chaveTaxa(item), item]));
+    taxasGrupo.forEach((item) => porDestino.set(chaveTaxa(item), item));
     return Array.from(porDestino.values());
   })();
   return {
@@ -26920,7 +27443,8 @@ function coletarGruposAlternativosTransportadora(transportadora = {}) {
   const grupos = /* @__PURE__ */ new Set();
   (transportadora.origens || []).forEach((origem) => {
     [...origem.rotas || [], ...origem.cotacoes || []].forEach((item) => {
-      if (item?.grupoTabelaAlternativa) grupos.add(String(item.grupoTabelaAlternativa));
+      const grupo = grupoBaseReforma(item?.grupoTabelaAlternativa);
+      if (grupo) grupos.add(grupo);
     });
   });
   return Array.from(grupos);
@@ -27400,7 +27924,7 @@ async function carregarFluxoLotacaoAuditoria(supabase2) {
     const numeros = [...new Set(String(carga.cte || "").split(/[^0-9]+/).filter(Boolean).map((n) => String(Number(n))))];
     const item = { ...carga, numerosCte: numeros };
     porId.set(String(carga.id), item);
-    if (toNumber4(carga.frete_transp) > 0) numeros.forEach((numero4) => porNumeroCte.set(numero4, [...porNumeroCte.get(numero4) || [], item]));
+    if (toNumber4(carga.frete_transp) > 0) numeros.forEach((numero5) => porNumeroCte.set(numero5, [...porNumeroCte.get(numero5) || [], item]));
   });
   const porDist = /* @__PURE__ */ new Map();
   porId.forEach((carga) => {
@@ -27435,17 +27959,17 @@ function transportadoraDoFluxoCompativel(nomeFluxo, nomesCte = []) {
 }
 function localizarViagemFluxoLotacao(cte = {}, contexto = null, mapaVinculos = null) {
   const fluxo = contexto?.fluxo;
-  const numero4 = numeroDoCte(cte);
-  if (!fluxo?.porNumeroCte?.size || !numero4) return null;
+  const numero5 = numeroDoCte(cte);
+  if (!fluxo?.porNumeroCte?.size || !numero5) return null;
   const vinculadaPelaOperacao = fluxo.cargaPorChaveCte?.get(pickDigits(cte, ["chave_cte", "chaveCte", "chave"], 0));
   if (vinculadaPelaOperacao) {
-    return vinculadaPelaOperacao.numerosCte.includes(numero4) ? vinculadaPelaOperacao : { ...vinculadaPelaOperacao, numerosCte: [...vinculadaPelaOperacao.numerosCte, numero4] };
+    return vinculadaPelaOperacao.numerosCte.includes(numero5) ? vinculadaPelaOperacao : { ...vinculadaPelaOperacao, numerosCte: [...vinculadaPelaOperacao.numerosCte, numero5] };
   }
   const nomeBruto = pick(cte, ["transportadora", "nome_transportadora", "transportadora_realizada", "transportador"]);
   const nomes = [nomeBruto, aplicarVinculoTransportadora2(nomeBruto, mapaVinculos)].filter(Boolean);
   const emissao = dataEmissaoIsoCte(cte);
   const dias = (a, b) => Math.abs(new Date(a).getTime() - new Date(b).getTime()) / 864e5;
-  let candidatas = (fluxo.porNumeroCte.get(numero4) || []).filter((carga) => transportadoraDoFluxoCompativel(carga.transportadora, nomes));
+  let candidatas = (fluxo.porNumeroCte.get(numero5) || []).filter((carga) => transportadoraDoFluxoCompativel(carga.transportadora, nomes));
   candidatas = candidatas.filter((carga) => {
     const dataCarga = String(carga.emissao_nf || carga.coleta_realizada || carga.coleta_planejada || "").slice(0, 10);
     return !emissao || !dataCarga || dias(emissao, dataCarga) <= 20;
@@ -27463,14 +27987,14 @@ async function prepararFluxoLotacaoParaCtes(supabase2, contexto = null, ctes2 = 
   const pendentes2 = /* @__PURE__ */ new Map();
   (ctes2 || []).forEach((cte) => {
     const raiz2 = raizDaChaveCte(cte);
-    const numero4 = numeroDoCte(cte);
-    if (raiz2 && numero4) valores.set(`${raiz2}|${numero4}`, { valor: toNumber4(pick(cte, ["valor_cte", "valorCte", "valor_frete", "frete"])), emissao: dataEmissaoIsoCte(cte) });
+    const numero5 = numeroDoCte(cte);
+    if (raiz2 && numero5) valores.set(`${raiz2}|${numero5}`, { valor: toNumber4(pick(cte, ["valor_cte", "valorCte", "valor_frete", "frete"])), emissao: dataEmissaoIsoCte(cte) });
   });
   (ctes2 || []).forEach((cte) => {
     const raiz2 = raizDaChaveCte(cte);
     const viagem = raiz2 ? localizarViagemFluxoLotacao(cte, contexto, mapaVinculos) : null;
-    (viagem?.numerosCte || []).forEach((numero4) => {
-      if (!valores.has(`${raiz2}|${numero4}`)) pendentes2.set(`${raiz2}|${numero4}`, { raiz: raiz2, numero: numero4 });
+    (viagem?.numerosCte || []).forEach((numero5) => {
+      if (!valores.has(`${raiz2}|${numero5}`)) pendentes2.set(`${raiz2}|${numero5}`, { raiz: raiz2, numero: numero5 });
     });
   });
   const numeros = [...new Set([...pendentes2.values()].map((p) => p.numero))];
@@ -27491,10 +28015,10 @@ function calcularCtePeloFluxoLotacao(cte = {}, contexto = null, mapaVinculos = n
   if (!viagem) return null;
   if (!(toNumber4(viagem.frete_transp) > 0)) return calcularCteValidadoPelaOperacao(cte, viagem);
   const raiz2 = raizDaChaveCte(cte);
-  const numero4 = numeroDoCte(cte);
+  const numero5 = numeroDoCte(cte);
   const valorCte = toNumber4(pick(cte, ["valor_cte", "valorCte", "valor_frete", "frete"]));
   const emissaoCte = dataEmissaoIsoCte(cte);
-  const ctesViagem = viagem.numerosCte.map((n) => n === numero4 ? { numero: n, valor: valorCte, emissao: emissaoCte } : { numero: n, ...contexto.valoresCteFluxo?.get(`${raiz2}|${n}`) || {} }).filter((item) => item.valor !== void 0);
+  const ctesViagem = viagem.numerosCte.map((n) => n === numero5 ? { numero: n, valor: valorCte, emissao: emissaoCte } : { numero: n, ...contexto.valoresCteFluxo?.get(`${raiz2}|${n}`) || {} }).filter((item) => item.valor !== void 0);
   const adicionais = toNumber4(contexto.fluxo.adicionaisPorDist.get(normalizeText2(viagem.dist)));
   const pedagio = toNumber4(viagem.pedagio);
   let autorizado = toNumber4(viagem.frete_transp) + adicionais;
@@ -27504,7 +28028,7 @@ function calcularCtePeloFluxoLotacao(cte = {}, contexto = null, mapaVinculos = n
   const ordenados = ctesViagem.slice().sort((a, b) => String(a.emissao || "").localeCompare(String(b.emissao || "")) || Number(a.numero) - Number(b.numero));
   let saldo = autorizado;
   for (const item of ordenados) {
-    if (item.numero === numero4) break;
+    if (item.numero === numero5) break;
     saldo -= Math.min(toNumber4(item.valor), Math.max(saldo, 0));
   }
   const saldoAntes = Math.max(Number(saldo.toFixed(2)), 0);
@@ -27768,7 +28292,8 @@ function calcularValorParaTabelaEspecifica(cte, tabelaEntry, canaisTentativa, ci
           ignorarCubagem: opcoes.ignorarCubagem,
           percentualContingenciaPeso: opcoes.percentualContingenciaPeso,
           // Custo de transferência da Tabela HUB não é cobrado no CT-e.
-          ignorarCustoTransferencia: true
+          ignorarCustoTransferencia: true,
+          dataReferencia: opcoes.dataReferencia
         },
         cidadePorIbge
       });
@@ -27828,14 +28353,14 @@ function montarComparativoTabelas(cte, transportadoras, transportadoraTabela, de
   return { candidatos, melhor, porVigencia };
 }
 function obterLookupCacheado(transportadoras) {
-  let cache2 = _cacheLookupPorTransportadoras.get(transportadoras);
-  if (!cache2) {
+  let cache3 = _cacheLookupPorTransportadoras.get(transportadoras);
+  if (!cache3) {
     const transportadorasPrincipais = (transportadoras || []).filter((t) => !t?.tabelaAlternativaDe);
     const { cidadePorIbge } = buildLookupTables(transportadorasPrincipais);
-    cache2 = { transportadorasPrincipais, cidadePorIbge };
-    _cacheLookupPorTransportadoras.set(transportadoras, cache2);
+    cache3 = { transportadorasPrincipais, cidadePorIbge };
+    _cacheLookupPorTransportadoras.set(transportadoras, cache3);
   }
-  return cache2;
+  return cache3;
 }
 function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = "", opcoes = {}) {
   const transportadoraTabela = transportadoraAlvo || nomeTransportadoraCte(cte, mapaVinculos);
@@ -27861,9 +28386,11 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
       transferenciaAplicada = true;
     }
   }
-  const tentativasCte = [cte, inverterOrigemDestinoCte(cte)];
-  for (let tentativaIndex = 0; tentativaIndex < tentativasCte.length && !detalhe; tentativaIndex += 1) {
-    const cteTentativa = tentativasCte[tentativaIndex];
+  const coletaReversa = ehColetaReversaCantu(cte);
+  const tentativasCte = coletaReversa ? [inverterOrigemDestinoCte(cte), cte] : [cte, inverterOrigemDestinoCte(cte)];
+  for (let tentativaPos = 0; tentativaPos < tentativasCte.length && !detalhe; tentativaPos += 1) {
+    const tentativaIndex = coletaReversa ? 1 - tentativaPos : tentativaPos;
+    const cteTentativa = tentativasCte[tentativaPos];
     for (const canal2 of canaisTentativa) {
       const linha = cteParaLinhaSimulador(cteTentativa, transportadoraTabela, canal2);
       const resultado2 = simularRealizadoPorTransportadora({
@@ -27875,7 +28402,8 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
           ignorarCubagem: opcoes.ignorarCubagem,
           percentualContingenciaPeso: opcoes.percentualContingenciaPeso,
           // Custo de transferência da Tabela HUB não é cobrado no CT-e.
-          ignorarCustoTransferencia: true
+          ignorarCustoTransferencia: true,
+          dataReferencia: opcoes.dataReferencia
         },
         cidadePorIbge
       });
@@ -27911,6 +28439,7 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
       origem_validada: Boolean(detalhe.origemValidada),
       origem_id: detalhe.origemId || null,
       motor: "simulador_realizado",
+      reforma: detalhe.reforma || null,
       calculo_devolucao_invertida: calculoInvertido,
       observacao_devolucao: calculoInvertido ? "CT-e de devolucao calculado pela rota de ida equivalente." : ""
     }
@@ -27972,7 +28501,8 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
     uf_destino_icms: c.detalhe?.detalhes?.frete?.ufDestino,
     taxas: c.detalhe?.detalhes?.taxas,
     componentes_base: c.detalhe?.detalhes?.frete,
-    componente_base: c.detalhe?.detalhes?.frete?.componenteBase
+    componente_base: c.detalhe?.detalhes?.frete?.componenteBase,
+    reforma: c.detalhe?.reforma || null
   }));
   const diferencaAtual = diferencaAbs;
   const usarMelhor = melhor && melhor.detalhe && (porVigencia || melhor.divergencia + 1e-4 < diferencaAtual);
@@ -28009,6 +28539,7 @@ function processarCteComMotorSimulador(cte, transportadoras = [], mapaVinculos =
       aliquota_icms: detalheMelhor.detalhes?.frete?.aliquotaIcms,
       taxas: detalheMelhor.detalhes?.taxas,
       componentes_base: detalheMelhor.detalhes?.frete,
+      reforma: detalheMelhor.reforma || null,
       componente_base: detalheMelhor.detalhes?.frete?.componenteBase,
       tabela_id_aplicada: melhor.tabelaId || detalheMelhor.tabelaId || null,
       tabela_nome_aplicada: melhor.variante || detalheMelhor.tabelaNome || "Principal",
@@ -28244,7 +28775,42 @@ function localizarOrigemHubCte(cte, transportadoras = [], mapaVinculos = null, t
   }
   return null;
 }
-function processarCte(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = "", opcoes = {}) {
+function processarCte(cteEntrada, transportadorasBase = [], mapaVinculos = null, transportadoraAlvo = "", opcoesEntrada = {}) {
+  const dataReferencia = opcoesEntrada.dataReferencia || dataEmissaoIsoCte(cteEntrada) || hojeIso();
+  const opcoes = { ...opcoesEntrada, dataReferencia };
+  const transportadoras = transportadorasNaData(transportadorasBase, dataReferencia);
+  const cte = aplicarCanalMarketplace(cteEntrada);
+  const resultado = aplicarCriterioReforma(processarCteAposRegraDeCanal(cte, transportadoras, mapaVinculos, transportadoraAlvo, opcoes));
+  if (!resultado || !cte?.__canalMarketplaceAplicado) return resultado;
+  return {
+    ...resultado,
+    detalhes_calculo: {
+      ...resultado.detalhes_calculo || {},
+      regras_corrigidas: {
+        ...resultado.detalhes_calculo?.regras_corrigidas || {},
+        canal_marketplace: {
+          canal_original: cte.canal_original ?? cte.canalOriginal ?? "",
+          canal_anterior: cte.__canalAntesDaRegraMarketplace || "",
+          canal_aplicado: "B2C"
+        }
+      }
+    }
+  };
+}
+function aplicarCriterioReforma(resultado) {
+  const reforma = resultado?.detalhes_calculo?.reforma;
+  if (!reforma?.regra_aplicada || getContextoReforma()?.auditoriaUsaBrutoReforma !== false) return resultado;
+  const valorCalculado = toNumber4(reforma.total_sem_reforma);
+  const diferenca = resultado.valor_cte - valorCalculado;
+  return {
+    ...resultado,
+    valor_calculado: valorCalculado,
+    diferenca,
+    diferenca_abs: Math.abs(diferenca),
+    percentual_diferenca: valorCalculado > 0 ? diferenca / valorCalculado * 100 : 0
+  };
+}
+function processarCteAposRegraDeCanal(cte, transportadoras = [], mapaVinculos = null, transportadoraAlvo = "", opcoes = {}) {
   if (!opcoes.hubAplicado) {
     const hub = localizarOrigemHubCte(cte, transportadoras, mapaVinculos, transportadoraAlvo);
     if (hub) {
@@ -28316,15 +28882,23 @@ function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = 
     });
   }
   const tipoCalculo = getTipoCalculo(origem, cotacao);
-  const taxaDestino = getTaxaDestino2(origem, rota.ibgeDestino);
-  const icmsInfo = inferirAliquotaIcmsAuditoria(origem, rota, cteCalculo, transportadora?.nome);
+  const taxaDestino = taxaDestinoComTdaDaRota(getTaxaDestino2(origem, rota.ibgeDestino), rota);
+  const icmsInfo = icmsMesmoMunicipio(
+    inferirAliquotaIcmsAuditoria(origem, rota, cteCalculo, transportadora?.nome),
+    {
+      ibgeOrigem: pickDigits(cteCalculo, ["ibge_origem", "ibgeOrigem", "ibge_corrigido_origem"]) || rota.ibgeOrigem,
+      ibgeDestino: rota.ibgeDestino || pickDigits(cteCalculo, ["ibge_destino", "ibgeDestino", "codigo_ibge_destino", "ibge_corrigido_destino"]),
+      generalidades: origem.generalidades
+    }
+  );
   const documentoDestinatario = pickDigits(cteCalculo, ["documento_destinatario", "documentoDestinatario", "cnpj_destinatario"], 14);
   const generalidades = {
     ...origem.generalidades || {},
     incideIcms: origemTemIcmsAtivoAuditoria(origem),
     aliquotaIcms: icmsInfo.aliquota,
     tde: transportadora?.tde ?? 0,
-    tdeCnpjs: Array.isArray(transportadora?.tdeCnpjs) ? transportadora.tdeCnpjs : []
+    tdeCnpjs: Array.isArray(transportadora?.tdeCnpjs) ? transportadora.tdeCnpjs : [],
+    reforma: prepararReforma({ transportadora, origem, dataReferencia: opcoes.dataReferencia })
   };
   try {
     const calculo = tipoCalculo === "FAIXA_DE_PESO" ? calcularFreteFaixaPeso({ rota, cotacao, generalidades, taxaDestino, pesoKg: peso, valorNf, documentoDestinatario }) : calcularFretePercentual({ rota, cotacao, generalidades, taxaDestino, pesoKg: peso, valorNf, documentoDestinatario });
@@ -28347,6 +28921,7 @@ function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = 
         rota_prazo: rota.prazoEntregaDias ?? rota.prazo_entrega_dias ?? null,
         cotacao_id: cotacao.id || null,
         peso_considerado: peso,
+        reforma: calculo.reforma || null,
         valor_base: calculo.valorBase,
         subtotal: calculo.subtotal,
         icms: calculo.icms,
@@ -28430,6 +29005,7 @@ function processarCteSemChecagemCanal(cte, transportadoras = [], mapaVinculos = 
         taxas: detalhesTabela.taxas,
         componentes_base: detalhesTabela.componentes_base,
         componente_base: detalhesTabela.componente_base,
+        reforma: detalhesTabela.reforma || null,
         resultado: calculadoTabela
       };
     }).filter(Boolean);
@@ -28537,6 +29113,7 @@ async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}) {
   const numerosCte = normalizadas.filter((valor) => valor.length < 20);
   const supabase2 = ensureSupabase();
   await carregarMatrizIcmsUfCentralizada();
+  await carregarContextoReforma();
   verificarCancelamento();
   const mapaVinculos = await carregarMapaVinculosAuditoria();
   const contextoLotacao = await carregarContextoLotacaoAuditoria(supabase2, mapaVinculos);
@@ -28592,8 +29169,8 @@ async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}) {
   const modoValido = (valor) => ["tracking", "tracking_original"].includes(valor) ? valor : "cte";
   const modoPesoDoCte = (cte) => {
     const chave = onlyDigits(pick(cte, ["chave_cte", "chaveCte", "chave"]));
-    const numero4 = onlyDigits(pick(cte, ["numero_cte", "numeroCte", "cte", "nro_cte"]));
-    return modoValido(opcoesCalculo.modoPesoPorChave?.[chave] ?? opcoesCalculo.modoPesoPorChave?.[numero4] ?? opcoesCalculo.modoPeso);
+    const numero5 = onlyDigits(pick(cte, ["numero_cte", "numeroCte", "cte", "nro_cte"]));
+    return modoValido(opcoesCalculo.modoPesoPorChave?.[chave] ?? opcoesCalculo.modoPesoPorChave?.[numero5] ?? opcoesCalculo.modoPeso);
   };
   const indicesTracking = opcoesCalculo.consultarTrackingAoVivo === false ? [] : ctesUnicos.map((cte, indice) => indice).filter((indice) => modoPesoDoCte(ctesUnicos[indice]) !== "cte" || opcoesCalculo.apenasDadosCompletos === false || semDocumentoDestinatario(ctesUnicos[indice]));
   const deveConsultarTracking = indicesTracking.length > 0;
@@ -28603,8 +29180,8 @@ async function processarCtesPorChave(chaves = [], onProgress, opcoes = {}) {
   verificarCancelamento();
   if (typeof window !== "undefined") {
     ctesParaCalculo.forEach((cte) => {
-      const numero4 = onlyDigits(pick(cte, ["numero_cte", "numeroCte", "cte", "nro_cte"]));
-      if (numero4 === "1600282") {
+      const numero5 = onlyDigits(pick(cte, ["numero_cte", "numeroCte", "cte", "nro_cte"]));
+      if (numero5 === "1600282") {
         console.log("[DEBUG TDE] cte 1600282", {
           lote: normalizadas.length,
           deveConsultarTracking,
@@ -28773,6 +29350,8 @@ var init_auditoriaCteProcessamentoService = __esm({
     init_transportadoraCnpjsService();
     init_freteDatabaseService();
     init_freteCalcEngine();
+    init_reformaTributaria();
+    init_reformaTributariaService();
     init_cteBasePolicy();
     init_vinculosTransportadorasService();
     init_calculoFrete();
@@ -28782,6 +29361,7 @@ var init_auditoriaCteProcessamentoService = __esm({
     init_origemEquivalenciaService();
     init_origemEquivalencia();
     init_cederThread();
+    init_regrasCorrigidasAuditoria();
     PAGE_SIZE2 = 1e3;
     TABELA_CTES = "realizado_local_ctes";
     UF_POR_CODIGO_IBGE = {
@@ -28832,8 +29412,8 @@ var init_auditoriaCteProcessamentoService = __esm({
       return chave.length === 44 ? chave.slice(6, 14) : "";
     };
     numeroDoCte = (cte = {}) => {
-      const numero4 = pickDigits(cte, ["numero_cte", "numeroCte", "cte", "nro_cte"], 0);
-      if (numero4) return String(Number(numero4));
+      const numero5 = pickDigits(cte, ["numero_cte", "numeroCte", "cte", "nro_cte"], 0);
+      if (numero5) return String(Number(numero5));
       const chave = pickDigits(cte, ["chave_cte", "chaveCte", "chave"], 0);
       return chave.length === 44 ? String(Number(chave.slice(25, 34))) : "";
     };
@@ -28842,6 +29422,15 @@ var init_auditoriaCteProcessamentoService = __esm({
     TOLERANCIA_CANAL_COBRADO = 0.1;
     TOLERANCIA_CANAL_INVERTIDO = { acima: 1, abaixo: 5 };
     dentroToleranciaCanalInvertido = (dif) => Number.isFinite(dif) && dif <= TOLERANCIA_CANAL_INVERTIDO.acima && dif >= -TOLERANCIA_CANAL_INVERTIDO.abaixo;
+  }
+});
+
+// src/utils/reformaColunas.js
+var init_reformaColunas = __esm({
+  "src/utils/reformaColunas.js"() {
+    "use strict";
+    init_define_import_meta_env();
+    init_reformaTributaria();
   }
 });
 
@@ -28880,11 +29469,11 @@ var init_auditoriaResumoMensalPaginacao = __esm({
 // src/services/auditoriaService.js
 function erroColunaOpcionalResultado(error) {
   const mensagem = String(error?.message || error || "").toLowerCase();
-  return CAMPOS_RESULTADO_OPCIONAIS.some((campo2) => mensagem.includes(campo2)) || mensagem.includes("schema cache") && mensagem.includes("column");
+  return CAMPOS_RESULTADO_OPCIONAIS.some((campo3) => mensagem.includes(campo3)) || mensagem.includes("schema cache") && mensagem.includes("column");
 }
 function semCamposResultadoOpcionais(row) {
   const limpo = { ...row || {} };
-  CAMPOS_RESULTADO_OPCIONAIS.forEach((campo2) => delete limpo[campo2]);
+  CAMPOS_RESULTADO_OPCIONAIS.forEach((campo3) => delete limpo[campo3]);
   return limpo;
 }
 async function atualizarResultadoAuditoriaCompat(supabase2, linha, id) {
@@ -28927,8 +29516,8 @@ function toNumber5(value) {
       text = `${parts.join("")}.${decimal}`;
     }
   }
-  const numero4 = Number(text.replace(/[^0-9.-]/g, ""));
-  return Number.isFinite(numero4) ? numero4 : 0;
+  const numero5 = Number(text.replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(numero5) ? numero5 : 0;
 }
 function montarResumoMensalAuditoria(registros = [], competencia = "") {
   const total = registros.length;
@@ -29140,6 +29729,7 @@ var init_auditoriaService = __esm({
   "src/services/auditoriaService.js"() {
     "use strict";
     init_define_import_meta_env();
+    init_reformaColunas();
     init_supabaseClient();
     init_auditoriaResultadoPersistencia();
     init_cteBasePolicy();
@@ -29153,14 +29743,14 @@ var init_auditoriaService = __esm({
 // src/services/fornecedoresComprasService.js
 async function carregarFornecedoresCompras({ forcar = false } = {}) {
   if (!isSupabaseConfigured()) return [];
-  if (!forcar && cache && Date.now() - cache.em < VALIDADE_CACHE) return cache.lista;
+  if (!forcar && cache2 && Date.now() - cache2.em < VALIDADE_CACHE) return cache2.lista;
   const { data, error } = await getSupabaseClient().from(TABELA3).select(COLUNAS2).order("nome").order("cnpj");
   if (error) {
     if (erroTabela(error)) throw new Error(`A migration ${MIGRATION} ainda n\xE3o foi aplicada no Supabase.`);
     throw error;
   }
-  cache = { em: Date.now(), lista: data || [] };
-  return cache.lista;
+  cache2 = { em: Date.now(), lista: data || [] };
+  return cache2.lista;
 }
 async function mapaFornecedoresCompras() {
   try {
@@ -29171,7 +29761,7 @@ async function mapaFornecedoresCompras() {
     return /* @__PURE__ */ new Map();
   }
 }
-var TABELA3, COLUNAS2, MIGRATION, VALIDADE_CACHE, soDigitosCnpj, cache, erroTabela;
+var TABELA3, COLUNAS2, MIGRATION, VALIDADE_CACHE, soDigitosCnpj, cache2, erroTabela;
 var init_fornecedoresComprasService = __esm({
   "src/services/fornecedoresComprasService.js"() {
     "use strict";
@@ -29182,7 +29772,7 @@ var init_fornecedoresComprasService = __esm({
     MIGRATION = "20261124_002_fornecedores_compras.sql";
     VALIDADE_CACHE = 2 * 60 * 1e3;
     soDigitosCnpj = (v) => String(v ?? "").replace(/\D/g, "");
-    cache = null;
+    cache2 = null;
     erroTabela = (error) => /fornecedores_compras/.test(error?.message || "") || error?.code === "42P01" || error?.code === "PGRST205";
   }
 });
@@ -29674,7 +30264,8 @@ function mesclar(item, referencia) {
   const diferenca = amd > 0 ? Number((valor - amd).toFixed(2)) : Number(item.diferenca || 0);
   return {
     ...item,
-    canal: item.canal || base.canal || "",
+    // Casou com a DIST: canal LOTACAO (so a correcao manual de canal prevalece).
+    canal: (base.canal === "LOTACAO" && !item.canal_corrigido_manual ? "LOTACAO" : item.canal) || base.canal || "",
     cidade_origem: item.cidade_origem || item.origem || base.cidade_origem || base.origem || "",
     uf_origem: item.uf_origem || base.uf_origem || "",
     cidade_destino: item.cidade_destino || item.destino || base.cidade_destino || base.destino || "",
@@ -30275,7 +30866,7 @@ async function analisarFaturaRobo(db, f, { cfg = {}, emailsAuditores = /* @__PUR
   let enviada = false;
   let motivo = c.motivo;
   let modoNfse = "";
-  const soNfse = !resumo.total || Number(resumo.nfse || 0) > 0 && Number(resumo.nfse) >= resumo.total;
+  const soNfse = resumo.total > 0 && Number(resumo.nfse || 0) > 0 && Number(resumo.nfse) >= resumo.total;
   if (soNfse && c.decisao === DECISAO.REVISAO_AUDITOR) {
     try {
       const conf = await conferirNfseLancadaRobo(db, f, Number(resumo.nfse || 0));
