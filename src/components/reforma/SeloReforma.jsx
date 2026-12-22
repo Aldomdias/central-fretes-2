@@ -1,5 +1,5 @@
 import React from 'react';
-import { getDataSimulacao, setDataSimulacao } from '../../utils/reformaTributaria.js';
+import { getContextoReforma, getDataSimulacao, setDataSimulacao } from '../../utils/reformaTributaria.js';
 
 const brl = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
@@ -35,6 +35,7 @@ export default function SeloReforma({ reforma, semCusto = false }) {
 
 export function DataReferenciaReforma() {
   const [data, setData] = React.useState(getDataSimulacao);
+  if (!getContextoReforma()) return null; // stand-by
   return (
     <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', fontSize: 13, color: '#475569', margin: '6px 0' }} title="Simula o cenário na data escolhida (ex.: pós-reforma antes de 01/01). Refaça a simulação depois de trocar.">
       Data de referência

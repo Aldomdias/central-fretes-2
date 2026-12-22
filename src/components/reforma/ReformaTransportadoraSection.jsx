@@ -14,7 +14,7 @@ const paraCampo = (v) => (v === null || v === undefined ? '' : String(v));
 export function GeneralidadeCbsIbs() {
   const [contexto, setContexto] = useState(null);
   useEffect(() => { carregarContextoReforma().then(setContexto); }, []);
-  if (!contexto) return null;
+  if (!contexto?.ativo) return null;
   const hoje = getDataSimulacao();
   const data = hoje > contexto.dataInicio ? hoje : contexto.dataInicio;
   const aliq = aliquotaNaData(contexto, data);

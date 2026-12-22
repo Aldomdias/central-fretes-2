@@ -76,6 +76,8 @@ export async function carregarDadosReforma() {
   if (aliquotas.error) throw aliquotas.error;
   return {
     global: {
+      // Chave geral. Desligada (stand-by) ou sem a coluna, o calculo fica como antes da reforma.
+      ativa: global.data?.ativa === true,
       dataInicio: global.data?.data_inicio || PADRAO_REFORMA.dataInicio,
       auditoriaUsaBrutoReforma: global.data?.auditoria_usa_bruto_reforma ?? true,
       regimes: { ...PADRAO_REFORMA.regimes, ...(global.data?.regimes || {}) },
@@ -88,15 +90,16 @@ export async function carregarDadosReforma() {
   };
 }
 
-// Carrega e ativa o contexto usado pelo motor. Sem as tabelas (migration pendente) a regra fica
+// Carrega o contexto e, se a regra estiver ligada, ativa no motor. Sem as tabelas (migration pendente) a regra fica
 // desligada e o calculo continua exatamente como antes.
 export async function carregarContextoReforma({ forcar = false } = {}) {
   if (!isSupabaseConfigured()) return null;
   if (!forcar && cache && Date.now() - cache.ts < TTL_MS) return cache.promessa;
   const promessa = carregarDadosReforma()
     .then((dados) => {
-      const contexto = criarContextoReforma(dados);
-      setContextoReforma(contexto);
+      // As telas de cadastro recebem o contexto mesmo em stand-by; o motor so recebe com a regra ligada.
+      const contexto = { ...criarContextoReforma(dados), ativo: dados.global.ativa };
+      setContextoReforma(contexto.ativo ? contexto : null);
       return contexto;
     })
     .catch((error) => {
@@ -139,6 +142,7 @@ export async function salvarGlobalReforma(global, usuario = '') {
   const atual = (await carregarDadosReforma()).global;
   const { error } = await supabase.from('reforma_global').upsert({
     id: 1,
+    ativa: Boolean(global.ativa),
     data_inicio: global.dataInicio,
     auditoria_usa_bruto_reforma: Boolean(global.auditoriaUsaBrutoReforma),
     regimes: global.regimes,
@@ -147,11 +151,12 @@ export async function salvarGlobalReforma(global, usuario = '') {
   });
   if (error) throw error;
   const plano = (g) => ({
+    ativa: g.ativa,
     dataInicio: g.dataInicio,
     auditoriaUsaBrutoReforma: g.auditoriaUsaBrutoReforma,
     regimes: JSON.stringify(g.regimes),
   });
-  await registrarLog(diffLog(plano(atual), plano(global), ['dataInicio', 'auditoriaUsaBrutoReforma', 'regimes'], { entidade: 'global', origem: 'manual', usuario }));
+  await registrarLog(diffLog(plano(atual), plano(global), ['ativa', 'dataInicio', 'auditoriaUsaBrutoReforma', 'regimes'], { entidade: 'global', origem: 'manual', usuario }));
   await carregarContextoReforma({ forcar: true });
 }
 
@@ -326,6 +331,7 @@ export async function efetivarReforma({ transportadora, tabela, vigencia, usuari
   if (tabela.tipoPrecificacao === 'POS') throw new Error('Essa tabela já é pós-reforma.');
   const contexto = await carregarContextoReforma({ forcar: true });
   if (!contexto) throw new Error('Configuração da reforma indisponível (migration pendente?).');
+  if (!contexto.ativo) throw new Error('A reforma está em stand-by. Ligue a regra antes de efetivar.');
   const config = resolverConfigReforma(contexto, {
     transportadora: { id: transportadora.id, nome: transportadora.nome, varianteTabela: tabela.grupo || null },
     origem: { id: tabela.origemId },

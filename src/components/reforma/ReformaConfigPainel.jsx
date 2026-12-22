@@ -80,9 +80,13 @@ export default function ReformaConfigPainel({ usuario }) {
 
       <h3>Regra global</h3>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
+        <label><input type="checkbox" checked={global.ativa} onChange={(e) => setGlobal({ ...global, ativa: e.target.checked })} /> <strong>Regra ligada</strong> (desmarcada = stand-by, nada muda nos cálculos)</label>
         <label className="field">Início da regra<input type="date" value={global.dataInicio} onChange={(e) => setGlobal({ ...global, dataInicio: e.target.value })} /></label>
         <label><input type="checkbox" checked={global.auditoriaUsaBrutoReforma} onChange={(e) => setGlobal({ ...global, auditoriaUsaBrutoReforma: e.target.checked })} /> Auditoria decide pela tarifa depois da reforma</label>
       </div>
+      <p style={{ fontSize: 13 }}>
+        Situação salva: <strong>{dados.global.ativa ? `ligada, vale a partir de ${data(dados.global.dataInicio)}` : 'em stand-by'}</strong>
+      </p>
       <table className="sim-analise-tabela" style={{ maxWidth: 520 }}>
         <thead><tr><th>Regime</th><th>% PIS/Cofins</th><th>% desconto comercial</th></tr></thead>
         <tbody>
