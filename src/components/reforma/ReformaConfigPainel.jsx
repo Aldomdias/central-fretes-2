@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import * as XLSX from 'xlsx';
+import { COLUNAS_BASE_REFORMA, lerBaseReforma, montarBaseReforma } from '../../utils/reformaPlanilha.js';
 import { REGIMES } from '../../utils/reformaTributaria.js';
 import {
   carregarDadosReforma, excluirAliquotaReforma, listarLogReforma, listarTransportadorasReforma, prepararPropagacao,
@@ -74,6 +76,43 @@ export default function ReformaConfigPainel({ usuario }) {
     }, `${alvos.length} transportadora(s) atualizada(s).`);
   };
 
+  const baixarBase = () => {
+    const folha = XLSX.utils.json_to_sheet(montarBaseReforma(transportadoras, dados.transportadoras), { header: COLUNAS_BASE_REFORMA });
+    folha['!cols'] = [38, 42, 12, 18, 14, 12, 16].map((wch) => ({ wch }));
+    const livro = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(livro, folha, 'Regimes');
+    XLSX.writeFile(livro, 'base-reforma-transportadoras.xlsx');
+  };
+
+  const importarBase = async (evento) => {
+    const arquivo = evento.target.files?.[0];
+    evento.target.value = '';
+    if (!arquivo) return;
+    let plano;
+    try {
+      const livro = XLSX.read(await arquivo.arrayBuffer());
+      const linhas = XLSX.utils.sheet_to_json(livro.Sheets[livro.SheetNames[0]], { defval: '' });
+      if (!linhas.length || !('Regime' in linhas[0])) throw new Error('Use a planilha do botão "Baixar base" (falta a coluna Regime).');
+      plano = lerBaseReforma(linhas, transportadoras, dados.transportadoras);
+    } catch (e) {
+      setMensagem(e.message || String(e));
+      return;
+    }
+    const resumo = `${plano.alteracoes.length} a atualizar, ${plano.iguais} já iguais, ${plano.semRegime} sem regime (ignoradas), ${plano.erros.length} com erro.`;
+    const detalhe = plano.erros.length ? `\n\n${plano.erros.slice(0, 15).join('\n')}` : '';
+    if (!plano.alteracoes.length) { setMensagem(`Nada a atualizar. ${resumo}${detalhe}`); return; }
+    if (!window.confirm(`${resumo}${detalhe}\n\nGravar as alterações?`)) return;
+    executar(async () => {
+      let feitas = 0;
+      for (const { transportadora, config } of plano.alteracoes) {
+        // eslint-disable-next-line no-await-in-loop
+        await salvarConfigTransportadora(transportadora, config, usuario, 'massa');
+        feitas += 1;
+        setMensagem(`Gravando ${feitas} de ${plano.alteracoes.length}…`);
+      }
+    }, `Importação concluída. ${resumo}`);
+  };
+
   return (
     <div>
       {mensagem && <p><strong>{mensagem}</strong></p>}
@@ -125,6 +164,14 @@ export default function ReformaConfigPainel({ usuario }) {
       </table>
 
       <h3>Ação em massa (carga inicial)</h3>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+        <button type="button" className="btn-secondary" disabled={ocupado} onClick={baixarBase}>Baixar base</button>
+        <label className="btn-secondary" style={{ cursor: ocupado ? 'wait' : 'pointer' }}>
+          Importar base
+          <input type="file" accept=".xlsx,.xls,.csv" hidden disabled={ocupado} onChange={importarBase} />
+        </label>
+        <span style={{ fontSize: 13, color: '#475569' }}>Preencha o Regime na planilha; percentual vazio usa o padrão do regime.</span>
+      </div>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
         <label className="field">Buscar<input value={busca} onChange={(e) => setBusca(e.target.value)} /></label>
         <label className="field">Regime
