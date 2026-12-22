@@ -4662,7 +4662,7 @@ function FaturaDetalhe({ state, fatura, onClose, onState }) {
             )}
             {paradaNaFilaSap(envio) && (
               <button className="btn-secondary" disabled={atualizandoOms} onClick={async () => {
-                if (!window.confirm(`Fatura ${fatura.numero_fatura} parada na fila do SAP há mais de 72 h.\n\nConfira no SAP que ela não entrou. Enviar um novo pedido de liberação ao OMS?`)) return;
+                if (!window.confirm(`Fatura ${fatura.numero_fatura} parada na fila do SAP há mais de 2 h (sem o SAP ler).\n\nConfira no SAP que ela não entrou. Enviar um novo pedido de liberação ao OMS?`)) return;
                 setAtualizandoOms(true);
                 try {
                   const r = await liberarFaturaNoOms({ fatura, nomeAuditor: sessao?.nome || sessao?.email || 'Auditor', forcarReenvio: true });

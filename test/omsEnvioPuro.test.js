@@ -61,12 +61,13 @@ test('explicarTravasOms: CTE_ALREADY_BILLED traz explicacao e o que fazer; codig
   assert.deepEqual(explicarTravasOms([]), []);
 });
 
-test('parada na fila do SAP: so depois de 72 h e sem sentToErp, mesmo apos o status voltar para enviado', async () => {
+test('parada na fila do SAP: so depois de 2 h e sem sentToErp, mesmo apos o status voltar para enviado', async () => {
   const { paradaNaFilaSap } = await import('../src/utils/omsEnvioPuro.js');
   const agora = Date.parse('2026-12-18T20:00:00Z');
   const envio = { status: 'enviado', outcome: 'queuedForErp', sent_to_erp: false, queued_for_erp_at: '2026-12-09T18:41:14Z' };
   assert.equal(paradaNaFilaSap(envio, agora), true);
   assert.equal(paradaNaFilaSap({ ...envio, sent_to_erp: true }, agora), false);
   assert.equal(paradaNaFilaSap({ ...envio, outcome: 'blocked' }, agora), false);
-  assert.equal(paradaNaFilaSap({ ...envio, queued_for_erp_at: '2026-12-17T18:00:00Z' }, agora), false);
+  assert.equal(paradaNaFilaSap({ ...envio, queued_for_erp_at: '2026-12-18T18:30:00Z' }, agora), false);
+  assert.equal(paradaNaFilaSap({ ...envio, queued_for_erp_at: '2026-12-18T17:30:00Z' }, agora), true);
 });

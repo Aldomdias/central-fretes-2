@@ -6,6 +6,8 @@ export const ESPERAS_REENVIO_MIN = [1, 2, 4, 8, 16];
 export const INTERVALO_LOTE_MIN = 1;
 export const INTERVALO_SAP_MIN = 15;
 export const LIMITE_SAP_HORAS = 72;
+// "Forcar reenvio" aparece depois de tanto tempo na fila do SAP sem sentToErp (a media normal e ~7 min; o maximo recente, ~6 h).
+export const LIMITE_FORCAR_REENVIO_HORAS = 2;
 export const MAX_TENTATIVAS_OMS = 3;
 
 const minutos = (de, ate) => (ate - de) / 60000;
@@ -71,7 +73,7 @@ export function paradaNaFilaSap(envio, agora = Date.now()) {
   if (!envio || envio.sent_to_erp) return false;
   if (!['queuedForErp', 'alreadyReleased'].includes(envio.outcome)) return false;
   const desde = ts(envio.queued_for_erp_at) || ts(envio.created_at);
-  return desde > 0 && minutos(desde, agora) > LIMITE_SAP_HORAS * 60;
+  return desde > 0 && minutos(desde, agora) > LIMITE_FORCAR_REENVIO_HORAS * 60;
 }
 
 /**
