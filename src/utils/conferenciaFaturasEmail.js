@@ -13,6 +13,11 @@ const nomesParecidos = (a, b) => {
   return pa.length > 0 && pa.some((p) => pb.has(p));
 };
 
+// CNPJ lido do e-mail pertence a outra transportadora (o nome da AMD pelo CNPJ nao bate com o do e-mail): vale o e-mail.
+export const cnpjDivergente = (l) => palavrasNome(l.transportadora_email).length > 0 && palavrasNome(l.transportadora_amd).length > 0
+  && !nomesParecidos(l.transportadora_email, l.transportadora_amd);
+export const nomeTransportadora = (l) => (cnpjDivergente(l) ? l.transportadora_email : l.transportadora_amd || l.transportadora_email) || '';
+
 export const STATUS_CONFERENCIA = {
   NAO_INTEGRADA: { label: 'Não integrada', cor: '#c53030' },
   VALOR_DIVERGENTE: { label: 'Valor diferente', cor: '#c05621' },
@@ -181,11 +186,15 @@ export async function conferirLinhas(db, linhas) {
 
   return linhas.map((l) => {
     const candidatos = porNumero.get(chaveNum(l.numero_fatura)) || [];
-    const fat = l.cnpj_raiz
+    const porNome = () => candidatos.find((f) => nomesParecidos(l.transportadora_email, f.transportadora));
+    let fat = l.cnpj_raiz
       ? candidatos.find((f) => f.cnpj_raiz_transportadora === l.cnpj_raiz || digitos(f.cnpj_transportadora).startsWith(l.cnpj_raiz))
-      : candidatos.find((f) => nomesParecidos(l.transportadora_email, f.transportadora));
+      : porNome();
+    // CNPJ de outra empresa: procura a fatura pelo numero + nome do e-mail.
+    if (!fat && l.cnpj_raiz && cnpjDivergente({ ...l, transportadora_amd: nomePorRaiz.get(l.cnpj_raiz) })) fat = porNome();
     const nomeAmd = fat?.transportadora || (l.cnpj_raiz && nomePorRaiz.get(l.cnpj_raiz)) || null;
-    const cart = carteiraPorNome.get(norm(nomeAmd)) || carteiraPorNome.get(norm(l.transportadora_email)) || acharCarteira(nomeAmd) || acharCarteira(l.transportadora_email);
+    const nomeCarteira = cnpjDivergente({ ...l, transportadora_amd: nomeAmd }) ? null : nomeAmd;
+    const cart = carteiraPorNome.get(norm(nomeCarteira)) || carteiraPorNome.get(norm(l.transportadora_email)) || acharCarteira(nomeCarteira) || acharCarteira(l.transportadora_email);
     let status = 'NAO_INTEGRADA';
     if (fat) status = l.valor != null && fat.valor_fatura != null && Math.abs(Number(l.valor) - Number(fat.valor_fatura)) > 0.05 ? 'VALOR_DIVERGENTE' : 'INTEGRADA';
     return {
@@ -212,7 +221,7 @@ export async function reconferirPendentes(db) {
   let integradas = 0;
   for (const n of novas) {
     const antes = data.find((d) => d.id === n.id);
-    if (n.status === antes.status && n.fatura_id === antes.fatura_id && n.auditor_email === antes.auditor_email) continue;
+    if (n.status === antes.status && n.fatura_id === antes.fatura_id && n.transportadora_amd === antes.transportadora_amd && n.auditor_email === antes.auditor_email) continue;
     if (n.status === 'INTEGRADA') integradas += 1;
     // eslint-disable-next-line no-await-in-loop
     await db.from('conferencia_faturas_email').update({
@@ -317,7 +326,7 @@ export async function gravarConferencia(db, linhas, { inicio, fim, pergunta = nu
   const pendentes = data || [];
   const porAuditor = new Map();
   pendentes.forEach((p) => { const k = p.auditor_nome || 'Sem auditor na carteira'; porAuditor.set(k, [...(porAuditor.get(k) || []), p]); });
-  const linhaTxt = (p) => `- ${p.transportadora_amd || p.transportadora_email || '-'} · fatura ${p.numero_fatura} · ${reais(p.valor)} · venc. ${dataBr(p.vencimento)} · recebida ${dataBr(p.recebido_em)} (${p.caixa || '-'}${p.tipo ? `, ${p.tipo}` : ''})${p.status === 'VALOR_DIVERGENTE' ? ` · na AMD: ${reais(p.valor_amd)}` : ''}`;
+  const linhaTxt = (p) => `- ${nomeTransportadora(p) || '-'}${cnpjDivergente(p) ? ' (CNPJ diverge)' : ''} · fatura ${p.numero_fatura} · ${reais(p.valor)} · venc. ${dataBr(p.vencimento)} · recebida ${dataBr(p.recebido_em)} (${p.caixa || '-'}${p.tipo ? `, ${p.tipo}` : ''})${p.status === 'VALOR_DIVERGENTE' ? ` · na AMD: ${reais(p.valor_amd)}` : ''}`;
   const n = registros.reduce((acc, r) => ({ ...acc, [r.status]: (acc[r.status] || 0) + 1 }), {});
   const texto = [
     `Conferência faturas do e-mail x AMD — janela ${dataBr(inicio)} a ${dataBr(fim)}${caixas.length ? ` (caixas: ${caixas.join(', ')})` : ''}.`,

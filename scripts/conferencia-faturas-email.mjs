@@ -14,7 +14,7 @@ import { createClient } from '@supabase/supabase-js';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
-import { gravarConferencia, hojeBrasilia, janelaConferencia, lerListaFaturas, reconferirPendentes, STATUS_CONFERENCIA } from '../src/utils/conferenciaFaturasEmail.js';
+import { gravarConferencia, hojeBrasilia, janelaConferencia, lerListaFaturas, reconferirPendentes, STATUS_CONFERENCIA, nomeTransportadora } from '../src/utils/conferenciaFaturasEmail.js';
 
 function lerEnv(nome) {
   if (process.env[nome]) return process.env[nome];
@@ -60,7 +60,7 @@ async function gravar() {
   const resumo = [...porAuditor.entries()].map(([aud, lista]) => ({ Auditor: aud, Pendentes: lista.length, 'Valor (R$)': lista.reduce((t, p) => t + Number(p.valor || 0), 0) }));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumo.length ? resumo : [{ Auditor: '(nenhuma pendência)' }]), 'Resumo por auditor');
   const planilha = (lista) => lista.map((p) => ({
-    Status: STATUS_CONFERENCIA[p.status]?.label || p.status, Auditor: p.auditor_nome || '', Transportadora: p.transportadora_amd || p.transportadora_email || '', CNPJ: p.cnpj || '',
+    Status: STATUS_CONFERENCIA[p.status]?.label || p.status, Auditor: p.auditor_nome || '', Transportadora: nomeTransportadora(p), CNPJ: p.cnpj || '',
     Fatura: p.numero_fatura, Valor: p.valor, Vencimento: dataBr(p.vencimento), 'Recebida em': dataBr(p.recebido_em), Caixa: p.caixa || '', Tipo: p.tipo || '',
     Remetente: p.remetente || '', Assunto: p.assunto || '', 'Valor na AMD': p.valor_amd ?? '', Observacao: p.observacao || '',
   }));

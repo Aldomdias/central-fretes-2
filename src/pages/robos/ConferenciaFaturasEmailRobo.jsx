@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { carregarSessao } from '../../utils/authLocal';
-import { STATUS_CONFERENCIA } from '../../utils/conferenciaFaturasEmail';
+import { cnpjDivergente, nomeTransportadora, STATUS_CONFERENCIA } from '../../utils/conferenciaFaturasEmail';
 import {
   carregarTarefaConferencia, importarLista, janelaSugerida, listarConferencia, marcarTratada, reabrirLinha, reconferirAgora, salvarTarefaConferencia, ultimasRodadasConferencia,
 } from '../../services/conferenciaFaturasEmailService';
@@ -152,14 +152,14 @@ export default function ConferenciaFaturasEmailRobo() {
   };
 
   const tratar = (l) => {
-    const obs = window.prompt(`Fatura ${l.numero_fatura} (${l.transportadora_amd || l.transportadora_email || '-'}): o que foi feito?\nEx.: importada manualmente, duplicada, não é fatura de frete, cobrada da transportadora...`, l.observacao || '');
+    const obs = window.prompt(`Fatura ${l.numero_fatura} (${nomeTransportadora(l) || '-'}): o que foi feito?\nEx.: importada manualmente, duplicada, não é fatura de frete, cobrada da transportadora...`, l.observacao || '');
     if (obs === null) return;
     acao(l.id, () => marcarTratada(l, { usuario: sessao?.nome || sessao?.email, observacao: obs }), 'Marcada como tratada.');
   };
 
   const exportar = () => {
     const ws = XLSX.utils.json_to_sheet(filtradas.map((l) => ({
-      Status: STATUS_CONFERENCIA[l.status]?.label || l.status, Auditor: l.auditor_nome || '', Transportadora: l.transportadora_amd || l.transportadora_email || '',
+      Status: STATUS_CONFERENCIA[l.status]?.label || l.status, Auditor: l.auditor_nome || '', Transportadora: nomeTransportadora(l),
       CNPJ: l.cnpj || '', Fatura: l.numero_fatura, Valor: l.valor, Vencimento: dataBr(l.vencimento), 'Recebida em': dataBr(l.recebido_em), Caixa: l.caixa || '',
       Tipo: l.tipo || '', Remetente: l.remetente || '', Assunto: l.assunto || '', 'Valor na AMD': l.valor_amd ?? '', Observação: l.observacao || '',
     })));
@@ -219,8 +219,10 @@ export default function ConferenciaFaturasEmailRobo() {
                     <td style={td}><Selo status={l.status} /></td>
                     <td style={td}>{dataHora(l.recebido_em)}</td>
                     <td style={td}>
-                      <div>{l.transportadora_amd || l.transportadora_email || '-'}</div>
-                      <div style={{ color: 'var(--muted)' }}>{l.cnpj || ''}{l.transportadora_amd && l.transportadora_email && l.transportadora_amd !== l.transportadora_email ? ` · e-mail: ${l.transportadora_email}` : ''}</div>
+                      <div>{nomeTransportadora(l) || '-'}</div>
+                      {cnpjDivergente(l)
+                        ? <div style={{ color: '#c05621' }}>CNPJ diverge: {l.cnpj} é de {l.transportadora_amd} na AMD</div>
+                        : <div style={{ color: 'var(--muted)' }}>{l.cnpj || ''}{l.transportadora_amd && l.transportadora_email && l.transportadora_amd !== l.transportadora_email ? ` · e-mail: ${l.transportadora_email}` : ''}</div>}
                     </td>
                     <td style={td}><b>{l.numero_fatura}</b></td>
                     <td style={td}>{reais(l.valor)}</td>
