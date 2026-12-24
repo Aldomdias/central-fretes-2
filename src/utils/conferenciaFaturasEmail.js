@@ -112,15 +112,18 @@ const chaveNum = (v) => {
   return /^\d+$/.test(semCheck) ? semCheck.replace(/^0+(?=\d)/, '') : t.toUpperCase();
 };
 
+// Numero da lista sem o sufixo apos o hifen (84254-1 -> 84254), para buscar o numero da AMD (sem sufixo).
+const baseSemSufixo = (v) => String(v ?? '').trim().replace(/\s+/g, '').replace(/-[A-Z0-9]{1,2}$/i, '');
+
 // Confere as linhas contra a AMD. Devolve as linhas com status, fatura_id, transportadora_amd, valor_amd, auditor.
 export async function conferirLinhas(db, linhas) {
   const validas = linhas.filter((l) => l.numero_fatura);
   const variantes = [...new Set(validas.flatMap((l) => {
     const n = String(l.numero_fatura).trim();
-    const s = numeroSemZeros(n);
+    const s = numeroSemZeros(baseSemSufixo(n));
     if (!/^\d+$/.test(s)) return [n, s];
     // Versões com 1-3 zeros a esquerda para achar registros com zeros no AMD
-    return [n, s, ...Array.from({ length: 3 }, (_, i) => s.padStart(s.length + i + 1, '0'))];
+    return [n, String(l.numero_fatura).trim() !== s ? numeroSemZeros(n) : s, s, ...Array.from({ length: 3 }, (_, i) => s.padStart(s.length + i + 1, '0'))];
   }))];
   const faturas = await lotes(variantes, 150, async (lote) => {
     const { data, error } = await db.from('faturas')
@@ -133,7 +136,7 @@ export async function conferirLinhas(db, linhas) {
   // Segunda busca para faturas com dígito verificador (ex.: "0258696-7"):
   // busca LIKE "0258696-%" para cada base padded não encontrada na query exata.
   const basesPadded = [...new Set(validas.flatMap((l) => {
-    const s = numeroSemZeros(String(l.numero_fatura).trim());
+    const s = numeroSemZeros(baseSemSufixo(l.numero_fatura));
     if (!/^\d+$/.test(s)) return [];
     return Array.from({ length: 3 }, (_, i) => s.padStart(s.length + i + 1, '0'));
   }))];

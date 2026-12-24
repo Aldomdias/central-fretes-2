@@ -151,9 +151,15 @@ export default function ConferenciaFaturasEmailRobo() {
     try { await fn(); setMsg(texto); await carregar(); } catch (e) { setMsg(`Erro: ${e.message}`); } finally { setOcupado(''); }
   };
 
-  const tratar = (l) => {
-    const obs = window.prompt(`Fatura ${l.numero_fatura} (${nomeTransportadora(l) || '-'}): o que foi feito?\nEx.: importada manualmente, duplicada, não é fatura de frete, cobrada da transportadora...`, l.observacao || '');
-    if (obs === null) return;
+  // Justificativa pedida em modal proprio (sem window.prompt, que impede automacao por navegador).
+  const [tratando, setTratando] = useState(null);
+  const [obsTexto, setObsTexto] = useState('');
+  const tratar = (l) => { setTratando(l); setObsTexto(l.observacao || ''); };
+  const confirmarTratada = () => {
+    const l = tratando;
+    if (!l) return;
+    const obs = obsTexto;
+    setTratando(null);
     acao(l.id, () => marcarTratada(l, { usuario: sessao?.nome || sessao?.email, observacao: obs }), 'Marcada como tratada.');
   };
 
@@ -171,6 +177,19 @@ export default function ConferenciaFaturasEmailRobo() {
   return (
     <div style={{ display: 'grid', gap: 12 }}>
       {erro && <div className="panel-card" style={{ color: '#c53030', fontSize: 13 }}>{erro}</div>}
+      {tratando && (
+        <div role="dialog" aria-modal="true" data-testid="modal-tratada" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'grid', placeItems: 'center', zIndex: 3000 }} onClick={() => setTratando(null)}>
+          <div className="panel-card" style={{ width: 'min(520px, 92vw)', display: 'grid', gap: 10 }} onClick={(e) => e.stopPropagation()}>
+            <div className="panel-title" style={{ margin: 0 }}>Fatura {tratando.numero_fatura} ({nomeTransportadora(tratando) || '-'}): o que foi feito?</div>
+            <textarea data-testid="justificativa-tratada" rows={4} autoFocus value={obsTexto} onChange={(e) => setObsTexto(e.target.value)}
+              placeholder="Ex.: importada manualmente, duplicada, não é fatura de frete, cobrada da transportadora..." />
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-secondary" data-testid="cancelar-tratada" onClick={() => setTratando(null)}>Cancelar</button>
+              <button type="button" className="btn-primary" data-testid="confirmar-tratada" onClick={confirmarTratada}>Confirmar</button>
+            </div>
+          </div>
+        </div>
+      )}
       <CardTarefa key={tarefa?.updated_at || 'x'} tarefa={tarefa} rodadas={rodadas} onImportado={async (t) => { await carregar(); setMsg(t); }} onSalvar={async (campos) => { setTarefa(await salvarTarefaConferencia(tarefa.id, campos)); }} />
 
       <div className="panel-card" style={{ display: 'grid', gap: 10 }}>
@@ -239,7 +258,7 @@ export default function ConferenciaFaturasEmailRobo() {
                     </td>
                     <td style={td}>
                       {['NAO_INTEGRADA', 'VALOR_DIVERGENTE'].includes(l.status) && (
-                        <button type="button" className="btn-secondary" disabled={ocupado === l.id} onClick={() => tratar(l)}>Tratada</button>
+                        <button type="button" className="btn-secondary" data-acao="tratada" disabled={ocupado === l.id} onClick={() => tratar(l)}>Tratada</button>
                       )}
                       {l.status === 'IGNORADA' && (
                         <button type="button" className="btn-secondary" disabled={ocupado === l.id} onClick={() => acao(l.id, () => reabrirLinha(l), 'Reaberta.')}>Reabrir</button>
